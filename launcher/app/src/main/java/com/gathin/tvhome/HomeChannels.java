@@ -93,18 +93,59 @@ final class HomeChannels {
         return s.isEmpty() ? name.trim() : s;
     }
 
+    /** Counts one more watch of a channel on the home screen: its tile moves towards the front. */
+    static void played(Context c, String key) {
+        if (key == null || !has(c, key)) return;
+        SharedPreferences p = Profiles.prefs(c);
+        p.edit().putInt("ch_plays_" + key, p.getInt("ch_plays_" + key, 0) + 1).apply();
+    }
+
+    /** The stream id inside a channel key ("0:787056" gives "787056"). */
+    private static String sid(String key) {
+        return key.substring(key.indexOf(':') + 1);
+    }
+
+    /** What is on the channel now, from the schedule kept on the stick; "" if not known. */
+    static String nowOn(Context c, String key) {
+        try {
+            long t = System.currentTimeMillis();
+            for (IptvDb.Show s : IptvDb.get(c).guide(sid(key), 3)) if (s.start <= t && s.stop > t) return s.title;
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
     /** The home screen entries for the channels: the logo when it is stored, else the channel's initials. */
     static List<AppAdapter.Entry> entries(Context c, Runnable logosArrived) {
         List<AppAdapter.Entry> out = new ArrayList<>();
         final List<String[]> missing = new ArrayList<>();
-        for (String[] ch : list(c)) {
+        // The channels watched most come first (each tile counts its watches); ties keep the order they were added.
+        final List<String[]> chans = list(c);
+        final SharedPreferences pp = Profiles.prefs(c);
+        java.util.Collections.sort(chans, (x, y) -> pp.getInt("ch_plays_" + y[0], 0) - pp.getInt("ch_plays_" + x[0], 0));
+        final List<String[]> stale = new ArrayList<>();
+        for (String[] ch : chans) {
             Bitmap logo = IptvStore.stored(c, ch[2], 240);
             if (logo == null && ch[2].startsWith("http")) missing.add(ch);
             AppAdapter.Entry e = new AppAdapter.Entry(PREFIX + ch[0], shortName(ch[1]),
                     new ComponentName(c, IptvActivity.class), tile(c, logo, ch[1]), null);
             e.backing = 0xFF24242A;
             e.stamp = logo != null ? 1 : 0;           // the tile is drawn again once its logo arrives
+            e.sub = nowOn(c, ch[0]);                  // shown with the name when the tile is selected
+            if (e.sub.isEmpty()) stale.add(ch);
             out.add(e);
+        }
+        // Schedules not on the stick (or run out) are asked for once; the tiles are drawn again if anything came.
+        if (!stale.isEmpty() && logosArrived != null) {
+            final Context app = c.getApplicationContext();
+            Ui.work(() -> {
+                boolean any = false;
+                for (String[] ch : stale) {
+                    Xtream.schedule(app, sid(ch[0]), false);
+                    any |= !nowOn(app, ch[0]).isEmpty();
+                }
+                if (any) new android.os.Handler(android.os.Looper.getMainLooper()).post(logosArrived);
+            });
         }
         // Logos not on the stick yet are fetched once, then the tiles are drawn again with them.
         if (!missing.isEmpty() && logosArrived != null) {

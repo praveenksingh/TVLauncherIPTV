@@ -63,6 +63,7 @@ public class IptvActivity extends Activity {
     private final View[] tabButtons = new View[TABS.length];
     private final Object tabToken = new Object();
     private TextView statusLine, noticeView;
+    private LinearLayout statusBar;
     private IptvDb db;
     /** Where each library's screen was left: the category, and the place in its list. */
     private final int[] leftCat = new int[3], leftPos = new int[3];
@@ -425,6 +426,12 @@ public class IptvActivity extends Activity {
         @Override
         public void run() {
             if (statusLine != null) statusLine.setText(Xtream.busy ? Xtream.status : "");
+            if (statusBar != null) {
+                ((View) statusBar.getParent()).setVisibility(Xtream.busy ? View.VISIBLE : View.GONE);
+                LinearLayout.LayoutParams fl = (LinearLayout.LayoutParams) statusBar.getChildAt(0).getLayoutParams();
+                fl.weight = Math.max(0.02f, Math.min(1f, Xtream.progress));
+                statusBar.getChildAt(0).setLayoutParams(fl);
+            }
             if (wasBusy && !Xtream.busy) {
                 notice(Xtream.problem.isEmpty() ? "Your lists are up to date" : Xtream.problem);
                 if (stack.isEmpty() && current != null) rebuild();
@@ -551,6 +558,7 @@ public class IptvActivity extends Activity {
         root.removeAllViews();
         noticeView = null;
         statusLine = null;
+        statusBar = null;
         content = null;
         capsule = null;
         navView = null;
@@ -831,7 +839,31 @@ public class IptvActivity extends Activity {
     private View previewKeep;
     private Xtream.Item previewFor;
     private final Runnable previewStart = this::startPreview;
-    private final Runnable previewGaveUp = () -> previewSays("Not responding right now");
+    private final Runnable previewGaveUp = () -> {
+        previewSays("Not responding right now");
+        if (previewFor != null) markDeadNow(previewFor);
+    };
+
+    /** A channel whose preview failed is marked in the list for the rest of the day. */
+    private void markDeadNow(Xtream.Item x) {
+        if (IptvStore.dead(this, x.id)) return;
+        IptvStore.markDead(this, x.id, true);
+        refreshChannelRow(x);
+    }
+
+    /** Redraws the list row of a channel (its mark changed). */
+    private void refreshChannelRow(Xtream.Item x) {
+        // The row is rewritten in place (no rebind), so the selector stays where it is.
+        for (java.util.Map.Entry<TextView, Xtream.Item> e : rowNames.entrySet()) {
+            if (e.getValue() == null || !e.getValue().id.equals(x.id) || !e.getKey().isAttachedToWindow()) continue;
+            boolean dead = IptvStore.dead(this, x.id);
+            e.getKey().setText(x.name + (IptvStore.favourite(this, x.key()) ? "   ♥" : "") + (dead ? "   \u00B7  not working today" : ""));
+            e.getKey().setAlpha(dead ? 0.5f : 1f);
+        }
+    }
+
+    /** Each channel row's name, with the channel it shows now, for rewriting one in place. */
+    private final java.util.WeakHashMap<TextView, Xtream.Item> rowNames = new java.util.WeakHashMap<>();
 
     /** The box above the schedule where the preview shows: black, rounded, with a line of words over it. */
     private View previewBox() {
@@ -877,7 +909,7 @@ public class IptvActivity extends Activity {
         preview = new androidx.media3.exoplayer.ExoPlayer.Builder(this)
                 .setMediaSourceFactory(new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
                         .setDataSourceFactory(new androidx.media3.datasource.DefaultDataSource.Factory(this, http))).build();
-        preview.setVolume(0.7f);                 // with sound (a little quieter than full), owner asked
+        preview.setVolume(0f);                   // with sound, faded in over a second once the picture shows
         preview.setVideoTextureView(previewPicture);
         final Xtream.Item x = previewFor;
         final boolean[] triedAlt = {false};
@@ -887,6 +919,16 @@ public class IptvActivity extends Activity {
                 main.removeCallbacks(previewGaveUp);
                 previewSays("");
                 previewPicture.animate().alpha(1f).setDuration(Ui.REVEAL_MS).start();
+                if (IptvStore.dead(IptvActivity.this, x.id)) {        // it works again: the mark goes
+                    IptvStore.markDead(IptvActivity.this, x.id, false);
+                    refreshChannelRow(x);
+                }
+                final androidx.media3.exoplayer.ExoPlayer pv = preview;
+                android.animation.ValueAnimator up = android.animation.ValueAnimator.ofFloat(0f, 0.7f).setDuration(1000);
+                up.addUpdateListener(an -> {
+                    if (preview == pv && pv != null) pv.setVolume((Float) an.getAnimatedValue());
+                });
+                up.start();
             }
 
             @Override
@@ -901,6 +943,7 @@ public class IptvActivity extends Activity {
                 }
                 main.removeCallbacks(previewGaveUp);
                 previewSays("Not working right now");
+                markDeadNow(x);
             }
         });
         preview.setMediaItem(androidx.media3.common.MediaItem.fromUri(Xtream.url(this, x, false)));
@@ -960,8 +1003,10 @@ public class IptvActivity extends Activity {
             tipWords = text("", 12, 0xF2FFFFFF);
             tipWords.setPadding(px(8), 0, 0, 0);
             tipView.addView(tipWords);
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
-            lp.setMargins(0, 0, px(40), px(24));
+            // Top right, level with the menu bubble: the one corner no page puts anything in (at the bottom
+            // right it sat over Live TV's schedule card and the last row of a list).
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+            lp.setMargins(0, px(26), px(52), 0);
             ((FrameLayout) findViewById(android.R.id.content)).addView(tipView, lp);
             tipView.setAlpha(0f);
         }
@@ -1563,10 +1608,22 @@ public class IptvActivity extends Activity {
         for (int i = 0; i < tabButtons.length; i++) tabButtons[i] = cap;
         paintTab(tab);
 
-        statusLine = text(Xtream.busy ? Xtream.status : "", 12, 0xC7FFFFFF);
-        FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
-        sl.setMargins(0, 0, px(64), px(16));
-        root.addView(statusLine, sl);
+        // While the lists are being fetched: which one, and a bar showing how far it has got (top centre, clear of
+        // the menu bubble at the left and the Menu shortcut line at the right).
+        LinearLayout statusBox = new LinearLayout(this);
+        statusBox.setOrientation(LinearLayout.VERTICAL);
+        statusBox.setPadding(px(12), px(8), px(12), px(9));
+        statusBox.setBackground(shape(12, 0xD9101016, 0x26FFFFFF));
+        statusLine = text(Xtream.busy ? Xtream.status : "", 12, 0xE6FFFFFF);
+        statusBox.addView(statusLine);
+        statusBar = (LinearLayout) progress(Xtream.progress);
+        LinearLayout.LayoutParams pbl = new LinearLayout.LayoutParams(px(180), px(4));
+        pbl.topMargin = px(6);
+        statusBox.addView(statusBar, pbl);
+        statusBox.setVisibility(Xtream.busy ? View.VISIBLE : View.GONE);
+        FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        sl.setMargins(0, px(20), 0, 0);
+        root.addView(statusBox, sl);
         content = new FrameLayout(this);
         content.setClipChildren(false);
         content.setClipToPadding(false);
@@ -2631,7 +2688,11 @@ public class IptvActivity extends Activity {
                 if (posters) {
                     bindPoster(h, x);
                 } else {
-                    h.name.setText(x.name + (IptvStore.favourite(IptvActivity.this, x.key()) ? "   ♥" : ""));
+                    // A channel whose preview failed today says so, quietly, so it can be skipped.
+                    boolean dead = IptvStore.dead(IptvActivity.this, x.id);
+                    h.name.setText(x.name + (IptvStore.favourite(IptvActivity.this, x.key()) ? "   ♥" : "") + (dead ? "   \u00B7  not working today" : ""));
+                    h.name.setAlpha(dead ? 0.5f : 1f);
+                    rowNames.put(h.name, x);
                     h.number.setText(String.valueOf(x.num));
                     if (x.icon == null || !x.icon.startsWith("http")) h.picture.setImageDrawable(HomeChannels.letters(IptvActivity.this, x.name));
                     else IptvStore.picture(x.icon, h.picture, px(60));

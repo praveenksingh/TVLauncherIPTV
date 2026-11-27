@@ -84,6 +84,8 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         List<Entry> folder;
         /** The package's last update time when this entry was built; a newer one rebuilds it. */
         long stamp;
+        /** A TV channel tile: what is on now, shown after the name when the tile is selected; else null. */
+        String sub;
 
         Entry(String label, ComponentName component, Drawable square, Drawable icon) {
             this(component.getPackageName(), label, component, square, icon);
@@ -245,6 +247,8 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             final String part = "habit" + Extras.dayPart() + "_";
             Collections.sort(dockOrder, (x, y) -> habits.getInt(part + y, 0) - habits.getInt(part + x, 0));
         }
+        final List<String> chOrder = new ArrayList<>();
+        for (Entry e : fresh) if (HomeChannels.is(e.pkg)) chOrder.add(e.pkg);   // most watched first
         Collections.sort(fresh, (a, b) -> {
             int fa = dockOrder.indexOf(a.pkg), fb = dockOrder.indexOf(b.pkg);
             if (fa >= 0 || fb >= 0) {
@@ -252,6 +256,8 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
                 if (fb < 0) return -1;
                 return Integer.compare(fa, fb);
             }
+            // Channel tiles keep to the order of how much each is watched, whatever the grid order says.
+            if (HomeChannels.is(a.pkg) && HomeChannels.is(b.pkg)) return Integer.compare(chOrder.indexOf(a.pkg), chOrder.indexOf(b.pkg));
             int oa = order.indexOf(a.pkg), ob = order.indexOf(b.pkg);
             if (oa >= 0 || ob >= 0) {                              // the user's own grid order comes first
                 if (oa < 0) return 1;
@@ -268,7 +274,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         dockCount = Math.min(docked, maxDock);
         // Rebind only when the tiles actually changed: returning from an app leaves the grid exactly as it was.
         StringBuilder sig = new StringBuilder().append(dockCount).append('|');
-        for (Entry e : items) sig.append(e.pkg).append(e.stamp).append(',');
+        for (Entry e : items) sig.append(e.pkg).append(e.stamp).append(e.sub == null ? "" : e.sub).append(',');
         if (!sig.toString().equals(shown)) {
             shown = sig.toString();
             rebound = true;
@@ -511,7 +517,15 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     @Override
     public void onBindViewHolder(@NonNull Holder h, int position) {
         Entry e = items.get(position);
-        h.name.setText(e.label);
+        boolean onNow = e.sub != null && !e.sub.isEmpty();
+        h.name.setText(onNow ? e.label + "  \u00B7  " + e.sub : e.label);
+        // A channel's label with what is on is wider than the tile; only the selected tile's label shows.
+        ViewGroup.LayoutParams nl = h.name.getLayoutParams();
+        int nw = (int) (h.name.getResources().getDisplayMetrics().density * (onNow ? 300 : 124));
+        if (nl.width != nw) {
+            nl.width = nw;
+            h.name.setLayoutParams(nl);
+        }
         boolean docked = isDocked(position);
         h.name.setVisibility(docked ? View.INVISIBLE : View.VISIBLE);   // the dock uses the tooltip instead
         // The selected tile is bound again in place when the order changes: it keeps its selected look.

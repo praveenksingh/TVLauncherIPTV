@@ -180,6 +180,8 @@ final class Today {
     /** {focus index, scroll} of each page underneath the one showing, to return to on Back. */
     /** The pages under the one showing, oldest first: each is everything needed to show it again (see push). */
     private final List<Object[]> backs = new ArrayList<>();
+    /** What Menu does on a selected thing, where it does something of its own (else Menu opens Customize). */
+    private final java.util.Map<View, Runnable> menuOn = new java.util.WeakHashMap<>();
     /** Set for the next render: where to put focus and scroll ({-1, 0} for a page just opened). */
     private int[] place;
     /** While set, list rows are built without rank numbers (the viewer's own lists). */
@@ -460,6 +462,10 @@ final class Today {
                 if (e.getRepeatCount() > 0) break;
                 // no title in view: OK opens Customize, as Menu does
             case KeyEvent.KEYCODE_MENU:
+                if (e.getRepeatCount() == 0 && page != null && menuOn.get(page.findFocus()) != null) {
+                    menuOn.get(page.findFocus()).run();
+                    break;
+                }
                 if (e.getRepeatCount() == 0) a.sheet.show(() -> a.sheet.settingsPage(a.sheet::close), this::reload);
                 break;
             default:
@@ -584,7 +590,7 @@ final class Today {
             final List<String[]> people = Extras.on(p, "x_people") ? Charts.followed(p) : new ArrayList<String[]>();
             if (!people.isEmpty()) {
                 sections.add(() -> {
-                    heading("FROM PEOPLE YOU FOLLOW", people.size() + " followed", null);
+                    heading("FROM PEOPLE YOU FOLLOW", people.size() + " followed  \u00B7  Menu on a name unfollows", null);
                     // Who is followed, one capsule each: OK opens their page, where Following can be switched off.
                     HorizontalScrollView hs = new HorizontalScrollView(a);
                     hs.setHorizontalScrollBarEnabled(false);
@@ -599,8 +605,17 @@ final class Today {
                     l.setLetterSpacing(0.14f);
                     l.setPadding(0, 0, px(12), 0);
                     who.addView(l);
-                    for (final String[] f : people)
-                        who.addView(pill(f[0] + "  \u203A", (Runnable) () -> openPerson(new String[]{f[0], "Following", f[1]})));
+                    for (final String[] f : people) {
+                        View pl = pill(f[0] + "  \u203A", (Runnable) () -> openPerson(new String[]{f[0], "Following", f[1]}));
+                        // Menu on a name: unfollow at once, without opening their page.
+                        menuOn.put(pl, () -> {
+                            if (Charts.follows(p, f[1])) Charts.toggleFollow(p, f[0], f[1]);
+                            Charts.refreshPeople(a);
+                            a.notice("Unfollowed " + f[0]);
+                            render();
+                        });
+                        who.addView(pl);
+                    }
                     hs.addView(who);
                     body.addView(hs);
                     if (theirs != null && !theirs.isEmpty()) wide(theirs, 4);
@@ -928,6 +943,32 @@ final class Today {
      * Makes a list's heading row selectable: OK on it opens the full list. A quiet "See all" at its right end
      * says so, and the row lights up when focused like a title does.
      */
+    /**
+     * Makes a headline selectable: OK finds the story's news clip on YouTube. Selected, the line is white glass,
+     * so its words turn dark while it is selected.
+     */
+    private void storyLine(final LinearLayout line, Runnable open) {
+        line.setFocusable(true);
+        line.setTag(open);
+        line.setPadding(line.getPaddingLeft() + px(8), line.getPaddingTop(), px(8), px(6));
+        final List<TextView> words = new ArrayList<>();
+        final List<Integer> was = new ArrayList<>();
+        collectText(line, words);
+        for (TextView t : words) was.add(t.getCurrentTextColor());
+        line.setOnFocusChangeListener((v, f) -> {
+            line.setBackground(f ? lit(line, px(10), Ui.FOCUS) : clear());
+            for (int i = 0; i < words.size(); i++) words.get(i).setTextColor(f ? (i == 0 || words.get(i).getTextSize() > px(12.5f) ? 0xFF16161C : 0xB316161C) : was.get(i));
+        });
+        line.setBackground(clear());
+        items.add(line);
+    }
+
+    private static void collectText(View v, List<TextView> out) {
+        if (v instanceof TextView) out.add((TextView) v);
+        else if (v instanceof android.view.ViewGroup)
+            for (int i = 0; i < ((android.view.ViewGroup) v).getChildCount(); i++) collectText(((android.view.ViewGroup) v).getChildAt(i), out);
+    }
+
     private void header(final LinearLayout row, Object seeAll) {
         final TextView more = text("See all  \u203A", 11, 0x99FFFFFF);
         more.setLetterSpacing(0.06f);
@@ -2651,6 +2692,8 @@ final class Today {
             ago.setPadding(px(10), px(3), 0, 0);
             line.addView(ago);
             c.addView(line);
+            final String story = h.title;
+            storyLine(line, () -> playVideo(src[0] + " " + story, "the story"));
         }
         if (items.isEmpty()) {
             TextView none = text("Could not load", 12, 0x80FFFFFF);
@@ -2848,6 +2891,8 @@ final class Today {
             words.addView(by);
             line.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
             col[i < half ? 0 : 1].addView(line);
+            final String story = h.title, outlet = String.valueOf(rows.get(i)[1]);
+            storyLine(line, () -> playVideo(outlet + " " + story, "the story"));
         }
         body.addView(cols);
     }

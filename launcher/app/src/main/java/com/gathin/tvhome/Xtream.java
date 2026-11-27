@@ -172,6 +172,8 @@ final class Xtream {
     static volatile boolean busy;
     static volatile String status = "";
     static volatile String problem = "";
+    /** How far a refresh has got, 0 to 1 over all three libraries, for a progress bar. */
+    static volatile float progress;
 
     /** When a library was last fetched (0 if never). */
     static long fetchedAt(Context c, int kind) {
@@ -214,11 +216,18 @@ final class Xtream {
                     final int kind = k;
                     File cat = new File(c.getCacheDir(), "iptv_cats" + k + ".json"), list = new File(c.getCacheDir(), "iptv_list" + k + ".json");
                     try {
-                        status = "Fetching " + NAMES[k] + " from your provider…";
+                        // Each library is a third of the bar: fetching is its first 40%, saving the rest, measured
+                        // against how many it held last time (or a guess from the reply's size on a first load).
+                        final float base = k / 3f;
+                        status = "Updating " + NAMES[k];
+                        progress = base + 0.03f;
                         save(api(c, CATS[k]), cat);
+                        progress = base + 0.06f;
                         save(api(c, LIST[k]), list);
-                        status = "Saving " + NAMES[k] + "…";
-                        int n = IptvDb.get(c).replace(k, cat, list, count -> status = "Saving " + NAMES[kind] + String.format(Locale.US, ":  %,d", count));
+                        progress = base + 0.4f / 3f;
+                        int before = IptvDb.get(c).count(k);
+                        final int expect = Math.max(1, before > 0 ? before : (int) (list.length() / 600));
+                        int n = IptvDb.get(c).replace(k, cat, list, count -> progress = base + (0.4f + 0.6f * Math.min(1f, count / (float) expect)) / 3f);
                         prefs(c).edit().putLong("at" + k, System.currentTimeMillis()).apply();
                         Log.i(TAG, NAMES[k] + ": " + n);
                     } catch (Exception e) {
@@ -231,6 +240,7 @@ final class Xtream {
                 }
             } finally {
                 status = "";
+                progress = 0f;
                 busy = false;
                 if (done != null) done.run();
             }

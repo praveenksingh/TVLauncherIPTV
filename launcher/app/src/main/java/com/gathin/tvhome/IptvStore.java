@@ -471,4 +471,19 @@ final class IptvStore {
         }
         return best;
     }
+
+    /** Channels whose preview failed, by stream id, with the day it happened ("2026-11-27"). */
+    private static String today() {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
+    }
+
+    static boolean dead(Context c, String id) {
+        return today().equals(c.getSharedPreferences("iptv_dead", Context.MODE_PRIVATE).getString(id, ""));
+    }
+
+    static void markDead(Context c, String id, boolean on) {
+        android.content.SharedPreferences p = c.getSharedPreferences("iptv_dead", Context.MODE_PRIVATE);
+        if (on) p.edit().putString(id, today()).apply();
+        else p.edit().remove(id).apply();
+    }
 }

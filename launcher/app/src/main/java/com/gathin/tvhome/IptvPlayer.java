@@ -161,6 +161,22 @@ public class IptvPlayer extends Activity implements Player.Listener {
         root.addView(subtitles, sl);
 
         buildControls();
+        // Skip intro: a quiet line, only on an episode of a series whose intro was skipped once before.
+        skipLine = new TextView(this);
+        skipLine.setText("OK: skip intro");
+        skipLine.setTextColor(0xF2FFFFFF);
+        skipLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        skipLine.setPadding(px(14), px(7), px(14), px(7));
+        GradientDrawable sk = new GradientDrawable();
+        sk.setCornerRadius(px(16));
+        sk.setColor(0xB3101016);
+        sk.setStroke(Math.max(1, px(1)), 0x33FFFFFF);
+        skipLine.setBackground(sk);
+        skipLine.setVisibility(View.GONE);
+        FrameLayout.LayoutParams skl = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        skl.setMargins(0, 0, px(48), px(110));
+        root.addView(skipLine, skl);
+        main.post(introWatch);
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
                 .setUserAgent("Mozilla/5.0 (Linux; Android 7.1) tvhome-iptv").setConnectTimeoutMs(15000).setReadTimeoutMs(20000);
         player = new ExoPlayer.Builder(this)
@@ -365,6 +381,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
     private volatile int gaps;
     private volatile long lastFrameUs = -1;
     private volatile boolean rateDone;
+    private String counted;
 
     /** Asks for the TV mode, at the present size, whose refresh rate fits `fps`; nothing if it already fits. */
     private void matchRate(float fps) {
@@ -399,6 +416,10 @@ public class IptvPlayer extends Activity implements Player.Listener {
         lastFrameUs = -1;
         gaps = 0;
         rateDone = false;
+        if (now.live && !now.key.equals(counted)) {       // a home screen channel watched once more
+            counted = now.key;
+            HomeChannels.played(this, now.key);
+        }
         player.setMediaItem(MediaItem.fromUri(address));
         player.setPlaybackSpeed(now.live ? 1f : speed);
         player.prepare();
@@ -716,9 +737,39 @@ public class IptvPlayer extends Activity implements Player.Listener {
         });
     }
 
+    // ---- skip intro ------------------------------------------------------------------------------------------
+
+    private TextView skipLine;
+
+    private boolean episode() {
+        return now != null && !now.live && !now.key.equals(now.itemKey);
+    }
+
+    /** Where this series' intro ends, learnt from a skip in an earlier episode; 0 if not known. */
+    private long introEnd() {
+        return episode() ? Profiles.prefs(this).getLong("iptv_intro_" + now.itemKey, 0) : 0;
+    }
+
+    /** Every second: the skip line shows while an episode is still in its intro. */
+    private final Runnable introWatch = new Runnable() {
+        @Override
+        public void run() {
+            long end = introEnd(), pos = player != null ? player.getCurrentPosition() : 0;
+            boolean show = end > 0 && pos > 3_000 && pos < end - 5_000 && pos < 180_000 && !scrubbing && sheet == null && channels == null
+                    && player != null && player.isPlaying();
+            if (skipLine != null && (skipLine.getVisibility() == View.VISIBLE) != show) skipLine.setVisibility(show ? View.VISIBLE : View.GONE);
+            main.postDelayed(this, 1000);
+        }
+    };
+
     private void commitScrub() {
         main.removeCallbacks(commit);
         if (!scrubbing) return;
+        // A jump forward from the first two and a half minutes of an episode, to within five: taken as skipping
+        // the intro, remembered for the series, so the next episodes offer "OK: skip intro".
+        long from = player.getCurrentPosition();
+        if (episode() && from < 150_000 && scrubTo > from + 15_000 && scrubTo < 300_000)
+            Profiles.prefs(this).edit().putLong("iptv_intro_" + now.itemKey, scrubTo).apply();
         scrubbing = false;
         bar.target = -1f;
         bubble.setVisibility(View.GONE);
@@ -779,6 +830,13 @@ public class IptvPlayer extends Activity implements Player.Listener {
             case KeyEvent.KEYCODE_MEDIA_PLAY:
             case KeyEvent.KEYCODE_MEDIA_PAUSE:
                 if (!first) return true;
+                if (skipLine != null && skipLine.getVisibility() == View.VISIBLE
+                        && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER)) {
+                    player.seekTo(introEnd());
+                    skipLine.setVisibility(View.GONE);
+                    flash("Intro skipped");
+                    return true;
+                }
                 if (status.getVisibility() == View.VISIBLE && status.getText().toString().contains("try again")) {
                     retries = 0;
                     triedAlt = false;
