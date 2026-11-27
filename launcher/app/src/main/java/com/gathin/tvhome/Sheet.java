@@ -661,7 +661,34 @@ final class Sheet {
      * has saved, or see the system's page for it. Stopping and clearing use the stick's own debugging service
      * when it is on; otherwise they fall back to what an ordinary app may do.
      */
+    /** A TV channel's tile: open it, move it, or take it off the home screen. Nothing about apps applies. */
+    private void channelMenu(final String id) {
+        start(this::close);
+        int at = a.adapter.positionOf(id);
+        final String name = at >= 0 ? a.adapter.labelAt(at) : "Channel";
+        title(name);
+        View first = option(rows, "Watch", false, Ui.GREEN, () -> {
+            dismissNow();
+            HomeChannels.open(a, id);
+        });
+        option(rows, "Move on the home screen", false, Ui.GREEN, () -> {
+            dismissNow();
+            a.grid.postDelayed(a::startEdit, 380);
+        });
+        option(rows, "Remove from Home Screen", false, Ui.GREEN, () -> {
+            dismissNow();
+            HomeChannels.remove(a, id);
+            a.adapter.reload();
+            a.notice(name + " removed from the home screen");
+        });
+        focus(first);
+    }
+
     void appMenu(final String pkg) {
+        if (HomeChannels.is(pkg)) {
+            channelMenu(pkg);
+            return;
+        }
         start(this::close);
         final android.content.pm.PackageManager pm = a.getPackageManager();
         String found = pkg;

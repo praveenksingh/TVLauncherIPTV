@@ -1215,3 +1215,10 @@ press of mine went to the home screen; no OK.
 - **Recommendations:** fetched as films and series apart, 30 of each (was 10 in all). Watch Next: "Recommended films" and "Recommended series" blocks; IPTV Home: two rows with See all.
 - **Channel initials:** a short single name shows whole (CNBC, MUTV).
 - Built, 30 tests, installed. **Not yet seen on the TV** (the stick went to sleep).
+
+## 27 Nov 2026, night: channel tiles, old player kept, live preview
+
+- **Player:** the owner found the quick row and key pictures "too in your face": back to the old player (text hint, Menu and Down open the options list). Kept from that round: the options list starts with CHANNEL: Add to favourites, Add to the home screen. The bar's glass is a little more solid (0xCC) so a channel's own captions stay behind the hint.
+- **Channel tiles on the home screen** (`HomeChannels`): per profile, a channel's tile sits among the apps with its logo (or its initials), id "ch:<key>", moved and docked like an app. Opening it tunes the player to that channel (Up/Down step through the other home channels); Back from the player returns to the home screen. Its menu: Watch, Move on the home screen, Remove from Home Screen (no app actions). Added from the player's options. Not shown in a child's profile. Checked on the TV: CNBC added, tile with logo, opens, Back to home.
+- **Live preview (Live TV):** resting a second on a channel plays it small and silent above its schedule; "Not working right now" / "Not responding right now" (8 s) if it fails; stops when the selector leaves the list, when a channel is opened, and when IPTV is left. Checked: Bnt 1, then Bnt 4, then opened full screen with no connection clash.
+- **Initials:** a country code in front is dropped ("CA CNBC" is CNBC). 30 tests.

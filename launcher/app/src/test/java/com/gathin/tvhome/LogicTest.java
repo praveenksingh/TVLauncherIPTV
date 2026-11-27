@@ -402,6 +402,8 @@ public class LogicTest {
         assertEquals("SS", IptvStore.monogram("Sky Sports Premier League HD"));
         assertEquals("CNBC", IptvStore.monogram("US : CNBC HD"));
         assertEquals("ZE", IptvStore.monogram("ZEECINEMA"));
+        assertEquals("CNBC", IptvStore.monogram("CA CNBC"));
+        assertEquals("SN", IptvStore.monogram("UK Sky News"));
         assertEquals("", IptvStore.monogram(""));
     }
 }

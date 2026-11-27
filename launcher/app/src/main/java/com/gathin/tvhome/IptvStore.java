@@ -185,6 +185,8 @@ final class IptvStore {
         List<String> words = new ArrayList<>();
         for (String w : s.trim().split("[^\\p{L}\\p{N}]+"))
             if (!w.isEmpty() && !(w.matches("(?i)HD|FHD|UHD|SD|4K|8K|HEVC") && !words.isEmpty())) words.add(w);
+        // A country code in front ("CA CNBC", "UK Sky News") is the provider's grouping, not the channel's name.
+        if (words.size() > 1 && words.get(0).matches("[A-Z]{2}") && !words.get(0).equals("TV")) words.remove(0);
         if (words.isEmpty()) return "";
         String one = words.get(0);
         // A short single name is shown whole (CNBC, ESPN, MUTV): two letters of it would be a different name.
@@ -302,6 +304,21 @@ final class IptvStore {
     }
 
     /** The picture at `url` scaled down to about `widthPx`, from the stick's own store or fetched and kept; null if none. */
+    /** A picture from the stick's own store only (no network), or null: for drawing at once on the main thread. */
+    static Bitmap stored(Context c, String url, int widthPx) {
+        if (url == null || !url.startsWith("http")) return null;
+        String sized = sized(url, widthPx);
+        File f = file(c, sized);
+        if (!f.exists() || f.length() == 0) return null;
+        return load(c, sized, widthPx);
+    }
+
+    /** The same, fetched and kept if it is not stored yet. Network: never on the main thread. */
+    static Bitmap fetch(Context c, String url, int widthPx) {
+        if (url == null || !url.startsWith("http")) return null;
+        return load(c, sized(url, widthPx), widthPx);
+    }
+
     private static Bitmap load(Context c, String url, int widthPx) {
         try {
             File f = file(c, url);

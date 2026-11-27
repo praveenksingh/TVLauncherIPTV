@@ -86,11 +86,16 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         long stamp;
 
         Entry(String label, ComponentName component, Drawable square, Drawable icon) {
+            this(component.getPackageName(), label, component, square, icon);
+        }
+
+        /** An entry that is not an app of its own (a TV channel's tile): `id` stands where the package would. */
+        Entry(String id, String label, ComponentName component, Drawable square, Drawable icon) {
             this.label = label;
             this.component = component;
-            this.pkg = component.getPackageName();
+            this.pkg = id;
             this.square = square;
-            this.icon = icon;
+            this.icon = icon != null ? icon : square;
         }
     }
 
@@ -226,6 +231,8 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
                 it.remove();
             }
         }
+        // TV channels put on the home screen sit among the apps, moved and docked like them.
+        if (!Profiles.kid(ctx)) fresh.addAll(HomeChannels.entries(ctx, this::reload));
         // They are listed in the Control Center's Utilities section rather than as a tile.
         Collections.sort(tools, (a, b) -> a.label.compareToIgnoreCase(b.label));
         utilities.clear();
@@ -575,6 +582,10 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     }
 
     private void start(Entry e) {
+        if (HomeChannels.is(e.pkg)) {            // a TV channel's tile: straight into the player on that channel
+            HomeChannels.open(ctx, e.pkg);
+            return;
+        }
         Intent i = new Intent(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
                 .setComponent(e.component)

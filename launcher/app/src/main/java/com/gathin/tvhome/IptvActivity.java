@@ -99,6 +99,8 @@ public class IptvActivity extends Activity {
         root.getViewTreeObserver().addOnGlobalFocusChangeListener((old, now) -> {
             shadeHeads();
             showTip(now);
+            // The preview is for the channel the selector is on: anywhere else, it stops.
+            if (preview != null && (now == null || previewKeep == null || !within(now, previewKeep))) stopPreview();
             // On Home's picture at the top, the page goes all the way up, so the whole picture shows.
             if (now != null && heroView != null && within(now, heroView)) {
                 ScrollView sc = findScroll(content != null ? content : root);
@@ -311,7 +313,21 @@ public class IptvActivity extends Activity {
         final String key = i.getStringExtra("item");
         if (key != null) {
             final Xtream.Item x = db.byKey(key);
-            if (x != null) main.post(() -> activate(x, null));
+            // From a channel's tile on the home screen: the player tunes to it, Up and Down step through the
+            // other channels on the home screen, and Back from the player goes back to the home screen.
+            final boolean tune = i.getBooleanExtra("tune", false);
+            List<Xtream.Item> around = null;
+            if (tune) {
+                around = new ArrayList<>();
+                for (String[] ch : HomeChannels.list(this)) {
+                    Xtream.Item c = db.byKey(ch[0]);
+                    if (c != null) around.add(c);
+                }
+                tunedFromHome = true;
+            }
+            final List<Xtream.Item> near = around;
+            if (x != null) main.post(() -> activate(x, near));
+            else if (tune) notice("That channel is no longer in your provider's list");
         }
         // `--ei newest 1` (or 2): what a Home row's See all does for films (or series), for checking from a computer.
         final int newestOf = i.getIntExtra("newest", -1);
@@ -377,9 +393,18 @@ public class IptvActivity extends Activity {
         }
     }
 
+    /** Opened by a channel's tile on the home screen: once the player closes, so does this, back to the home screen. */
+    private boolean tunedFromHome;
+
     @Override
     protected void onResume() {
         super.onResume();
+        if (tunedFromHome && returning) {
+            tunedFromHome = false;
+            returning = false;
+            finish();
+            return;
+        }
         if (current != null && root.getChildCount() > 0 && returning) rebuild();       // back from the player: progress has moved
         returning = false;
         fillScores();
@@ -388,6 +413,7 @@ public class IptvActivity extends Activity {
     @Override
     protected void onPause() {
         filling = false;
+        stopPreview();
         super.onPause();
     }
 
@@ -513,6 +539,8 @@ public class IptvActivity extends Activity {
 
     private void rebuild() {
         gen++;
+        stopPreview();
+        previewFrame = null;
         Transfer.stopWaiting();
         sectionBack = null;
         openSort = openFilter = openCategory = openVersion = null;
@@ -791,6 +819,117 @@ public class IptvActivity extends Activity {
         g.setCornerRadius(radiusDp < 0 ? px(200) : px(radiusDp));
         g.setStroke(Math.max(1, px(0.75f)), 0x3DFFFFFF);
         return g;
+    }
+
+    // ---- Live TV: a silent preview of the channel the selector rests on ---------------------------------
+
+    private androidx.media3.exoplayer.ExoPlayer preview;
+    private FrameLayout previewFrame;
+    private android.view.TextureView previewPicture;
+    private TextView previewSay;
+    /** The list the preview belongs to: while the selector is in it, the preview may run. */
+    private View previewKeep;
+    private Xtream.Item previewFor;
+    private final Runnable previewStart = this::startPreview;
+    private final Runnable previewGaveUp = () -> previewSays("Not responding right now");
+
+    /** The box above the schedule where the preview shows: black, rounded, with a line of words over it. */
+    private View previewBox() {
+        previewFrame = new FrameLayout(this);
+        previewFrame.setBackground(shape(14, 0xFF050507, 0x33FFFFFF));
+        previewFrame.setClipToOutline(true);
+        previewFrame.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, android.graphics.Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(14));
+            }
+        });
+        previewPicture = new android.view.TextureView(this);
+        previewPicture.setAlpha(0f);
+        previewFrame.addView(previewPicture, new FrameLayout.LayoutParams(-1, -1));
+        previewSay = text("Rest on a channel to see it", 12, 0x99FFFFFF);
+        previewSay.setGravity(Gravity.CENTER);
+        previewSay.setPadding(px(12), 0, px(12), 0);
+        previewFrame.addView(previewSay, new FrameLayout.LayoutParams(-1, -1));
+        return previewFrame;
+    }
+
+    /** The selector is on a channel: in a second, unless it moves on, the channel plays in the box. */
+    private void previewSoon(Xtream.Item x) {
+        if (previewFrame == null || !previewFrame.isAttachedToWindow()) return;
+        previewKeep = (View) previewFrame.getParent().getParent();             // the whole section, list included
+        main.removeCallbacks(previewStart);
+        main.removeCallbacks(previewGaveUp);
+        if (preview != null && previewFor != null && previewFor.id.equals(x.id)) return;
+        releasePreview();
+        previewFor = x;
+        previewPicture.setAlpha(0f);
+        previewSays("");
+        main.postDelayed(previewStart, 1000);
+    }
+
+    private void startPreview() {
+        if (previewFor == null || previewFrame == null || !previewFrame.isAttachedToWindow() || isFinishing()) return;
+        previewSays("Tuning in…");
+        androidx.media3.datasource.DefaultHttpDataSource.Factory http = new androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true).setUserAgent("Mozilla/5.0 (Linux; Android 7.1) tvhome-iptv")
+                .setConnectTimeoutMs(8000).setReadTimeoutMs(10000);
+        preview = new androidx.media3.exoplayer.ExoPlayer.Builder(this)
+                .setMediaSourceFactory(new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
+                        .setDataSourceFactory(new androidx.media3.datasource.DefaultDataSource.Factory(this, http))).build();
+        preview.setVolume(0f);
+        preview.setVideoTextureView(previewPicture);
+        final Xtream.Item x = previewFor;
+        final boolean[] triedAlt = {false};
+        preview.addListener(new androidx.media3.common.Player.Listener() {
+            @Override
+            public void onRenderedFirstFrame() {
+                main.removeCallbacks(previewGaveUp);
+                previewSays("");
+                previewPicture.animate().alpha(1f).setDuration(Ui.REVEAL_MS).start();
+            }
+
+            @Override
+            public void onPlayerError(@NonNull androidx.media3.common.PlaybackException error) {
+                if (preview == null || previewFor != x) return;
+                String alt = Xtream.url(IptvActivity.this, x, true);
+                if (!triedAlt[0] && alt != null && !alt.isEmpty()) {         // the other address the provider gives
+                    triedAlt[0] = true;
+                    preview.setMediaItem(androidx.media3.common.MediaItem.fromUri(alt));
+                    preview.prepare();
+                    return;
+                }
+                main.removeCallbacks(previewGaveUp);
+                previewSays("Not working right now");
+            }
+        });
+        preview.setMediaItem(androidx.media3.common.MediaItem.fromUri(Xtream.url(this, x, false)));
+        preview.prepare();
+        preview.play();
+        main.postDelayed(previewGaveUp, 8000);
+    }
+
+    private void previewSays(String words) {
+        if (previewSay == null) return;
+        previewSay.setText(words);
+        previewSay.setVisibility(words.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void releasePreview() {
+        main.removeCallbacks(previewGaveUp);
+        if (preview != null) {
+            preview.release();
+            preview = null;
+        }
+    }
+
+    /** Stops the preview and lets go of the provider's connection. */
+    private void stopPreview() {
+        main.removeCallbacks(previewStart);
+        releasePreview();
+        previewFor = null;
+        if (previewPicture != null) previewPicture.setAlpha(0f);
+        previewSays(previewFrame != null ? "Rest on a channel to see it" : "");
     }
 
     // ---- the shortcut line: what the Menu button does on the thing selected, shown small at the bottom -------
@@ -2377,11 +2516,18 @@ public class IptvActivity extends Activity {
         final LinearLayout guide = new LinearLayout(this);
         guide.setOrientation(LinearLayout.VERTICAL);
         if (!posters) {
+            // Above the schedule: the channel itself, small and silent, once the selector rests on it a second.
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(px(246), -1);
+            cl.setMargins(px(10), px(2), 0, px(26));
+            right.addView(col, cl);
+            col.addView(previewBox(), new LinearLayout.LayoutParams(-1, px(138)));
             guide.setPadding(px(20), px(16), px(20), px(16));
             guide.setBackground(Frost.glass(guide, px(18), false, Ui.FOCUS));
-            LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(px(246), -1);
-            gl.setMargins(px(10), px(2), 0, px(26));
-            right.addView(guide, gl);
+            LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(-1, 0, 1f);
+            gl.topMargin = px(10);
+            col.addView(guide, gl);
             guide.addView(text("Select a channel to see what is on.", 13, 0x99FFFFFF));
         }
 
@@ -2512,7 +2658,10 @@ public class IptvActivity extends Activity {
                 if (!posters) {
                     h.itemView.setOnFocusChangeListener((v, f) -> {
                         v.setBackground(f ? lit(v, 12, Ui.FOCUS) : clear());
-                        if (f) showGuide(x, guide);
+                        if (f) {
+                            showGuide(x, guide);
+                            previewSoon(x);
+                        }
                     });
                 }
             }
@@ -3359,6 +3508,7 @@ public class IptvActivity extends Activity {
 
     /** OK on something: a channel plays (with its neighbours, for channel up and down); a title opens its page. */
     private void activate(Xtream.Item x, List<Xtream.Item> around) {
+        stopPreview();                    // the player needs the provider's connection the preview was using
         if (x.kind != Xtream.LIVE) {
             go(() -> title(x));
             return;
