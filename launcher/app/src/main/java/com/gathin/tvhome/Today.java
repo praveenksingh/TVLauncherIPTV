@@ -70,12 +70,18 @@ final class Today {
     private static final int[] TOPIC_COLORS = {Ui.RED, Ui.BLUE, Ui.GREEN, Ui.INDIGO, Ui.ORANGE, Ui.PINK, Ui.TEAL};
     static final String[] TOPIC_IDS = {"top", "world", "business", "tech", "sports", "entertainment", "science"};
 
+    /** The three papers, side by side in their own section of the Daily Brief (a topic switch: "The papers"). */
+    static final String[][] PAPERS = {
+            {"The New York Times", "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml", "nytimes.com"},
+            {"The Wall Street Journal", "https://feeds.content.dowjones.io/public/rss/RSSUSnews", "wsj.com"},
+            {"Financial Times", "https://www.ft.com/news-feed?format=rss", "ft.com"}};
+
     /** SOURCES[country][topic] = choices, each {outlet name, feed address, site (for its logo)}. First is default. */
     static final String[][][][] SOURCES = {
             {   // United States
                     {{"NPR", "https://feeds.npr.org/1001/rss.xml", "npr.org"}, {"BBC News", "https://feeds.bbci.co.uk/news/rss.xml", "bbc.com"},
                             {"The New York Times", "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml", "nytimes.com"},
-                            {"Financial Times", "https://www.ft.com/rss/home", "ft.com"}},
+                            {"Financial Times", "https://www.ft.com/news-feed?format=rss", "ft.com"}},
                     {{"BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml", "bbc.com"},
                             {"NYT World", "https://rss.nytimes.com/services/xml/rss/nyt/World.xml", "nytimes.com"},
                             {"WSJ World", "https://feeds.content.dowjones.io/public/rss/RSSWorldNews", "wsj.com"},
@@ -718,6 +724,7 @@ final class Today {
             }
         } else {
             body.addView(weatherStrip());
+            if (p.getBoolean("topic_markets", true)) marketsRow(p);
             trendingRow(p);
             keywordRow(p);
             for (int c = 0; c < COUNTRIES.length; c++) {
@@ -732,6 +739,22 @@ final class Today {
                 any = true;
                 heading("NEWS", COUNTRIES[c]);
                 grid(blocks);
+            }
+            if (p.getBoolean("topic_papers", true)) {
+                // The papers: one block each, three across, their own colour bar.
+                heading("THE PAPERS", "New York Times  \u00B7  Wall Street Journal  \u00B7  Financial Times");
+                LinearLayout three = new LinearLayout(a);
+                int[] colors = {0xFFE0E0E0, 0xFF8FB4D9, 0xFFF2C6A0};
+                for (int i = 0; i < PAPERS.length; i++) {
+                narrowBlock = true;
+                    View b = block(PAPERS[i][0].replace("The ", ""), colors[i], PAPERS[i]);
+                narrowBlock = false;
+                    LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(0, -2, 1f);
+                    bl.setMarginEnd(i < PAPERS.length - 1 ? px(28) : 0);
+                    three.addView(b, bl);
+                }
+                body.addView(three);
+                any = true;
             }
             any = true;                          // the weather strip alone is still a page
         }
@@ -2824,6 +2847,9 @@ final class Today {
     }
 
     /** One topic from one outlet: logo, topic and outlet name, then three headlines with how long ago. */
+    /** Set while a paper's block is built: a third of the width, so its picture goes above and its heading is short. */
+    private boolean narrowBlock;
+
     private View block(final String topic, final int color, final String[] src) {
         LinearLayout c = new LinearLayout(a);
         c.setOrientation(LinearLayout.VERTICAL);
@@ -2843,10 +2869,10 @@ final class Today {
         // A long topic name is shortened here so the YouTube button beside it always has room.
         String shown = topic.startsWith("Business") ? "Business" : topic;
         TextView tn = text(shown.toUpperCase(Locale.US), 11, color | 0x00404040);      // the colour, lightened
-        tn.setLetterSpacing(0.14f);
+        tn.setLetterSpacing(narrowBlock ? 0.05f : 0.14f);                 // a paper's long name fits its column
         tn.setPadding(px(8), 0, px(10), 0);
         head.addView(tn);
-        head.addView(text(src[0], 11, 0x99FFFFFF));
+        if (!narrowBlock) head.addView(text(src[0], 11, 0x99FFFFFF));     // a paper's block is named by the paper alone
         LinearLayout top = new LinearLayout(a);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.addView(head, new LinearLayout.LayoutParams(-2, -2));
@@ -2861,7 +2887,7 @@ final class Today {
         // The outlet on YouTube: its live or latest broadcast on this topic.
         View tube = pill("\u25B6  YouTube", (Runnable) () -> playVideo(src[0] + " " + topic + " news live", src[0] + " on YouTube"));
         ((LinearLayout.LayoutParams) tube.getLayoutParams()).setMarginStart(px(10));
-        top.addView(tube);
+        if (!narrowBlock) top.addView(tube);       // a third of the width has no room for it
         if (items == null) {
             TextView wait = text("Loading\u2026", 13, 0x80FFFFFF);
             wait.setPadding(0, px(8), 0, 0);
@@ -2884,10 +2910,18 @@ final class Today {
                     }
                 });
                 pic.setClipToOutline(true);
-                LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(px(118), px(74));
-                pl.setMarginEnd(px(14));
-                line.addView(pic, pl);
-                loadImage(h.image, pic, px(118));
+                if (narrowBlock) {
+                    // In a narrow column the picture goes above the headline, the column's full width.
+                    LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(-1, px(118));
+                    pl.topMargin = px(10);
+                    c.addView(pic, pl);
+                    loadImage(h.image, pic, px(280));
+                } else {
+                    LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(px(118), px(74));
+                    pl.setMarginEnd(px(14));
+                    line.addView(pic, pl);
+                    loadImage(h.image, pic, px(118));
+                }
             }
             TextView t = text(h.title, i == 0 ? 16 : 13, i == 0 ? 0xFFFFFFFF : 0xE6FFFFFF);
             t.setMaxLines(i == 0 ? 3 : 2);
@@ -3141,6 +3175,138 @@ final class Today {
     }
 
     /** Hourly weather in evenly spaced columns, with the day's high and low and the place at the left. */
+    // ---- markets: a row of cards, as in the Stocks app ----------------------------------------------------
+
+    private void marketsRow(final SharedPreferences p) {
+        TextView l = text("MARKETS", 11, 0xF2FFFFFF);
+        l.setLetterSpacing(0.14f);
+        l.setPadding(px(2), px(18), 0, px(8));
+        body.addView(l);
+        HorizontalScrollView hs = new HorizontalScrollView(a);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.setClipChildren(false);
+        hs.setClipToPadding(false);
+        LinearLayout row = new LinearLayout(a);
+        row.setClipChildren(false);
+        row.setPadding(px(2), px(2), px(20), px(6));
+        for (final String sym : Markets.symbols(p)) row.addView(stockCard(p, sym));
+        // The last card adds a stock: a search by name or symbol in the Control Center's sheet.
+        final TextView add = text("+  Add a stock", 13, 0xE6FFFFFF);
+        add.setGravity(Gravity.CENTER);
+        add.setFocusable(true);
+        add.setTag((Runnable) () -> a.sheet.show(a.sheet::addStock, this::render));
+        add.setBackground(Frost.glass(add, px(14), false, Ui.GREEN));
+        add.setOnFocusChangeListener((v, f) -> {
+            add.setBackground(Frost.glass(add, px(14), f, Ui.GREEN));
+            add.setTextColor(f ? 0xFF16161C : 0xE6FFFFFF);
+        });
+        items.add(add);
+        row.addView(add, new LinearLayout.LayoutParams(px(150), px(78)));
+        hs.addView(row);
+        body.addView(hs);
+        Markets.refresh(p, () -> {
+            if (page != null && mode == NEWS && !deep()) render();
+        });
+    }
+
+    private View stockCard(final SharedPreferences p, final String sym) {
+        final Markets.Quote q = Markets.get(sym);
+        final LinearLayout card = new LinearLayout(a);
+        card.setFocusable(true);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(px(14), px(10), px(12), px(10));
+        LinearLayout words = new LinearLayout(a);
+        words.setOrientation(LinearLayout.VERTICAL);
+        final boolean up = q == null || q.change() >= 0;
+        final int tone = up ? 0xFF4CD27A : 0xFFFF6B5E;
+        final TextView name = text(q == null ? sym.replace("^", "") : Markets.label(q), 12, 0xCCFFFFFF);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        final TextView price = text(q == null ? "\u2014" : Markets.price(q.price), 16, 0xFFFFFFFF);
+        price.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        final TextView change = text(q == null ? "Loading\u2026" : String.format(Locale.US, "%s %.2f%%", up ? "\u25B2" : "\u25BC", Math.abs(q.change())), 12,
+                q == null ? 0x80FFFFFF : tone);
+        words.addView(name);
+        words.addView(price);
+        words.addView(change);
+        card.addView(words, new LinearLayout.LayoutParams(px(96), -2));
+        final Spark line = new Spark(a, q == null ? new double[0] : q.day, q == null ? 0 : q.previous, tone);
+        card.addView(line, new LinearLayout.LayoutParams(px(58), px(36)));
+        card.setBackground(Frost.glass(card, px(14), false, Ui.CYAN));
+        final TextView[] all = {name, price, change};
+        final int[] was = {0xCCFFFFFF, 0xFFFFFFFF, q == null ? 0x80FFFFFF : tone};
+        card.setOnFocusChangeListener((v, f) -> {
+            card.setBackground(Frost.glass(card, px(14), f, Ui.CYAN));
+            // Selected, the card is white: the words turn dark (the change keeps a darker shade of its colour).
+            all[0].setTextColor(f ? 0xB316161C : was[0]);
+            all[1].setTextColor(f ? 0xFF16161C : was[1]);
+            all[2].setTextColor(f ? (up ? 0xFF1E8C4A : 0xFFC9372C) : was[2]);
+            line.dark = f;
+            line.invalidate();
+        });
+        // Menu on a card takes that stock (or index) off the row.
+        menuOn.put(card, () -> {
+            Markets.remove(p, sym);
+            a.notice((q == null ? sym : Markets.label(q)) + " taken off the markets row");
+            render();
+        });
+        card.setTag((Runnable) () -> a.notice("Menu on a card takes it off the row"));
+        items.add(card);
+        LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-2, px(78));
+        cl.setMarginEnd(px(10));
+        card.setLayoutParams(cl);
+        return card;
+    }
+
+    /** The day's line on a market card: the prices, with the previous close as a faint dotted level. */
+    private static final class Spark extends View {
+        final double[] pts;
+        final double base;
+        final int tone;
+        boolean dark;
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        Spark(android.content.Context c, double[] pts, double base, int tone) {
+            super(c);
+            this.pts = pts;
+            this.base = base;
+            this.tone = tone;
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas c) {
+            if (pts.length < 2) return;
+            double lo = base > 0 ? base : pts[0], hi = lo;
+            for (double v : pts) {
+                lo = Math.min(lo, v);
+                hi = Math.max(hi, v);
+            }
+            if (hi - lo < 1e-9) hi = lo + 1;
+            float w = getWidth(), h = getHeight(), pad = h * 0.08f;
+            if (base > 0) {
+                float y = (float) (pad + (h - 2 * pad) * (hi - base) / (hi - lo));
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(1f, h / 40f));
+                paint.setColor(dark ? 0x5916161C : 0x59FFFFFF);
+                paint.setPathEffect(new android.graphics.DashPathEffect(new float[]{h / 12f, h / 12f}, 0));
+                c.drawLine(0, y, w, y, paint);
+                paint.setPathEffect(null);
+            }
+            android.graphics.Path path = new android.graphics.Path();
+            for (int i = 0; i < pts.length; i++) {
+                float x = w * i / (pts.length - 1);
+                float y = (float) (pad + (h - 2 * pad) * (hi - pts[i]) / (hi - lo));
+                if (i == 0) path.moveTo(x, y);
+                else path.lineTo(x, y);
+            }
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1.5f, h / 18f));
+            paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+            paint.setColor(dark ? (tone == 0xFF4CD27A ? 0xFF1E8C4A : 0xFFC9372C) : tone);
+            c.drawPath(path, paint);
+        }
+    }
+
     private View weatherStrip() {
         Weather w = a.weather;
         LinearLayout card = new LinearLayout(a);
@@ -3236,6 +3402,11 @@ final class Today {
                 for (String[] f : feeds) if (f[1].equals(src[1])) dup = true;
                 if (!dup) feeds.add(src);
             }
+        }
+        if (p.getBoolean("topic_papers", true)) for (String[] src : PAPERS) {
+            boolean dup = false;
+            for (String[] f : feeds) if (f[1].equals(src[1])) dup = true;
+            if (!dup) feeds.add(src);
         }
         if (feeds.isEmpty()) return;
         fetching = true;

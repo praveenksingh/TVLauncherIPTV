@@ -1140,6 +1140,13 @@ final class Sheet {
                 settingsPage(from);
             });
         }
+        // Two more parts of the page: the markets row and the three papers.
+        for (final String[] part : new String[][]{{"topic_markets", "Markets (indices and your stocks)"}, {"topic_papers", "The papers (NYT, WSJ, FT)"}})
+            option(body, part[1], p.getBoolean(part[0], true), Ui.GREEN, () -> {
+                p.edit().putBoolean(part[0], !p.getBoolean(part[0], true)).apply();
+                settingsPage(from);
+            });
+        option(body, "Add a stock\u2026", false, Ui.GREEN, this::addStock);
 
         // One row per country and topic that has a choice of outlets, showing the current outlet's logo.
         for (int c = 0; c < Today.COUNTRIES.length; c++) {
@@ -1278,6 +1285,37 @@ final class Sheet {
                 if (first == null) first = o;
             }
         }
+        focus(first);
+    }
+
+    /** Daily Brief markets: type a company or symbol, then choose from what matches. */
+    void addStock() {
+        askText("Add a stock", "A company, fund or symbol (Apple, NVDA, Reliance)", this::close, q -> {
+            blurb("Searching\u2026");
+            Ui.work(() -> {
+                final List<String[]> found = Markets.search(q);
+                a.runOnUiThread(() -> {
+                    if (panel != null) stockResults(q, found);
+                });
+            });
+        });
+    }
+
+    private void stockResults(String q, List<String[]> found) {
+        start(this::addStock);
+        title("Add a stock");
+        blurb(found.isEmpty() ? "Nothing found for \u201C" + q + "\u201D. Try the company's name or its symbol."
+                : "OK adds it to the markets row in the Daily Brief. Menu on it there takes it off.");
+        View first = null;
+        for (final String[] x : found) {
+            View o = option(rows, x[1] + "   \u00B7   " + x[0] + (x[2].isEmpty() ? "" : "   \u00B7   " + x[2]), false, Ui.GREEN, () -> {
+                Markets.add(a.prefs(), x[0]);
+                say(x[1] + " added");
+                close();
+            });
+            if (first == null) first = o;
+        }
+        if (first == null) first = option(rows, "Search again", false, Ui.GREEN, this::addStock);
         focus(first);
     }
 
