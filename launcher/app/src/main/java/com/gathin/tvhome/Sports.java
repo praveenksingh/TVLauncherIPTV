@@ -1,0 +1,443 @@
+package com.gathin.tvhome;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TimeZone;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * The IPTV home's score line: today's and tomorrow's games of the teams followed, with the live score.
+ * Fixtures, scores and who shows each game come from ESPN's public team pages (no account). Each game is matched to a channel in the IPTV list by its broadcaster's name; a game only on a
+ * streaming service opens that service's app instead (or its Appstore page, if the app is not on the stick).
+ */
+final class Sports {
+    private Sports() {
+    }
+
+    private static final String TAG = "Sports";
+    private static final String BASE = "https://site.api.espn.com/apis/site/v2/sports/";
+
+    /** {key, ESPN path, name, unused, family}: where each followed team's page is. College teams share one family. */
+    static final String[][] LEAGUES = {
+            {"cfb", "football/college-football", "College Football", "", "ncaa"},
+            {"mcb", "basketball/mens-college-basketball", "Men's College Basketball", "", "ncaa"},
+            {"wcb", "basketball/womens-college-basketball", "Women's College Basketball", "", "ncaa"},
+            {"nfl", "football/nfl", "NFL", "", "nfl"},
+            {"epl", "soccer/eng.1", "Premier League", "", "soccer"},
+    };
+
+    /** Followed until the viewer changes it: Vanderbilt and Tennessee (every sport), the Titans, and Chelsea. family:id:name. */
+    static final String DEFAULT_FAVS = "ncaa:238:Vanderbilt,ncaa:2633:Tennessee,nfl:10:Titans,soccer:363:Chelsea";
+
+    static final class Team {
+        String id = "", name = "", nick = "", abbr = "", logo = "", score = "";
+        int rank = 99;
+        boolean fav;
+    }
+
+    static final class Game {
+        String id = "", league = "", leagueName = "", family = "", state = "pre", detail = "";
+        long start;
+        Team away = new Team(), home = new Team();
+        List<String> on = new ArrayList<>();      // broadcasters, as ESPN writes them
+        Xtream.Item channel;                       // the IPTV channel showing it, if one was found
+        String app = "", appPkg = "";              // else the streaming service showing it
+
+        boolean live() {
+            return "in".equals(state);
+        }
+
+        boolean done() {
+            return "post".equals(state);
+        }
+
+        boolean fav() {
+            return away.fav || home.fav;
+        }
+    }
+
+    // ---- what the viewer chose ----------------------------------------------------------------------
+
+    /** The teams followed, each {family, id, name}. */
+    static List<String[]> favs(SharedPreferences p) {
+        List<String[]> out = new ArrayList<>();
+        for (String s : p.getString("sport_favs", DEFAULT_FAVS).split(",")) {
+            String[] f = s.split(":", 3);
+            if (f.length == 3) out.add(f);
+        }
+        return out;
+    }
+
+    static boolean isFav(SharedPreferences p, String family, String id) {
+        for (String[] f : favs(p)) if (f[0].equals(family) && f[1].equals(id)) return true;
+        return false;
+    }
+
+    // ---- fetching -----------------------------------------------------------------------------------
+
+    private static Game game(SharedPreferences p, String[] lg, JSONObject e) throws Exception {
+        JSONObject c = e.getJSONArray("competitions").getJSONObject(0);
+        Game g = new Game();
+        g.id = lg[0] + ":" + e.optString("id");
+        g.league = lg[0];
+        g.leagueName = lg[2];
+        g.family = lg[4];
+        g.start = parseTime(e.optString("date"));
+        JSONObject st = e.optJSONObject("status");
+        if (st == null) st = c.optJSONObject("status");
+        JSONObject type = st == null ? null : st.optJSONObject("type");
+        if (type != null) {
+            g.state = type.optString("state", "pre");
+            g.detail = type.optString("shortDetail", "");
+            if (type.optBoolean("completed") && "pre".equals(g.state)) g.state = "post";
+            if ("STATUS_POSTPONED".equals(type.optString("name")) || "STATUS_CANCELED".equals(type.optString("name"))) g.state = "off";
+        }
+        JSONArray teams = c.optJSONArray("competitors");
+        for (int i = 0; teams != null && i < teams.length(); i++) {
+            JSONObject x = teams.getJSONObject(i);
+            JSONObject t = x.optJSONObject("team");
+            if (t == null) continue;
+            Team team = "home".equals(x.optString("homeAway")) ? g.home : g.away;
+            team.id = t.optString("id");
+            team.name = t.optString("shortDisplayName", t.optString("displayName"));
+            team.abbr = t.optString("abbreviation");
+            team.nick = t.optString("name", "");
+            team.logo = t.optString("logo");
+            Object sc = x.opt("score");
+            team.score = sc instanceof JSONObject ? ((JSONObject) sc).optString("displayValue", "") : x.optString("score", "");
+            JSONObject r = x.optJSONObject("curatedRank");
+            if (r != null) team.rank = r.optInt("current", 99);
+            team.fav = isFav(p, g.family, team.id);
+        }
+        JSONArray bc = c.optJSONArray("broadcasts");
+        for (int i = 0; bc != null && i < bc.length(); i++) {
+            JSONObject media = bc.getJSONObject(i).optJSONObject("media");
+            if (media != null && !media.optString("shortName").isEmpty() && !g.on.contains(media.optString("shortName"))) g.on.add(media.optString("shortName"));
+            JSONArray names = bc.getJSONObject(i).optJSONArray("names");
+            for (int j = 0; names != null && j < names.length(); j++) {
+                String n = names.optString(j).trim();
+                if (!n.isEmpty() && !g.on.contains(n)) g.on.add(n);
+            }
+        }
+        return g;
+    }
+
+    private static long parseTime(String iso) {
+        for (String pat : new String[]{"yyyy-MM-dd'T'HH:mm'Z'", "yyyy-MM-dd'T'HH:mm:ss'Z'"}) {
+            try {
+                SimpleDateFormat f = new SimpleDateFormat(pat, Locale.US);
+                f.setTimeZone(TimeZone.getTimeZone("UTC"));
+                return f.parse(iso).getTime();
+            } catch (Exception ignored) {
+            }
+        }
+        return 0;
+    }
+
+    private static final java.util.concurrent.ExecutorService NET = java.util.concurrent.Executors.newFixedThreadPool(6);
+
+    /** The next (or current) game of one team in one league, from ESPN's page for the team; kept a minute near a game. */
+    private static final Map<String, Game> nextOf = new ConcurrentHashMap<>();
+    private static final Map<String, Long> nextAt = new ConcurrentHashMap<>();
+
+    private static Game teamNext(SharedPreferences p, String[] lg, String teamId) {
+        String key = lg[0] + "/" + teamId;
+        Game have = nextOf.get(key);
+        Long at = nextAt.get(key);
+        long fresh = have != null && (have.live() || have.start - System.currentTimeMillis() < 3600_000L) ? 60_000L : 15 * 60_000L;
+        if (at != null && System.currentTimeMillis() - at < fresh) return have;
+        try {
+            JSONArray ev = new JSONObject(Weather.get(BASE + lg[1] + "/teams/" + teamId)).getJSONObject("team").optJSONArray("nextEvent");
+            Game g = ev == null || ev.length() == 0 ? null : game(p, lg, ev.getJSONObject(0));
+            if (g != null) nextOf.put(key, g);
+            else nextOf.remove(key);
+            nextAt.put(key, System.currentTimeMillis());
+            return g;
+        } catch (Exception e) {
+            Log.w(TAG, "team failed: " + key + " " + e);
+            return have;
+        }
+    }
+
+    /** Today's and tomorrow's games of the teams followed (at most three), those on now first. Network: off the main thread. */
+    static List<Game> today(Context c) {
+        final SharedPreferences p = Profiles.prefs(c);
+        List<java.util.concurrent.Future<Game>> jobs = new ArrayList<>();
+        for (final String[] f : favs(p)) {
+            boolean firstSoccer = true;
+            for (final String[] lg : LEAGUES) {
+                if (!lg[4].equals(f[0])) continue;
+                if (lg[4].equals("soccer")) {                // a club's page lists its next game in any competition
+                    if (!firstSoccer) continue;
+                    firstSoccer = false;
+                }
+                jobs.add(NET.submit(() -> teamNext(p, lg, f[1])));
+            }
+        }
+        long now = System.currentTimeMillis(), until = startOfToday() + 2 * 86_400_000L;
+        LinkedHashMap<String, Game> mine = new LinkedHashMap<>();
+        for (java.util.concurrent.Future<Game> j : jobs) {
+            try {
+                Game g = j.get(25, java.util.concurrent.TimeUnit.SECONDS);
+                if (g == null || "off".equals(g.state) || mine.containsKey(g.id)) continue;
+                if (g.live() || (g.done() && g.start >= startOfToday()) || ("pre".equals(g.state) && g.start > now - 3600_000L && g.start < until))
+                    mine.put(g.id, g);
+            } catch (Exception e) {
+                Log.w(TAG, "team: " + e);
+            }
+        }
+        List<Game> a = new ArrayList<>(mine.values());
+        Collections.sort(a, (x, y) -> x.live() != y.live() ? (x.live() ? -1 : 1) : Long.compare(x.start, y.start));
+        if (a.size() > 3) a = new ArrayList<>(a.subList(0, 3));
+        IptvDb db = IptvDb.get(c);
+        for (Game g : a) where(c, db, g);
+        return a;
+    }
+
+    private static long startOfToday() {
+        Calendar k = Calendar.getInstance();
+        k.set(Calendar.HOUR_OF_DAY, 0);
+        k.set(Calendar.MINUTE, 0);
+        k.set(Calendar.SECOND, 0);
+        k.set(Calendar.MILLISECOND, 0);
+        return k.getTimeInMillis();
+    }
+
+    private static long endOfToday() {
+        return startOfToday() + 86_400_000L;
+    }
+
+    // ---- where to watch -----------------------------------------------------------------------------
+
+    /** Streaming services: {what ESPN calls it (lower case, start of the name), the name to show, the Fire TV app}. */
+    private static final String[][] APPS = {
+            {"prime video", "Prime Video", "com.amazon.avod"},
+            {"amazon prime", "Prime Video", "com.amazon.avod"},
+            {"netflix", "Netflix", "com.netflix.ninja"},
+            {"peacock", "Peacock", "com.peacocktv.peacockandroid"},
+            {"paramount+", "Paramount+", "com.cbs.ott"},
+            {"espn+", "ESPN", "com.espn.gtv"},
+            {"secn+", "ESPN", "com.espn.gtv"},
+            {"accnx", "ESPN", "com.espn.gtv"},
+            {"espn unlimited", "ESPN", "com.espn.gtv"},
+            {"espn app", "ESPN", "com.espn.gtv"},
+            {"apple tv", "Apple TV", "com.apple.atve.amazon.appletv"},
+            {"mls season pass", "Apple TV", "com.apple.atve.amazon.appletv"},
+            {"disney+", "Disney+", "com.disney.disneyplus"},
+            {"hulu", "Hulu", "com.hulu.plus"},
+            {"youtube tv", "YouTube TV", "com.google.android.youtube.tvunplugged"},
+            {"youtube", "YouTube", "com.amazon.firetv.youtube"},
+            {"dazn", "DAZN", "com.dazn"},
+            {"hbo max", "HBO Max", "com.wbd.stream"},
+            {"max", "HBO Max", "com.wbd.stream"},
+            {"fox one", "Fox One", "com.foxone.android"},
+            {"fubo", "Fubo", "com.fubo.firetv.screen"},
+            {"nba league pass", "NBA", "com.nba.game"},
+            {"nfl+", "NFL", "com.gotv.nflgamecenter.us.lite"},
+            {"victory+", "Victory+", ""},
+    };
+
+    /** The names a broadcaster goes by in IPTV lists, for the ones ESPN writes differently. */
+    private static String[] aliases(String on) {
+        String n = on.toLowerCase(Locale.US).trim();
+        switch (n) {
+            case "usa net": case "usa network": return new String[]{"usa network", "usa"};
+            case "fox": return new String[]{"fox"};
+            case "fs1": return new String[]{"fs1", "fox sports 1"};
+            case "fs2": return new String[]{"fs2", "fox sports 2"};
+            case "cbssn": return new String[]{"cbs sports network", "cbssn", "cbs sports"};
+            case "secn": case "sec network": return new String[]{"sec network", "secn"};
+            case "accn": case "acc network": return new String[]{"acc network", "accn"};
+            case "btn": case "big ten network": return new String[]{"big ten network", "btn"};
+            case "nfl net": case "nfl network": return new String[]{"nfl network"};
+            case "nba tv": return new String[]{"nba tv"};
+            case "espn2": return new String[]{"espn 2", "espn2"};
+            case "espnu": return new String[]{"espnu", "espn u"};
+            case "espnews": return new String[]{"espnews", "espn news"};
+            case "trutv": return new String[]{"trutv", "tru tv"};
+            case "universo": return new String[]{"universo"};
+            case "telemundo": return new String[]{"telemundo"};
+            case "tnt": return new String[]{"tnt", "tnt usa"};
+            default: return new String[]{n};
+        }
+    }
+
+    /** A channel's name without country tags and quality marks: "US: ESPN HD" is "espn". */
+    static String bare(String name) {
+        String s = name.toLowerCase(Locale.US);
+        s = s.replaceAll("[\\[(|]?\\s*\\b(us|usa|en|eng)\\b\\s*[\\])|:]+", " ");      // "US:", "(US)", "USA |"
+        s = s.replaceAll("^\\s*(us|usa)\\s*[-:|]\\s*", " ");
+        s = s.replaceAll("[- ]e$", "");                                              // "ABC-E": the east coast feed
+        s = s.replaceAll("\\b(fhd|uhd|hd|sd|4k|hevc|h265|raw|east|eastern|feed|backup|vip|\\+?1080p?|720p?|50fps|60fps)\\b", " ");
+        s = s.replaceAll("[ᴴᴰᵁᴴᴰᶠ⁶⁰ᶠᵖˢ★◉•]", " ");
+        s = s.replaceAll("[^a-z0-9+& ]", " ").replaceAll("\\s+", " ").trim();
+        return s;
+    }
+
+    /** Finds where to watch a game: the best matching IPTV channel, else the streaming app. */
+    private static void where(Context c, IptvDb db, Game g) {
+        int best = -1;
+        for (String on : g.on) {
+            String low = on.toLowerCase(Locale.US);
+            boolean streaming = false;
+            for (String[] a : APPS) {
+                if (low.startsWith(a[0]) && !(a[0].equals("max") && !low.equals("max"))) {
+                    if (g.app.isEmpty()) {
+                        g.app = a[1];
+                        g.appPkg = a[2];
+                    }
+                    streaming = true;
+                    break;
+                }
+            }
+            if (streaming) continue;
+            for (String alias : aliases(on)) {
+                List<Xtream.Item> found;
+                try {
+                    found = db.search(alias, Xtream.LIVE, 60);
+                } catch (Exception e) {
+                    continue;
+                }
+                for (Xtream.Item x : found) {
+                    int s = score(x, alias);
+                    if (s > best && !IptvStore.dead(c, x.key())) {
+                        best = s;
+                        g.channel = x;
+                    }
+                }
+                if (best >= 100) break;
+            }
+        }
+        if (g.channel == null || best < 100) {
+            Xtream.Item ev = eventChannel(c, db, g);
+            if (ev != null && (g.channel == null || !g.app.isEmpty())) g.channel = ev;
+        }
+        if (g.channel != null) Log.i(TAG, g.away.abbr + "@" + g.home.abbr + " " + g.on + " -> " + g.channel.name);
+        else if (!g.app.isEmpty()) Log.i(TAG, g.away.abbr + "@" + g.home.abbr + " " + g.on + " -> app " + g.app);
+        else Log.i(TAG, g.away.abbr + "@" + g.home.abbr + " " + g.on + " -> nothing");
+    }
+
+    private static final java.util.regex.Pattern WHEN = java.util.regex.Pattern.compile("(20\\d\\d-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d)");
+
+    /**
+     * Many IPTV lists carry a channel for each game ("NBA 02 | Nuggets vs Jazz (2026-10-04 19:00)"): one naming both
+     * teams, dated within a day and a half of the game, if there is one.
+     */
+    private static Xtream.Item eventChannel(Context c, IptvDb db, Game g) {
+        List<String> a = names(g.away), h = names(g.home);
+        if (a.isEmpty() || h.isEmpty()) return null;
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
+        f.setTimeZone(TimeZone.getTimeZone("America/New_York"));
+        for (String word : new String[]{h.get(0), a.get(0)}) {
+            List<Xtream.Item> found;
+            try {
+                found = db.search(word, Xtream.LIVE, 80);
+            } catch (Exception e) {
+                continue;
+            }
+            for (Xtream.Item x : found) {
+                String n = " " + x.name.toLowerCase(Locale.US).replaceAll("[^a-z0-9&]+", " ") + " ";
+                if (!hasAny(n, a) || !hasAny(n, h)) continue;
+                java.util.regex.Matcher m = WHEN.matcher(x.name);
+                if (!m.find()) continue;
+                try {
+                    long t = f.parse(m.group(1) + " " + m.group(2)).getTime();
+                    if (Math.abs(t - g.start) < 36 * 3600_000L && !IptvStore.dead(c, x.key())) return x;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The words a team goes by in a channel's name: "jazz", "utah"; "vanderbilt", "commodores". */
+    private static List<String> names(Team t) {
+        List<String> out = new ArrayList<>();
+        for (String s : new String[]{t.nick, t.name}) {
+            String w = s.toLowerCase(Locale.US).replaceAll("[^a-z0-9& ]+", " ").replaceAll("\\s+", " ").trim();
+            if (w.length() >= 3 && !out.contains(w)) out.add(w);
+        }
+        return out;
+    }
+
+    private static boolean hasAny(String padded, List<String> words) {
+        for (String w : words) if (padded.contains(" " + w + " ")) return true;
+        return false;
+    }
+
+    /** How well a channel's name matches a broadcaster: the name itself best, an affiliate ("ABC 7 New York") next; -1 if not it. */
+    private static int score(Xtream.Item x, String alias) {
+        String b = bare(x.name);
+        String raw = x.name.toLowerCase(Locale.US);
+        boolean us = raw.matches("(?s).*\\b(us|usa)\\b.*");
+        boolean elsewhere = raw.matches("(?s).*\\b(uk|ca|mx|au|nz|ar|br|es|latino|latam|deportes|español|espanol|africa|india|in|caribbean|asia)\\b.*");
+        int s;
+        if (b.equals(alias)) s = 100;
+        else if (b.startsWith(alias + " ") && b.substring(alias.length() + 1).matches("\\d+.*|\\(.*|[a-z]{4} .*|(new york|los angeles|chicago|nashville|boston|philadelphia|washington|atlanta|dallas|miami).*"))
+            s = 70;                                            // a network's local station
+        else return -1;
+        if (us) s += 10;
+        if (elsewhere) s -= 40;
+        if (x.q == 2 || x.q == 1) s += 2;
+        if (x.q == 3) s -= 3;                                  // an HD channel before its 4K copy, which is often a part-time feed
+        return s;
+    }
+
+    /** Opens the streaming app that shows a game, or its Appstore page when the app is not on the stick. */
+    static boolean openApp(android.app.Activity a, Game g) {
+        if (g.app.isEmpty()) return false;
+        android.content.pm.PackageManager pm = a.getPackageManager();
+        Intent go = g.appPkg.isEmpty() ? null : pm.getLeanbackLaunchIntentForPackage(g.appPkg);
+        if (go == null && !g.appPkg.isEmpty()) go = pm.getLaunchIntentForPackage(g.appPkg);
+        if (go == null && "com.amazon.avod".equals(g.appPkg))
+            go = new Intent(Intent.ACTION_VIEW, Uri.parse("https://app.primevideo.com/"));
+        if (go == null) go = new Intent(Intent.ACTION_VIEW, Uri.parse("amzn://apps/android?s=" + Uri.encode(g.app)));
+        try {
+            a.startActivity(go.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "could not open " + g.app + ": " + e);
+            return false;
+        }
+    }
+
+    static boolean appInstalled(Context c, Game g) {
+        if (g.appPkg.isEmpty()) return false;
+        try {
+            c.getPackageManager().getPackageInfo(g.appPkg, 0);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // ---- words --------------------------------------------------------------------------------------
+
+    /** "LIVE · Q3 4:12", "Final", "7:00 PM", "Tomorrow 7:00 PM", "Sat 3:30 PM". */
+    static String when(Game g) {
+        if (g.live()) return g.detail.isEmpty() ? "Live" : g.detail;
+        if (g.done()) return g.detail.isEmpty() ? "Final" : g.detail.replace("FT", "Full time");
+        SimpleDateFormat t = new SimpleDateFormat("h:mm a", Locale.US);
+        String time = t.format(new Date(g.start));
+        long today = startOfToday();
+        if (g.start < today + 86_400_000L) return "Today " + time;
+        if (g.start < today + 2 * 86_400_000L) return "Tomorrow " + time;
+        return new SimpleDateFormat("EEE", Locale.US).format(new Date(g.start)) + " " + time;
+    }
+}

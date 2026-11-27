@@ -1904,6 +1904,11 @@ public class IptvActivity extends Activity {
                     body.addView(pick);
                     ((LinearLayout.LayoutParams) pick.getLayoutParams()).bottomMargin = -px(30);       // it shares the first heading's line
                 }
+                // Today's score of a followed team, in one line at the top; it arrives after the rest of Home.
+                final LinearLayout scoreBox = new LinearLayout(this);
+                scoreBox.setOrientation(LinearLayout.VERTICAL);
+                scoreBox.setClipChildren(false);
+                body.addView(scoreBox);
                 if (!going.isEmpty()) {
                     LinearLayout row = strip(body, "Continue Watching");
                     for (int i = 0; i < going.size(); i++) {
@@ -1993,6 +1998,7 @@ public class IptvActivity extends Activity {
                     }
                     if (all != null && list.size() >= 6) row.addView(seeAll(all));
                 }
+                loadScores(scoreBox, mine);
                 if (wantFocus != null) {
                     View again = findButton(content, wantFocus);
                     if (again != null) again.requestFocus();
@@ -2000,6 +2006,88 @@ public class IptvActivity extends Activity {
                 }
             });
         });
+    }
+
+    // ---- Scores: today's game of a followed team, one line at the top of Home ----------------------------
+
+    private static final int LIVE_RED = 0xFFFF5A5F;
+
+    /** Fetches the followed teams' games and shows today's; asked again every minute while one is on. */
+    private void loadScores(final LinearLayout box, final int mine) {
+        Ui.work(() -> {
+            final List<Sports.Game> games;
+            try {
+                games = Sports.today(getApplicationContext());
+            } catch (Exception e) {
+                Log.w("Sports", "load failed: " + e);
+                return;
+            }
+            main.post(() -> {
+                if (mine != gen || tab != HOME || !stack.isEmpty()) return;
+                View now = getCurrentFocus();
+                boolean inside = now != null && isInside(now, box);
+                int at = inside ? box.indexOfChild((View) now) : -1;
+                box.removeAllViews();
+                if (!games.isEmpty()) {
+                    TextView h = text("Your Teams", 17, 0x80FFFFFF);
+                    h.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                    h.setPadding(px(64), px(14), 0, px(6));
+                    box.addView(h);
+                }
+                for (Sports.Game g : games) box.addView(scoreLine(g));
+                if (at > 0 && at < box.getChildCount()) box.getChildAt(at).requestFocus();
+                else if (inside && box.getChildCount() > 1) box.getChildAt(1).requestFocus();
+                boolean live = false;
+                for (Sports.Game g : games) live |= g.live();
+                main.postDelayed(() -> {
+                    if (mine == gen && tab == HOME && stack.isEmpty()) loadScores(box, mine);
+                }, live ? 60_000L : 5 * 60_000L);
+            });
+        });
+    }
+
+    private static boolean isInside(View v, View box) {
+        for (Object p = v; p instanceof View; p = ((View) p).getParent()) if (p == box) return true;
+        return false;
+    }
+
+    /** "● LIVE  Tennessee 21 – 14 Vanderbilt   ·   Q3 4:12   ·   ESPN"; OK tunes the channel, or opens the app. */
+    private View scoreLine(final Sports.Game g) {
+        final LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(px(18), px(10), px(18), px(10));
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setBackground(idle(r, 14));
+        boolean scored = g.live() || g.done();
+        if (g.live()) {
+            TextView dot = text("\u25CF  LIVE", 13, LIVE_RED);
+            dot.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            dot.setPadding(0, 0, px(14), 0);
+            r.addView(dot);
+        }
+        TextView match = text(scored ? g.away.name + "  " + g.away.score + "  \u2013  " + g.home.score + "  " + g.home.name
+                : g.away.name + "  at  " + g.home.name, 16, 0xFFFFFFFF);
+        match.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        match.setSingleLine(true);
+        r.addView(match);
+        String where = g.channel != null ? g.channel.name : !g.app.isEmpty() ? g.app : g.on.isEmpty() ? "" : g.on.get(0);
+        TextView rest = text("   \u00B7   " + Sports.when(g).replace("Today ", "") + (where.isEmpty() ? "" : "   \u00B7   " + where), 14, 0xB8FFFFFF);
+        rest.setSingleLine(true);
+        rest.setEllipsize(TextUtils.TruncateAt.END);
+        r.addView(rest);
+        r.setOnFocusChangeListener((v, f) -> r.setBackground(f ? lit(r, 14, Ui.FOCUS) : idle(r, 14)));
+        r.setOnClickListener(v -> {
+            if (g.channel != null) activate(g.channel, null);
+            else if (!g.app.isEmpty()) {
+                stopPreview();
+                Sports.openApp(this, g);
+            } else notice(g.on.isEmpty() ? "No TV listing for this game yet" : "None of your channels shows this game (on " + TextUtils.join(", ", g.on) + ")");
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMargins(px(58), px(4), px(58), px(4));
+        r.setLayoutParams(lp);
+        return r;
     }
 
     /** "S1, E3 · 12m" for an episode, "1h 12m left" for a film: what a Continue Watching card says on its picture. */
