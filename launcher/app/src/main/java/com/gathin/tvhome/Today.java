@@ -277,6 +277,7 @@ final class Today {
     void show(int which, boolean fromRight) {
         if (page != null) return;
         mode = which;
+        peopleAll = false;
         detail = null;
         open = null;
         newsOpen = null;
@@ -618,7 +619,10 @@ final class Today {
                     }
                     hs.addView(who);
                     body.addView(hs);
-                    if (theirs != null && !theirs.isEmpty()) wide(theirs, 4);
+                    if (theirs != null && !theirs.isEmpty()) stills(theirs, peopleAll ? theirs.size() : 10, () -> {
+                        peopleAll = true;
+                        render();
+                    });
                 });
             }
             final List<String[]> left = Extras.on(p, "x_unfinished") ? Charts.unfinished(p) : new ArrayList<String[]>();
@@ -792,6 +796,144 @@ final class Today {
             out.add(t);
         }
         return out;
+    }
+
+    /** "From People You Follow" shows every title, not only the first ten (after "All ›" was pressed). */
+    private boolean peopleAll;
+
+    /**
+     * Titles as medium pictures, five to a row: the title's wide still with its name under it, nothing else.
+     * The selected one's year and scores show in one line under the grid. `shown` titles are drawn; if there
+     * are more, the last place is an "All" card that runs `more`.
+     */
+    private void stills(final List<String[]> titles, int shown, Runnable more) {
+        final int cols = 5;
+        // The selected title's year and scores, in one line just above the pictures (always on screen with them).
+        final TextView about = text("Select a picture for its year and scores", 12, 0x99FFFFFF);
+        about.setSingleLine(true);
+        about.setEllipsize(TextUtils.TruncateAt.END);
+        about.setPadding(px(8), px(10), 0, 0);
+        body.addView(about);
+        int n = Math.min(shown, titles.size());
+        boolean cut = n < titles.size();
+        if (cut) n = Math.max(0, n - 1);                       // the last place says "All"
+        LinearLayout row = null;
+        int places = n + (cut ? 1 : 0);
+        for (int i = 0; i < places; i++) {
+            if (i % cols == 0) {
+                row = new LinearLayout(a);
+                row.setPadding(0, px(i == 0 ? 10 : 4), 0, 0);
+                row.setClipChildren(false);
+                row.setClipToPadding(false);
+                body.addView(row);
+            }
+            View card = i < n ? still(titles.get(i), about) : allCard(titles.size(), more, about);
+            LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, -2, 1f);
+            cl.setMargins(px(6), 0, px(6), px(6));
+            row.addView(card, cl);
+        }
+        if (row != null) for (int k = places % cols == 0 ? cols : places % cols; k < cols; k++)
+            row.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));   // a short last row keeps the same sizes
+    }
+
+    /** One medium picture: the title's wide still (its name on graphite until the still arrives), the name under it. */
+    private View still(final String[] item, final TextView about) {
+        final LinearLayout card = new LinearLayout(a);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setFocusable(true);
+        card.setTag(item);
+        card.setClipChildren(false);
+        FrameLayout frame = new FrameLayout(a);
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setCornerRadius(px(10));
+        g.setColor(0xFF24242A);
+        frame.setBackground(g);
+        frame.setClipToOutline(true);
+        frame.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, android.graphics.Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(10));
+            }
+        });
+        TextView name = text(item[0], 12, 0x99FFFFFF);
+        name.setGravity(Gravity.CENTER);
+        name.setPadding(px(8), 0, px(8), 0);
+        name.setMaxLines(2);
+        frame.addView(name, new FrameLayout.LayoutParams(-1, -1));
+        final Art pic = new Art(a);
+        pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        pic.cropFromTop(0.2f);
+        frame.addView(pic, new FrameLayout.LayoutParams(-1, -1));
+        // The picture keeps 16:9 whatever the column's width.
+        card.addView(frame, new LinearLayout.LayoutParams(-1, px(92)));
+        final View rim = new View(a);
+        android.graphics.drawable.GradientDrawable r = new android.graphics.drawable.GradientDrawable();
+        r.setCornerRadius(px(10));
+        r.setStroke(px(2.5f), 0xFFFFFFFF);
+        rim.setBackground(r);
+        rim.setVisibility(View.INVISIBLE);
+        frame.addView(rim, new FrameLayout.LayoutParams(-1, -1));
+        int flags = Library.flags(a.prefs(), item[3]);
+        String marks = ((flags & Library.WATCHED) != 0 ? "  \u2713" : "") + ((flags & Library.LIKED) != 0 ? "  \u2665\uFE0E" : "")
+                + ((flags & Library.WATCHLIST) != 0 ? "  +" : "");
+        final TextView t = text(item[0] + marks, 12, (flags & Library.WATCHED) != 0 ? 0x99FFFFFF : 0xE6FFFFFF);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setPadding(px(2), px(6), px(2), 0);
+        card.addView(t);
+        card.setOnFocusChangeListener((v, f) -> {
+            rim.setVisibility(f ? View.VISIBLE : View.INVISIBLE);
+            card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).start();
+            t.setTextColor(f ? 0xFFFFFFFF : (flags & Library.WATCHED) != 0 ? 0x99FFFFFF : 0xE6FFFFFF);
+            if (f) {
+                about.setTextColor(0xE6FFFFFF);
+                StringBuilder sb = new StringBuilder(item[0]);
+                if (item[1] != null && !item[1].isEmpty()) sb.append("   \u00B7   ").append(item[1]);
+                if (item.length > 5 && !item[5].isEmpty()) sb.append("   \u00B7   IMDb ").append(item[5]);
+                if (!item[2].isEmpty()) sb.append("   \u00B7   Rotten Tomatoes ").append(item[2]).append('%');
+                about.setText(sb.toString());
+            }
+        });
+        items.add(card);
+        // The still is looked up (once per run) and drawn when it comes.
+        final String id = item[3];
+        pic.setTag(R.id.icon, id);
+        Ui.work(() -> {
+            final String wide = Charts.backdrop(item);
+            if (wide.isEmpty()) return;
+            final String small = wide.replace("s1440", "s640");
+            a.runOnUiThread(() -> {
+                if (id.equals(pic.getTag(R.id.icon))) loadImage(small, pic, px(200));
+            });
+        });
+        return card;
+    }
+
+    /** The last place of a cut grid: how many there are in all; OK shows them all. */
+    private View allCard(int all, Runnable more, final TextView about) {
+        final LinearLayout card = new LinearLayout(a);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setFocusable(true);
+        card.setTag(more);
+        final TextView box = text("All " + all + "  \u203A", 14, 0xE6FFFFFF);
+        box.setGravity(Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setCornerRadius(px(10));
+        g.setColor(0x1FFFFFFF);
+        g.setStroke(px(1), 0x33FFFFFF);
+        box.setBackground(g);
+        card.addView(box, new LinearLayout.LayoutParams(-1, px(92)));
+        card.setOnFocusChangeListener((v, f) -> {
+            g.setColor(f ? 0xFFFFFFFF : 0x1FFFFFFF);
+            box.setTextColor(f ? 0xFF16161C : 0xE6FFFFFF);
+            card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).start();
+            if (f) {
+                about.setTextColor(0xE6FFFFFF);
+                about.setText("Show all " + all + " titles from the people you follow");
+            }
+        });
+        items.add(card);
+        return card;
     }
 
     /** A list across the full width, in `columns` equal columns, ranked down each column in turn. */
