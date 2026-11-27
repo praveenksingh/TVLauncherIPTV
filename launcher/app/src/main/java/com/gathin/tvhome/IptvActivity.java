@@ -411,8 +411,78 @@ public class IptvActivity extends Activity {
 
     // ---- the screen stack ------------------------------------------------------------------------------
 
+    /** For each screen left by going deeper: what was selected on it, so Back returns to that very thing. */
+    private final java.util.Map<Runnable, String> leftOn = new java.util.IdentityHashMap<>();
+
+    /** A selected thing's identity on its screen: the words it shows (a card's name, a button's label). */
+    private static String identity(View v) {
+        if (v == null) return null;
+        StringBuilder b = new StringBuilder();
+        collectWords(v, b);
+        return b.length() == 0 ? null : b.toString();
+    }
+
+    private static void collectWords(View v, StringBuilder b) {
+        if (b.length() > 120) return;
+        if (v instanceof TextView) {
+            CharSequence t = ((TextView) v).getText();
+            if (t != null && t.length() > 0) b.append(t).append('|');
+        } else if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectWords(g.getChildAt(i), b);
+        }
+    }
+
+    /** Finds the focusable thing on screen that shows these words. */
+    private View findIdentity(View in, String want) {
+        if (in == null || want == null || in.getVisibility() != View.VISIBLE) return null;
+        if (in.isFocusable() && want.equals(identity(in))) return in;
+        if (in instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) in;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View got = findIdentity(g.getChildAt(i), want);
+                if (got != null) return got;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Back returns to exactly what was selected before going deeper. Screens such as Home fill in over a moment,
+     * so this looks again a few times, and gives up as soon as the viewer has moved the selector themselves.
+     */
+    private void returnTo(final String want) {
+        if (want == null) return;
+        final int mine = gen;
+        final boolean[] done = {false};
+        for (long wait : new long[]{0, 120, 300, 600, 1000, 1600, 2400}) {
+            main.postDelayed(() -> {
+                if (done[0] || mine != gen) return;
+                View now = root.findFocus();
+                if (now != null && want.equals(identity(now))) {
+                    done[0] = true;
+                    return;
+                }
+                // Only where the screen put the selector by itself (its first thing, the menu bubble, nowhere):
+                // anything else means the viewer has moved on, and is left alone.
+                if (now != null && now != capsule && !"first".equals(now.getTag())) {
+                    done[0] = true;
+                    return;
+                }
+                View v = findIdentity(root, want);
+                if (v != null) {
+                    v.requestFocus();
+                    done[0] = true;
+                }
+            }, wait);
+        }
+    }
+
     private void go(Runnable screen) {
-        if (current != null) stack.add(current);
+        if (current != null) {
+            stack.add(current);
+            leftOn.put(current, identity(root.findFocus()));
+        }
         current = screen;
         rebuild();
         arrive(1);
@@ -494,6 +564,7 @@ public class IptvActivity extends Activity {
             rebuild();
             backing = false;
             arrive(-1);
+            returnTo(leftOn.remove(current));
             return;
         }
         if (sectionBack != null && sectionBack.getAsBoolean()) return;
@@ -711,6 +782,17 @@ public class IptvActivity extends Activity {
         g.setCornerRadius(radiusDp < 0 ? px(200) : px(radiusDp));
         g.setStroke(Math.max(1, px(0.75f)), 0x3DFFFFFF);
         return g;
+    }
+
+    /** The category list at the left of the section in front (Live TV, Movies, Series), if one is showing. */
+    private View sideList;
+
+    /** The two overlap in height on the screen: they sit in the same row. Shared rule with Watch Next. */
+    static boolean sameRow(View x, View y) {
+        int[] a = new int[2], b = new int[2];
+        x.getLocationOnScreen(a);
+        y.getLocationOnScreen(b);
+        return Math.min(a[1] + x.getHeight(), b[1] + y.getHeight()) > Math.max(a[1], b[1]);
     }
 
     private static boolean within(View v, View of) {
@@ -1001,6 +1083,19 @@ public class IptvActivity extends Activity {
                 if ((k == KeyEvent.KEYCODE_DPAD_DOWN || k == KeyEvent.KEYCODE_DPAD_UP) && f != null
                         && android.view.FocusFinder.getInstance().findNextFocus((ViewGroup) navView, f,
                         k == KeyEvent.KEYCODE_DPAD_DOWN ? View.FOCUS_DOWN : View.FOCUS_UP) == null) return true;
+            }
+        }
+        if (menuView == null && navView == null && e.getAction() == KeyEvent.ACTION_DOWN
+                && (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT || e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            // The rule shared with Watch Next: Left and Right keep to the row. Something further across but in
+            // another row is not "to the right", so at the end of a row the key does nothing instead of throwing
+            // the selector somewhere else on the screen. The one crossing allowed is a section's categories at
+            // the left and its list beside them.
+            View f = root.findFocus();
+            if (f != null) {
+                View next = f.focusSearch(e.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT ? View.FOCUS_LEFT : View.FOCUS_RIGHT);
+                boolean sides = sideList != null && sideList.isAttachedToWindow() && (within(f, sideList) || within(next == null ? f : next, sideList));
+                if (next != null && next != f && !sides && !sameRow(f, next)) return true;
             }
         }
         if (menuView == null) {
@@ -2176,6 +2271,7 @@ public class IptvActivity extends Activity {
         right.setClipToPadding(false);
         row.addView(right, new FrameLayout.LayoutParams(-1, -1));
         final RecyclerView side = new RecyclerView(this);
+        sideList = side;
         side.setLayoutManager(new LinearLayoutManager(this));
         side.setClipToPadding(false);
         side.setPadding(0, px(4), px(10), px(60));

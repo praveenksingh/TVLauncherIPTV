@@ -328,12 +328,11 @@ final class Today {
         status.setPadding(0, 0, px(10), 0);
         header.addView(status);
         header.addView(keyHint(Glyph.KEY_PLAY_PAUSE, "Refresh"));
-        SharedPreferences sp = a.prefs();
         header.addView(keyHint(Glyph.KEY_OK, "Open"));
         header.addView(keyHint(Glyph.KEY_MENU, "Customize"));
-        // Which way the neighbouring pages lie.
-        header.addView(keyHint(Glyph.KEY_DPAD, mode == MOVIES ? (enabled(sp) ? "Left: " + NAME_NEWS + "  \u00B7  Right: Apps" : "Right: Apps")
-                : (moviesOn(sp) ? "Right: " + NAME_MOVIES : "Right: Apps")));
+        // Where the keys lead from here: filled in by every render (see wayHint()).
+        way = keyHint(Glyph.KEY_DPAD, "");
+        header.addView(way);
         column.addView(header);
         topBar = header;
 
@@ -404,20 +403,33 @@ final class Today {
             case KeyEvent.KEYCODE_DPAD_UP:
                 if (!step(View.FOCUS_UP)) scroll.smoothScrollBy(0, -px(250));
                 break;
+            // The one rule for these pages (the same as in IPTV):
+            //  - On a page's own level (Watch Next, Daily Brief), Left and Right past the last thing move to the
+            //    page beside it: Daily Brief | Watch Next | the apps.
+            //  - On a page opened from it (a title, a person, a list, the news), Left and Right only move inside
+            //    the page; they never leave it. The header says where Back goes instead.
+            //  - Back, deep in a long page, first returns to its top; then it goes one page back, to exactly where
+            //    it was left; on the page's own level it closes to the apps.
             case KeyEvent.KEYCODE_DPAD_LEFT:
-                // Past the left-most title on the Movies page lies the News page.
-                if (!step(View.FOCUS_LEFT) && e.getRepeatCount() == 0 && mode == MOVIES && detail == null && open == null && newsOpen == null
-                        && enabled(a.prefs())) switchTo(NEWS);
+                if (!step(View.FOCUS_LEFT) && e.getRepeatCount() == 0 && !deep() && mode == MOVIES && enabled(a.prefs())) switchTo(NEWS);
                 break;
             case KeyEvent.KEYCODE_DPAD_RIGHT:
-                if (!step(View.FOCUS_RIGHT) && e.getRepeatCount() == 0 && detail == null && open == null && newsOpen == null) {
+                if (!step(View.FOCUS_RIGHT) && e.getRepeatCount() == 0 && !deep()) {
                     if (mode == NEWS && moviesOn(a.prefs())) switchTo(MOVIES);
                     else close();
                 }
                 break;
             case KeyEvent.KEYCODE_BACK:
                 if (e.getRepeatCount() > 0) break;
-                if (open != null || detail != null || newsOpen != null) {      // one page back, to where it was
+                if (scroll.getScrollY() > px(80)) {                         // first to the top of this page
+                    scroll.smoothScrollTo(0, 0);
+                    for (View v : items) if (v.isShown()) {
+                        v.requestFocus();
+                        break;
+                    }
+                    break;
+                }
+                if (deep()) {                                                // one page back, to where it was
                     open = null;
                     newsOpen = null;
                     detail = null;
@@ -486,6 +498,7 @@ final class Today {
         else if (newsOpen != null) renderNews();
         else if (detail != null) renderDetail();
         else renderMain();
+        wayHint();
         // Focus stays where it was; on a page just opened it starts on the first title (or the first button).
         if (!items.isEmpty()) {
             int at = Math.min(items.size() - 1, focusAt);
@@ -959,6 +972,47 @@ final class Today {
         lp.setMarginEnd(px(10));
         t.setLayoutParams(lp);
         return t;
+    }
+
+    /** The D-pad hint in the header: where Left, Right and Back lead from the page in front. */
+    private View way;
+
+    /** A page opened from Watch Next or Daily Brief (a title, a person, a list, the news) is in front. */
+    private boolean deep() {
+        return open != null || detail != null || newsOpen != null;
+    }
+
+    /** What the page underneath is called: where Back goes from here. */
+    private String backName() {
+        if (backs.isEmpty()) return mode == MOVIES ? NAME_MOVIES : NAME_NEWS;
+        Object[] s = backs.get(backs.size() - 1);
+        if (s[1] != null) return ((String[]) s[1])[0];                         // a title's page
+        if (s[6] != null) return String.valueOf(((Object[]) s[6])[0]);       // a page of news
+        if (s[4] != null) {                                                    // a person, or a list
+            int[] d = (int[]) s[4];
+            String person = (String) s[9], list = (String) s[7];
+            if (d[0] == -5 && person != null && !person.isEmpty()) return person;
+            if (list != null && !list.isEmpty()) return list;
+            return "the list";
+        }
+        return mode == MOVIES ? NAME_MOVIES : NAME_NEWS;
+    }
+
+    /** Sets the header's D-pad hint for the page in front. */
+    private void wayHint() {
+        if (!(way instanceof LinearLayout) || ((LinearLayout) way).getChildCount() < 2) return;
+        SharedPreferences sp = a.prefs();
+        String say;
+        if (deep()) {
+            String to = backName();
+            if (to.length() > 28) to = to.substring(0, 27).trim() + "\u2026";
+            say = "Back: " + to;
+        } else if (mode == MOVIES) {
+            say = enabled(sp) ? "Left: " + NAME_NEWS + "  \u00B7  Right: Apps" : "Right: Apps";
+        } else {
+            say = moviesOn(sp) ? "Right: " + NAME_MOVIES : "Right: Apps";
+        }
+        ((TextView) ((LinearLayout) way).getChildAt(1)).setText(say);
     }
 
     /** Remembers where this page is, and starts the next one at its top. */
@@ -2483,9 +2537,14 @@ final class Today {
         if (f == null) return false;
         View next = f.focusSearch(direction);
         if (next == null || next.getTag() == null) return false;
+        // Left and Right keep to the row: a thing further across but lower down (or higher up) is not "to the
+        // right". At the end of a row the key means the page beside (on Watch Next and Daily Brief), or nothing
+        // on a page opened from them.
+        if ((direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT) && !IptvActivity.sameRow(f, next)) return false;
         next.requestFocus();
         return true;
     }
+
 
     private View rule(int color, int topDp) {
         View v = new View(a);

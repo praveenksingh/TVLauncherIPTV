@@ -1197,3 +1197,10 @@ press of mine went to the home screen; no OK.
 - Built, 30 tests pass; **not installed yet** (IPTV was open on the TV).
 - **Local git repo:** `fire-tv-cleanup` is now on local branch `family-build`, commit a2f990c, with notes copied into `notes/`. Pushing is switched off for both GitHub remotes (pushurl DISABLED-local-only); `dist/`, APKs and `tools/iconvenv/` ignored; the ADB key stays ignored.
 - **Followed people (Watch Next):** the "From People You Follow" block now has an EDIT line of capsules, one per followed person; OK opens their page, where Following switches off. The block shows even before their titles arrive. Titles per person 3 → 6, and the row's cap 10 → 40 (`Charts.fromPeople`). Built, 30 tests pass.
+
+## 27 Nov 2026: one navigation rule, everywhere
+
+- **The rule (Watch Next, Daily Brief and IPTV):** Left and Right keep to the row (`IptvActivity.sameRow`); something further across in another row is not "to the right". At the end of a row: on Watch Next and Daily Brief the key moves to the page beside (Daily Brief | Watch Next | apps); on any page opened from them, and everywhere in IPTV, it does nothing. The one crossing kept: a section's categories and its list.
+- **Back:** deep in a long page, first to its top; then one page back to exactly what was selected (Watch Next kept its place already; IPTV now does too: `leftOn`, `returnTo`, by the selected thing's words); on a page's own level: Watch Next closes to the apps, IPTV opens its menu, Back on the menu goes to IPTV Home; only Home leaves IPTV.
+- **Header hint is live (Watch Next):** "Left: Daily Brief · Right: Apps" on the main page; on a title, person, list or news page it says "Back: <the page underneath>" (the person page used to say Left/Right, which did nothing). `wayHint()`, `backName()`.
+- Checked on the TV: person page Right ×10 stays, Back ×3 = top, title, Watch Next (selector restored); Left to Daily Brief, Right from its top row to Watch Next and on to the apps; IPTV hero Right stops at ›, Continue Watching Right stops at its last card, title page Right stops at More, Back = Play, then Home on the card opened.
