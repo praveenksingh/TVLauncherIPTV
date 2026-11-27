@@ -168,6 +168,24 @@ public class IptvPlayer extends Activity implements Player.Listener {
                 .build();
         player.setVideoSurfaceView(surface);
         player.addListener(this);
+        // Frame-rate matching: the picture's own rate is measured from the frames as they are shown (IPTV
+        // streams rarely state it), then the TV is switched to the refresh rate that fits it (50 Hz for European
+        // channels, 23.976 for films), so motion does not judder. Leaving the player gives the TV its usual rate back.
+        player.setVideoFrameMetadataListener((presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
+            if (rateDone) return;
+            if (lastFrameUs >= 0 && presentationTimeUs > lastFrameUs) {
+                long d = presentationTimeUs - lastFrameUs;
+                if (d > 5_000 && d < 100_000 && gaps < frameGaps.length) frameGaps[gaps++] = d;
+            }
+            lastFrameUs = presentationTimeUs;
+            if (gaps == frameGaps.length) {
+                rateDone = true;
+                long[] g = frameGaps.clone();
+                java.util.Arrays.sort(g);
+                final float fps = 1_000_000f / g[g.length / 2];
+                main.post(() -> matchRate(fps));
+            }
+        });
         root.getViewTreeObserver().addOnPreDrawListener(() -> {
             Ui.keepInk();                  // the selected row: white with dark words, as everywhere else
             return true;
@@ -342,8 +360,45 @@ public class IptvPlayer extends Activity implements Player.Listener {
         showControls(true);
     }
 
+    // Frame-rate matching (see where the player is built).
+    private final long[] frameGaps = new long[48];
+    private volatile int gaps;
+    private volatile long lastFrameUs = -1;
+    private volatile boolean rateDone;
+
+    /** Asks for the TV mode, at the present size, whose refresh rate fits `fps`; nothing if it already fits. */
+    private void matchRate(float fps) {
+        try {
+            android.view.Display d = getWindowManager().getDefaultDisplay();
+            android.view.Display.Mode cur = d.getMode();
+            android.view.Display.Mode[] modes = d.getSupportedModes();
+            float[] rates = new float[modes.length];
+            int[] w = new int[modes.length], h = new int[modes.length];
+            for (int i = 0; i < modes.length; i++) {
+                rates[i] = modes[i].getRefreshRate();
+                w[i] = modes[i].getPhysicalWidth();
+                h[i] = modes[i].getPhysicalHeight();
+            }
+            int at = IptvStore.modeFor(fps, rates, w, h, cur.getPhysicalWidth(), cur.getPhysicalHeight());
+            StringBuilder all = new StringBuilder();
+            for (int i = 0; i < modes.length; i++) all.append(' ').append(w[i]).append('x').append(h[i]).append('@').append(rates[i]);
+            Log.i(TAG, "frame rate " + fps + " fps, TV at " + cur.getPhysicalWidth() + "x" + cur.getPhysicalHeight() + "@" + cur.getRefreshRate()
+                    + (at < 0 ? ", no better mode" : ", wants " + rates[at]) + "; modes:" + all);
+            if (at < 0 || modes[at].getModeId() == cur.getModeId()) return;
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            if (lp.preferredDisplayModeId == modes[at].getModeId()) return;
+            lp.preferredDisplayModeId = modes[at].getModeId();
+            getWindow().setAttributes(lp);
+        } catch (Throwable t) {
+            Log.w(TAG, "frame rate not matched: " + t);
+        }
+    }
+
     private void open(String address) {
         say("Loading…");
+        lastFrameUs = -1;
+        gaps = 0;
+        rateDone = false;
         player.setMediaItem(MediaItem.fromUri(address));
         player.setPlaybackSpeed(now.live ? 1f : speed);
         player.prepare();

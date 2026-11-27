@@ -454,4 +454,21 @@ final class IptvStore {
         File[] all = new File(c.getCacheDir(), "iptv_img").listFiles();
         if (all != null) for (File f : all) f.delete();
     }
+
+    /**
+     * Frame-rate matching: of the TV's modes at the present size, the one whose refresh rate is a whole multiple
+     * of the picture's rate (25 fps fits 50 Hz, 23.976 fits 23.976 Hz), the highest such; -1 if none fits.
+     */
+    static int modeFor(float fps, float[] rates, int[] w, int[] h, int curW, int curH) {
+        if (!(fps > 10 && fps < 130)) return -1;
+        int best = -1;
+        for (int i = 0; i < rates.length; i++) {
+            if (w[i] != curW || h[i] != curH) continue;
+            float k = rates[i] / fps;
+            int n = Math.round(k);
+            if (n < 1 || Math.abs(k - n) > 0.0006f * n) continue;
+            if (best < 0 || rates[i] > rates[best]) best = i;
+        }
+        return best;
+    }
 }

@@ -1196,7 +1196,12 @@ final class Sheet {
         box.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         box.setPadding(px(18), 0, px(16), 0);
         box.setBackground(Frost.glass(box, -1, false, Ui.CYAN));
-        box.setOnFocusChangeListener((v, f) -> box.setBackground(Frost.glass(box, -1, f, Ui.CYAN)));
+        // Selected, the box turns white: its words turn dark so they stay readable.
+        box.setOnFocusChangeListener((v, f) -> {
+            box.setBackground(Frost.glass(box, -1, f, Ui.CYAN));
+            box.setTextColor(f ? 0xFF16161C : 0xFFFFFFFF);
+            box.setHintTextColor(f ? 0x8C16161C : 0x99FFFFFF);
+        });
         box.setOnEditorActionListener((v, action, e) -> {
             String q = box.getText().toString().trim();
             if (!q.isEmpty()) done.accept(q);
@@ -1236,7 +1241,12 @@ final class Sheet {
         search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         search.setPadding(px(18), 0, px(16), 0);
         search.setBackground(Frost.glass(search, -1, false, Ui.CYAN));
-        search.setOnFocusChangeListener((v, f) -> search.setBackground(Frost.glass(search, -1, f, Ui.CYAN)));
+        // Selected, the box turns white: its words turn dark so they stay readable.
+        search.setOnFocusChangeListener((v, f) -> {
+            search.setBackground(Frost.glass(search, -1, f, Ui.CYAN));
+            search.setTextColor(f ? 0xFF16161C : 0xFFFFFFFF);
+            search.setHintTextColor(f ? 0x8C16161C : 0x99FFFFFF);
+        });
         search.setOnEditorActionListener((v, action, e) -> {
             final String q = search.getText().toString().trim();
             if (q.isEmpty()) return true;

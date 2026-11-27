@@ -406,4 +406,19 @@ public class LogicTest {
         assertEquals("SN", IptvStore.monogram("UK Sky News"));
         assertEquals("", IptvStore.monogram(""));
     }
+
+    @Test
+    public void frameRateMatching() {
+        float[] r = {60.000004f, 59.94f, 50f, 29.97f, 23.976f, 24f, 25f, 30f, 50f};
+        int[] w = {1920, 1920, 1920, 1920, 1920, 1920, 1920, 1920, 3840};
+        int[] h = {1080, 1080, 1080, 1080, 1080, 1080, 1080, 1080, 2160};
+        assertEquals(2, IptvStore.modeFor(25f, r, w, h, 1920, 1080));     // European TV -> 50 Hz at the same size
+        assertEquals(2, IptvStore.modeFor(50f, r, w, h, 1920, 1080));
+        assertEquals(1, IptvStore.modeFor(29.97f, r, w, h, 1920, 1080));     // US TV -> 59.94
+        assertEquals(1, IptvStore.modeFor(59.94f, r, w, h, 1920, 1080));
+        assertEquals(4, IptvStore.modeFor(23.976f, r, w, h, 1920, 1080));    // film -> 23.976, not 24
+        assertEquals(0, IptvStore.modeFor(30f, r, w, h, 1920, 1080));
+        assertEquals(-1, IptvStore.modeFor(17f, r, w, h, 1920, 1080));
+        assertEquals(-1, IptvStore.modeFor(0f, r, w, h, 1920, 1080));
+    }
 }
