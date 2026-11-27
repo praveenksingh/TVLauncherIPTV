@@ -277,7 +277,7 @@ final class Today {
     void show(int which, boolean fromRight) {
         if (page != null) return;
         mode = which;
-        peopleAll = false;
+        expanded.clear();
         detail = null;
         open = null;
         newsOpen = null;
@@ -619,49 +619,35 @@ final class Today {
                     }
                     hs.addView(who);
                     body.addView(hs);
-                    if (theirs != null && !theirs.isEmpty()) stills(theirs, peopleAll ? theirs.size() : 10, () -> {
-                        peopleAll = true;
-                        render();
-                    });
+                    if (theirs != null && !theirs.isEmpty()) stills(theirs, "people", 10);
                 });
             }
             final List<String[]> left = Extras.on(p, "x_unfinished") ? Charts.unfinished(p) : new ArrayList<String[]>();
             if (!left.isEmpty()) {
                 sections.add(() -> {
                     heading("PICK UP AGAIN", "Started a while ago", null);
-                    plain = true;
-                    wide(left, 4);
-                    plain = false;
+                    stills(left, "again", 10);
                 });
             }
             if (!newOnes.isEmpty()) {
                 sections.add(() -> {
                     heading("NEW EPISODES", "Series you follow", null);
-                    plain = true;
-                    wide(newOnes, 4);
-                    plain = false;
+                    stills(newOnes, "episodes", 10);
                 });
             }
             if (!saved.isEmpty() || !liked.isEmpty() || hasPicks) {
                 sections.add(() -> {
-                    List<View> mine = new ArrayList<>();
-                    plain = true;
-                    // Films and series apart, each with its own list.
+                    heading("FOR YOU", "Your lists", null);
+                    // Films and series apart, each with its own row of pictures; then the viewer's own lists.
                     if (hasPicks) {
                         String why = "Because you like " + p.getString("picks_why", "these");
                         List<String[]> pf = Charts.picksOf(false), ps = Charts.picksOf(true);
-                        if (!pf.isEmpty()) mine.add(listBlock("RECOMMENDED FILMS", why, pf));
-                        if (!ps.isEmpty()) mine.add(listBlock("RECOMMENDED SERIES", why, ps));
+                        if (!pf.isEmpty()) pictureBlock("Recommended Films", why, pf, "picks_f", null, 10);
+                        if (!ps.isEmpty()) pictureBlock("Recommended Series", why, ps, "picks_s", null, 10);
                     }
-                    mine.add(saved.isEmpty()
-                            ? note("WATCHLIST", "Nothing saved yet. Open a title and choose Watchlist to keep it here.")
-                            : listBlock("WATCHLIST", saved.size() + (saved.size() == 1 ? " title" : " titles"), saved));
-                    if (!liked.isEmpty()) mine.add(listBlock("LIKED", "Your recommendations are drawn from these", liked));
-                    plain = false;
-                    heading("FOR YOU", "Your lists", null);
-                    plain = true;
-                    grid(mine);
-                    plain = false;
+                    if (saved.isEmpty()) body.addView(note("WATCHLIST", "Nothing saved yet. Open a title and choose Watchlist to keep it here."));
+                    else pictureBlock("Watchlist", saved.size() + (saved.size() == 1 ? " title" : " titles"), saved, "saved", null, 10);
+                    if (!liked.isEmpty()) pictureBlock("Liked", "Your recommendations are drawn from these", liked, "liked", null, 10);
                 });
                 any = true;
             }
@@ -679,7 +665,7 @@ final class Today {
                     final List<String[]> shown = pick(Charts.list(c, cat), seen, Charts.TOP_SHOWN);
                     sections.add(() -> {
                         heading(cat[1].toUpperCase(Locale.US), Charts.COUNTRIES[c], new int[]{c, at});
-                        wide(shown, 4);
+                        stills(shown, "top" + c + "_" + at, 10);
                     });
                 }
                 for (final String group : new String[]{"kid", "smart", "genre"}) {
@@ -698,10 +684,11 @@ final class Today {
                         final List<Object[]> pair = blocks.subList(i, Math.min(i + 2, blocks.size()));
                         final boolean last = i + 2 >= blocks.size();
                         sections.add(() -> {
-                            List<View> views = new ArrayList<>();
-                            for (Object[] b : pair) views.add(catBlock(c, (String[]) b[0], (Integer) b[1], (List<String[]>) b[2]));
-                            grid(views);
-                            if (!last) body.addView(rule(0x26FFFFFF, 8));
+                            // Each smart or genre list: its name (selectable: See all), then one row of pictures.
+                            for (Object[] b : pair) {
+                                String[] cat = (String[]) b[0];
+                                pictureBlock(cat[1], cat[3], (List<String[]>) b[2], "cat" + c + "_" + b[1], new int[]{c, (Integer) b[1]}, 5);
+                            }
                         });
                     }
                 }
@@ -762,23 +749,43 @@ final class Today {
 
     /** As above, with a "See all" button at the right when `seeAll` ({country, list}) is given. */
     private void heading(String kind, String country, int[] seeAll) {
+        // Sections stand apart: a clear line between one section and the next, then the name large in title
+        // case ("From People You Follow"), what it holds quieter beside it.
+        if (body.getChildCount() > 0) body.addView(rule(0x4DFFFFFF, 30));
         LinearLayout h = new LinearLayout(a);
-        h.setGravity(Gravity.CENTER_VERTICAL);
-        h.setPadding(px(2), px(26), 0, px(6));
-        // The words sit in their own capsule-sized group: when the heading can be selected, the highlight is
-        // the size of the words, not a band across the page.
+        h.setGravity(Gravity.BOTTOM);
+        h.setPadding(px(2), px(18), 0, px(4));
         LinearLayout words = new LinearLayout(a);
-        words.setGravity(Gravity.CENTER_VERTICAL);
-        TextView k = text(kind, 15, 0xFFFFFFFF);
-        k.setLetterSpacing(0.18f);
+        words.setGravity(Gravity.BOTTOM);
+        TextView k = text(titleCase(kind), 22, 0xFFFFFFFF);
+        k.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         words.addView(k);
-        TextView c = text("  \u00B7  " + country.toUpperCase(Locale.US), 15, 0xA6FFFFFF);
-        c.setLetterSpacing(0.18f);
-        words.addView(c);
+        if (country != null && !country.isEmpty()) {
+            TextView c = text("   " + country, 13, 0x99FFFFFF);
+            c.setPadding(0, 0, 0, px(3));
+            words.addView(c);
+        }
         if (seeAll != null) header(words, seeAll);
         h.addView(words, new LinearLayout.LayoutParams(-2, -2));
         body.addView(h);
-        body.addView(rule(0x59FFFFFF, 0));
+    }
+
+    /** "FROM PEOPLE YOU FOLLOW" as "From People You Follow"; short words stay small, TV and US stay capitals. */
+    static String titleCase(String s) {
+        if (s == null) return "";
+        java.util.Set<String> small = new java.util.HashSet<>(java.util.Arrays.asList("a", "an", "and", "of", "the", "for", "in", "on", "to", "by", "or"));
+        java.util.Set<String> keep = new java.util.HashSet<>(java.util.Arrays.asList("TV", "US", "UK", "IMDB", "IPTV"));
+        StringBuilder out = new StringBuilder();
+        String[] w = s.trim().split(" ");
+        for (int i = 0; i < w.length; i++) {
+            String x = w[i];
+            if (i > 0) out.append(' ');
+            if (keep.contains(x.toUpperCase(Locale.US)) && x.equals(x.toUpperCase(Locale.US))) out.append(x.equals("IMDB") ? "IMDb" : x);
+            else if (x.isEmpty()) continue;
+            else if (i > 0 && small.contains(x.toLowerCase(Locale.US))) out.append(x.toLowerCase(Locale.US));
+            else out.append(Character.toUpperCase(x.charAt(0))).append(x.substring(1).toLowerCase(Locale.US));
+        }
+        return out.toString();
     }
 
     /**
@@ -798,8 +805,45 @@ final class Today {
         return out;
     }
 
-    /** "From People You Follow" shows every title, not only the first ten (after "All ›" was pressed). */
-    private boolean peopleAll;
+    /** The picture grids opened in full with their "All" card (by section), until the page is closed. */
+    private final java.util.Set<String> expanded = new java.util.HashSet<>();
+    /** Stills are looked up a few at a time, so a long page does not start a hundred lookups at once. */
+    private static final java.util.concurrent.ExecutorService stillWork = java.util.concurrent.Executors.newFixedThreadPool(3);
+
+    /** A named block inside a section: its name (with "See all" when `seeAll` is given), a quiet note, pictures. */
+    private void pictureBlock(String name, String note, List<String[]> titles, String key, int[] seeAll, int first) {
+        LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.BOTTOM);
+        head.setPadding(px(4), px(18), 0, 0);
+        TextView tn = text(titleCase(name), 15, 0xFFFFFFFF);
+        tn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tn.setSingleLine(true);
+        head.addView(tn);
+        if (note != null && !note.isEmpty()) {
+            TextView nt = text("   " + note, 12, 0x99FFFFFF);
+            nt.setSingleLine(true);
+            nt.setEllipsize(TextUtils.TruncateAt.END);
+            nt.setMaxWidth(px(420));
+            head.addView(nt);
+        }
+        if (seeAll != null) header(head, seeAll);
+        body.addView(head, new LinearLayout.LayoutParams(-2, -2));
+        stills(titles, key, first);
+    }
+
+    /** As below, `first` pictures (ten: two rows) until its "All" card is pressed, then every one. */
+    private void stills(List<String[]> titles, final String key, int first) {
+        if (titles == null) {
+            TextView wait = text("Loading\u2026", 13, 0x80FFFFFF);
+            wait.setPadding(px(8), px(8), 0, 0);
+            body.addView(wait);
+            return;
+        }
+        stills(titles, expanded.contains(key) ? titles.size() : first, () -> {
+            expanded.add(key);
+            render();
+        });
+    }
 
     /**
      * Titles as medium pictures, five to a row: the title's wide still with its name under it, nothing else.
@@ -885,6 +929,7 @@ final class Today {
             rim.setVisibility(f ? View.VISIBLE : View.INVISIBLE);
             card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).start();
             t.setTextColor(f ? 0xFFFFFFFF : (flags & Library.WATCHED) != 0 ? 0x99FFFFFF : 0xE6FFFFFF);
+            if (f) keepInView(card, about);
             if (f) {
                 about.setTextColor(0xE6FFFFFF);
                 StringBuilder sb = new StringBuilder(item[0]);
@@ -898,7 +943,9 @@ final class Today {
         // The still is looked up (once per run) and drawn when it comes.
         final String id = item[3];
         pic.setTag(R.id.icon, id);
-        Ui.work(() -> {
+        final int gen = renderGen;
+        stillWork.execute(() -> {
+            if (gen != renderGen || page == null) return;          // the page was drawn again or closed meanwhile
             final String wide = Charts.backdrop(item);
             if (wide.isEmpty()) return;
             final String small = wide.replace("s1440", "s640");
@@ -907,6 +954,22 @@ final class Today {
             });
         });
         return card;
+    }
+
+    /**
+     * Scrolls so the selected picture shows whole, its title and the room it grows into included, and, when
+     * it fits, the grid's details line above it too (the plain scroll-to-focus left titles cut at the bottom).
+     */
+    private void keepInView(final View card, final View about) {
+        card.post(() -> {
+            if (!card.isAttachedToWindow()) return;
+            int[] lc = new int[2], la = new int[2];
+            card.getLocationOnScreen(lc);
+            about.getLocationOnScreen(la);
+            int above = lc[1] - la[1];
+            int top = above > 0 && above < px(300) ? above + px(6) : px(14);
+            card.requestRectangleOnScreen(new android.graphics.Rect(0, -top, card.getWidth(), card.getHeight() + px(22)), false);
+        });
     }
 
     /** The last place of a cut grid: how many there are in all; OK shows them all. */
@@ -927,9 +990,10 @@ final class Today {
             g.setColor(f ? 0xFFFFFFFF : 0x1FFFFFFF);
             box.setTextColor(f ? 0xFF16161C : 0xE6FFFFFF);
             card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).start();
+            if (f) keepInView(card, about);
             if (f) {
                 about.setTextColor(0xE6FFFFFF);
-                about.setText("Show all " + all + " titles from the people you follow");
+                about.setText("Show all " + all);
             }
         });
         items.add(card);
@@ -980,8 +1044,8 @@ final class Today {
         c.setPadding(px(2), px(14), 0, px(6));
         LinearLayout head = new LinearLayout(a);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView tn = text(cat[1].toUpperCase(Locale.US), 11, 0xF2FFFFFF);
-        tn.setLetterSpacing(0.14f);
+        TextView tn = text(titleCase(cat[1]), 15, 0xFFFFFFFF);
+        tn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         tn.setPadding(0, 0, px(10), 0);
         head.addView(tn);
         tn.setSingleLine(true);
@@ -1242,8 +1306,8 @@ final class Today {
         c.setPadding(px(2), px(14), 0, px(6));
         LinearLayout head = new LinearLayout(a);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView tn = text(name, 11, 0xF2FFFFFF);
-        tn.setLetterSpacing(0.14f);
+        TextView tn = text(titleCase(name), 15, 0xFFFFFFFF);      // a block's own name: clearly a heading
+        tn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         tn.setPadding(px(6), 0, px(10), 0);
         head.addView(tn);
         TextView nt = text(note, 11, 0x99FFFFFF);
@@ -1344,7 +1408,7 @@ final class Today {
                 final Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
                 if (b == null) return;
                 a.runOnUiThread(() -> {
-                    if (posters.size() >= 24) posters.clear();
+                    if (posters.size() >= 60) posters.clear();
                     posters.put(address, b);
                     if (address.equals(into.getTag())) into.setImageBitmap(b);
                 });
