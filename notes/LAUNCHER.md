@@ -1242,3 +1242,6 @@ press of mine went to the home screen; no OK.
 - Skip intro: a forward jump from the first 2.5 min of an episode to within 5 min is remembered per series; later episodes show "OK: skip intro" while still in the intro.
 - Daily Brief: every headline is selectable (words turn dark on the white selection); OK finds the outlet's clip of that story on YouTube.
 - IPTV shortcut line (Menu: ...) moved from bottom right, where it sat on Live TV's schedule card, to the top right.
+- Installed and checked on the TV (27 Nov, 12:40-1:00 PM): "CNBC · Power Lunch" under the selected tile; Watch Next heading hint and Menu-unfollow (Tom Hiddleston unfollowed, then followed again from his page); headlines selectable with dark words, OK opened the clip in YouTube; Live TV preview plays; refresh capsule "Updating Live TV/Movies" with a moving bar.
+- Fixed during the check: the shortcut line moved again, to the top centre, and fades after 3 s (at the top right it covered Home's Language button and scrolled posters). Refresh capsule sits beside the menu bubble. Live TV rows whose logo address does not load show initials (CNBC had a gap). Home's Language button has a text shadow so it reads over a bright banner.
+- Not checked on the TV: skip intro (needs an episode with a skip), dead-channel mark (needs a failing channel), preview sound level (screens record no sound).

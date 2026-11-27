@@ -980,6 +980,9 @@ public class IptvActivity extends Activity {
     /** What Menu does on each selectable thing that has a shortcut (a favourite, a removal), as words. */
     private final java.util.WeakHashMap<View, java.util.function.Supplier<String>> tips = new java.util.WeakHashMap<>();
     private LinearLayout tipView;
+    private final Runnable tipAway = () -> {
+        if (tipView != null) tipView.animate().alpha(0f).setDuration(400).start();
+    };
     private TextView tipWords;
 
     /** `v` has a Menu shortcut, described by `words` (asked each time, so it can say Add or Remove). */
@@ -1003,16 +1006,19 @@ public class IptvActivity extends Activity {
             tipWords = text("", 12, 0xF2FFFFFF);
             tipWords.setPadding(px(8), 0, 0, 0);
             tipView.addView(tipWords);
-            // Top right, level with the menu bubble: the one corner no page puts anything in (at the bottom
-            // right it sat over Live TV's schedule card and the last row of a list).
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
-            lp.setMargins(0, px(26), px(52), 0);
+            // Top centre, level with the menu bubble: empty on every page (at the bottom right it sat over Live
+            // TV's schedule card; at the top right over Home's Language button). It fades after a few seconds,
+            // so on a scrolled page it does not stay over the titles.
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            lp.setMargins(0, px(26), 0, 0);
             ((FrameLayout) findViewById(android.R.id.content)).addView(tipView, lp);
             tipView.setAlpha(0f);
         }
         if (w != null) tipWords.setText(w.get());
         tipView.animate().cancel();
         tipView.animate().alpha(w == null ? 0f : 1f).setDuration(Ui.FOCUS_MS).start();
+        main.removeCallbacks(tipAway);
+        if (w != null) main.postDelayed(tipAway, 3000);
     }
 
     /** The category list at the left of the section in front (Live TV, Movies, Series), if one is showing. */
@@ -1608,8 +1614,8 @@ public class IptvActivity extends Activity {
         for (int i = 0; i < tabButtons.length; i++) tabButtons[i] = cap;
         paintTab(tab);
 
-        // While the lists are being fetched: which one, and a bar showing how far it has got (top centre, clear of
-        // the menu bubble at the left and the Menu shortcut line at the right).
+        // While the lists are being fetched: which one, and a bar showing how far it has got (top, beside the
+        // menu bubble, clear of the Menu shortcut line in the centre).
         LinearLayout statusBox = new LinearLayout(this);
         statusBox.setOrientation(LinearLayout.VERTICAL);
         statusBox.setPadding(px(12), px(8), px(12), px(9));
@@ -1621,8 +1627,8 @@ public class IptvActivity extends Activity {
         pbl.topMargin = px(6);
         statusBox.addView(statusBar, pbl);
         statusBox.setVisibility(Xtream.busy ? View.VISIBLE : View.GONE);
-        FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        sl.setMargins(0, px(20), 0, 0);
+        FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        sl.setMargins(px(200), px(20), 0, 0);
         root.addView(statusBox, sl);
         content = new FrameLayout(this);
         content.setClipChildren(false);
@@ -1887,8 +1893,10 @@ public class IptvActivity extends Activity {
                 lang.setPadding(px(14), px(6), px(14), px(6));
                 pick.addView(lang);
                 if (heroFrame != null) {
-                    // Over the picture, at the top right, level with the capsule.
+                    // Over the picture, at the top right, level with the capsule. Its words carry a soft dark shadow,
+                    // so they read over a bright banner too.
                     pick.setPadding(0, 0, 0, 0);
+                    lang.setShadowLayer(px(4), 0, 0, 0xE6000000);
                     FrameLayout.LayoutParams pl2 = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
                     pl2.setMargins(0, px(42), px(60), 0);
                     heroFrame.addView(pick, pl2);
@@ -2695,7 +2703,14 @@ public class IptvActivity extends Activity {
                     rowNames.put(h.name, x);
                     h.number.setText(String.valueOf(x.num));
                     if (x.icon == null || !x.icon.startsWith("http")) h.picture.setImageDrawable(HomeChannels.letters(IptvActivity.this, x.name));
-                    else IptvStore.picture(x.icon, h.picture, px(60));
+                    else {
+                        IptvStore.picture(x.icon, h.picture, px(60));
+                        // Until (or unless) the logo arrives, the initials: a logo address that does not load left a gap.
+                        if (h.picture.getDrawable() == null) {
+                            h.picture.setImageDrawable(HomeChannels.letters(IptvActivity.this, x.name));
+                            h.picture.setAlpha(1f);
+                        }
+                    }
                 }
                 h.itemView.setOnClickListener(v -> {
                     leftPos[kind] = h.getBindingAdapterPosition();
