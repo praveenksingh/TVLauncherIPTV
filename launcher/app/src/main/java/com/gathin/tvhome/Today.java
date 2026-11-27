@@ -2204,6 +2204,10 @@ final class Today {
         LinearLayout acts = new LinearLayout(a);
         acts.setPadding(0, px(14), 0, 0);
         acts.addView(button(on ? "\u2713  Following" : "+  Follow", on, () -> {
+            if (!Charts.follows(p, personId) && Charts.followed(p).size() >= Charts.MAX_FOLLOWED) {
+                a.notice("You follow " + Charts.MAX_FOLLOWED + " people, the most. Unfollow someone first.");
+                return;
+            }
             Charts.toggleFollow(p, personName, personId);
             Charts.refreshPeople(a);
             render();
@@ -2412,7 +2416,11 @@ final class Today {
                 LinearLayout acts = new LinearLayout(a);
                 acts.setPadding(px(2), px(14), 0, px(4));
                 acts.addView(button(on ? "\u2713  Following" : "+  Follow", on, () -> {
-                    Charts.toggleFollow(a.prefs(), personName, personId);
+                    if (!Charts.follows(a.prefs(), personId) && Charts.followed(a.prefs()).size() >= Charts.MAX_FOLLOWED) {
+                a.notice("You follow " + Charts.MAX_FOLLOWED + " people, the most. Unfollow someone first.");
+                return;
+            }
+            Charts.toggleFollow(a.prefs(), personName, personId);
                     Charts.refreshPeople(a);
                     render();
                 }));
@@ -2585,7 +2593,9 @@ final class Today {
         bl.setMarginEnd(px(8));
         head.addView(bar, bl);
         head.addView(logoView(src[2], src[0], 18));
-        TextView tn = text(topic.toUpperCase(Locale.US), 11, color | 0x00404040);      // the colour, lightened
+        // A long topic name is shortened here so the YouTube button beside it always has room.
+        String shown = topic.startsWith("Business") ? "Business" : topic;
+        TextView tn = text(shown.toUpperCase(Locale.US), 11, color | 0x00404040);      // the colour, lightened
         tn.setLetterSpacing(0.14f);
         tn.setPadding(px(8), 0, px(10), 0);
         head.addView(tn);

@@ -871,6 +871,9 @@ final class Charts {
         return false;
     }
 
+    /** How many people can be followed (it was 12, and a 13th was silently not added). */
+    static final int MAX_FOLLOWED = 50;
+
     static void toggleFollow(SharedPreferences p, String name, String personId) {
         List<String[]> all = followed(p);
         boolean had = false;
@@ -880,7 +883,7 @@ final class Charts {
                 had = true;
             }
         }
-        if (!had && all.size() < 12) all.add(new String[]{name, personId});
+        if (!had && all.size() < MAX_FOLLOWED) all.add(new String[]{name, personId});
         JSONArray arr = new JSONArray();
         for (String[] f : all) arr.put(new JSONArray().put(f[0]).put(f[1]));
         p.edit().putString("people", arr.toString()).apply();
@@ -891,19 +894,23 @@ final class Charts {
 
     /** Titles from the people the viewer follows: up to six from each, nothing already watched or disliked. */
     private static void fromPeople(SharedPreferences p, Map<String, List<String[]>> out) throws Exception {
-        List<String[]> all = new ArrayList<>();
+        List<List<String[]>> each = new ArrayList<>();
         List<String> seen = new ArrayList<>();
         for (String[] f : followed(p)) {
-            int taken = 0;
+            List<String[]> mine = new ArrayList<>();
             for (String[] t : byPerson(p, f[1], 12)) {
-                if (taken >= 6 || seen.contains(t[3]) || (Library.flags(p, t[3]) & (Library.WATCHED | Library.DISLIKED)) != 0) continue;
+                if (mine.size() >= 6 || seen.contains(t[3]) || (Library.flags(p, t[3]) & (Library.WATCHED | Library.DISLIKED)) != 0) continue;
                 seen.add(t[3]);
-                all.add(t);
-                taken++;
+                mine.add(t);
             }
+            each.add(mine);
         }
-        // Up to six from each person and 40 in all (it was three and ten: too few once a few people are followed).
-        out.put(PEOPLE, all.size() > 40 ? new ArrayList<>(all.subList(0, 40)) : all);
+        // Up to six from each person, taken in turns (one from each, then a second from each...) so that with
+        // many people followed, the last ones followed are not crowded out; 60 in all.
+        List<String[]> all = new ArrayList<>();
+        for (int round = 0; round < 6 && all.size() < 60; round++)
+            for (List<String[]> mine : each) if (round < mine.size() && all.size() < 60) all.add(mine.get(round));
+        out.put(PEOPLE, all);
     }
 
     /** Refetches the titles from followed people in the background (after following or unfollowing someone). */

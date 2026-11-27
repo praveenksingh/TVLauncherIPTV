@@ -143,7 +143,7 @@ final class Sheet {
         // With the VPN tile showing, Night dim sits up here as a round button: lit amber while it is on.
         final boolean vpn = Extras.on(a.prefs(), "x_vpn");
         if (vpn) {
-            final ImageView night = (ImageView) round(header, R.drawable.ms_bedtime, "Night dim: OK switches the warmer, darker screen on or off. Hold OK to schedule it.", () -> {
+            final ImageView night = (ImageView) round(header, R.drawable.ms_bedtime, "Night dim: a warmer, darker screen. OK: on or off. Hold OK: schedule.", () -> {
             });
             final Runnable tint = () -> night.getDrawable().setTint(a.prefs().getInt("night_hour", 0) != 0 ? Ui.NIGHT | 0xFF000000 : 0xFFFFFFFF);
             tint.run();
@@ -233,13 +233,13 @@ final class Sheet {
         if (!lite) {
             LinearLayout pages = row(rows, gap);
             toggleChip(pages, Today.NAME_MOVIES, true, () -> Today.moviesOn(p) ? "On" : "Off", () -> Today.moviesOn(p), Ui.GREEN,
-                    "Movies and series page, left of the apps. OK: on or off. Hold OK: customize.",
+                    "Movies and series, left of the apps. OK: on/off. Hold OK: customize.",
                     () -> {
                         p.edit().putBoolean("movies_on", !Today.moviesOn(p)).apply();
                         say(Today.moviesOn(p) ? "Watch Next on: press Left from the first app." : "Watch Next off.");
                     }, () -> settingsPage(this::mainPage));
             toggleChip(pages, Today.NAME_NEWS, true, () -> Today.enabled(p) ? "On" : "Off", () -> Today.enabled(p), Ui.GREEN,
-                    "News and weather page, left of Watch Next. OK: on or off. Hold OK: customize.",
+                    "News and weather, left of Watch Next. OK: on/off. Hold OK: customize.",
                     () -> {
                         p.edit().putBoolean("today_on", !Today.enabled(p)).apply();
                         say(Today.enabled(p) ? (Today.moviesOn(p) ? "Daily Brief on: it is left of Watch Next."
@@ -563,9 +563,26 @@ final class Sheet {
         }
 
         @Override
+        protected void drawableStateChanged() {
+            super.drawableStateChanged();
+            invalidate();
+        }
+
+        @Override
         protected void onDraw(android.graphics.Canvas c) {
             float w = getWidth(), h = getHeight(), r = h / 2f, pad = h * 0.1f;
             int green = Ui.GREEN;
+            boolean lit = false;               // on a selected row the glass is white: an off switch is drawn dark
+            for (int st : getDrawableState()) if (st == android.R.attr.state_focused) lit = true;
+            if (lit && at < 1f) {
+                paint.setColor(0x40000000);
+                c.drawRoundRect(new android.graphics.RectF(0, 0, w, h), r, r, paint);
+                paint.setColor(0xFF8A8A92);
+                c.drawCircle(r + (w - 2 * r) * at, r, r - pad, paint);
+                if (at > 0f) { paint.setColor((int) (0xFF * at) << 24 | (green & 0xFFFFFF)); c.drawRoundRect(new android.graphics.RectF(0, 0, w, h), r, r, paint);
+                    paint.setColor(0xFFFFFFFF); c.drawCircle(r + (w - 2 * r) * at, r, r - pad, paint); }
+                return;
+            }
             int rr = (int) (0xFF * (1 - at) + (green >> 16 & 0xff) * at), gg = (int) (0xFF * (1 - at) + (green >> 8 & 0xff) * at),
                     bb = (int) (0xFF * (1 - at) + (green & 0xff) * at), alpha = (int) (0x38 + (0xFF - 0x38) * at);
             paint.setColor(alpha << 24 | rr << 16 | gg << 8 | bb);
@@ -614,6 +631,7 @@ final class Sheet {
         r.addView(words, wl);
         if (state instanceof Boolean) {
             r.toggle = new Toggle(a);
+            r.toggle.setDuplicateParentStateEnabled(true);   // knows when its row is selected (white)
             r.toggle.set((Boolean) state, false);
             r.addView(r.toggle, new LinearLayout.LayoutParams(px(38), px(22)));
         } else {
