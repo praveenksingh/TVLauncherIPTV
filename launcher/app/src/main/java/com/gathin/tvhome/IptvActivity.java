@@ -821,7 +821,7 @@ public class IptvActivity extends Activity {
         return g;
     }
 
-    // ---- Live TV: a silent preview of the channel the selector rests on ---------------------------------
+    // ---- Live TV: a preview, with sound, of the channel the selector rests on ---------------------------------
 
     private androidx.media3.exoplayer.ExoPlayer preview;
     private FrameLayout previewFrame;
@@ -877,7 +877,7 @@ public class IptvActivity extends Activity {
         preview = new androidx.media3.exoplayer.ExoPlayer.Builder(this)
                 .setMediaSourceFactory(new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
                         .setDataSourceFactory(new androidx.media3.datasource.DefaultDataSource.Factory(this, http))).build();
-        preview.setVolume(0f);
+        preview.setVolume(0.7f);                 // with sound (a little quieter than full), owner asked
         preview.setVideoTextureView(previewPicture);
         final Xtream.Item x = previewFor;
         final boolean[] triedAlt = {false};
@@ -2521,7 +2521,7 @@ public class IptvActivity extends Activity {
         final LinearLayout guide = new LinearLayout(this);
         guide.setOrientation(LinearLayout.VERTICAL);
         if (!posters) {
-            // Above the schedule: the channel itself, small and silent, once the selector rests on it a second.
+            // Above the schedule: the channel itself, small, with sound, once the selector rests on it a second.
             LinearLayout col = new LinearLayout(this);
             col.setOrientation(LinearLayout.VERTICAL);
             LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(px(246), -1);
