@@ -294,6 +294,7 @@ final class Today {
             v.setAlpha(0f);
             stage.addView(v, new FrameLayout.LayoutParams(-1, -1));
         }
+        stageWide.cropFromTop(0.2f);              // heads stay in: the cut comes mostly from the bottom
         View fromLeft = new View(a);
         fromLeft.setBackground(new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{0xF2060609, 0xB3060609, 0x00060609}));
@@ -626,7 +627,13 @@ final class Today {
                 sections.add(() -> {
                     List<View> mine = new ArrayList<>();
                     plain = true;
-                    if (hasPicks) mine.add(listBlock("RECOMMENDED", "Because you like " + p.getString("picks_why", "these"), picks));
+                    // Films and series apart, each with its own list.
+                    if (hasPicks) {
+                        String why = "Because you like " + p.getString("picks_why", "these");
+                        List<String[]> pf = Charts.picksOf(false), ps = Charts.picksOf(true);
+                        if (!pf.isEmpty()) mine.add(listBlock("RECOMMENDED FILMS", why, pf));
+                        if (!ps.isEmpty()) mine.add(listBlock("RECOMMENDED SERIES", why, ps));
+                    }
                     mine.add(saved.isEmpty()
                             ? note("WATCHLIST", "Nothing saved yet. Open a title and choose Watchlist to keep it here.")
                             : listBlock("WATCHLIST", saved.size() + (saved.size() == 1 ? " title" : " titles"), saved));
@@ -1105,6 +1112,9 @@ final class Today {
         String people = "";
         if (info != null) for (String[] who : info.people) people += (people.isEmpty() ? "" : "|") + who[0];
         Library.toggle(a.prefs(), open, info == null ? "" : info.genreCodes, flag, people, info == null ? 0 : info.minutes);
+        // Watched here means watched in IPTV too: the title leaves IPTV's Continue Watching.
+        if (flag == Library.WATCHED && open != null && open.length > 3 && (Library.flags(a.prefs(), open[3]) & Library.WATCHED) != 0)
+            for (Xtream.Item x : new ArrayList<>(mineList)) IptvStore.forgetTitle(a, x.key());
         Charts.refreshPicks(a);          // drops the title from the recommendations now, then fetches a fresh list
         if (Extras.on(a.prefs(), "x_badges") && !Charts.kid) {
             String earned = Taste.newBadges(a.prefs());

@@ -18,7 +18,7 @@ final class Glyph extends Drawable {
     static final int TIMER = 0, MOON = 1, QUIET = 2, PICTURE = 3, EDIT = 4, PLAY = 5, HOME = 6, EYE = 7, FOLDER = 8,
             KEY_OK = 10, KEY_MENU = 11, KEY_PLAY_PAUSE = 12, KEY_DPAD = 13, KEY_FORWARD = 14,
             HEART = 15, HEART_FULL = 16, PLUS = 17, CHECK = 18, DOTS = 19, TRAILER = 20, INFO = 21, CHEVRON = 22,
-            TV = 23, FILM = 24, STACK = 25, SEARCH = 26, GEAR = 27, DONE = 28, CROSS = 29, STAR = 30, STAR_FULL = 31;
+            TV = 23, FILM = 24, STACK = 25, SEARCH = 26, GEAR = 27, DONE = 28, CROSS = 29, STAR = 30, STAR_FULL = 31, SUBTITLES = 32, AUDIO = 33;
 
     private final int kind;
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -196,6 +196,26 @@ final class Glyph extends Drawable {
                 p.lineTo(s * 0.64f, m);
                 p.lineTo(s * 0.40f, s * 0.76f);
                 c.drawPath(p, line);
+                break;
+            }
+            case SUBTITLES:    // a screen with two lines of words at its foot
+                c.drawRoundRect(new RectF(s * 0.12f, s * 0.22f, s * 0.88f, s * 0.78f), s * 0.09f, s * 0.09f, line);
+                c.drawLine(s * 0.26f, s * 0.52f, s * 0.48f, s * 0.52f, line);
+                c.drawLine(s * 0.58f, s * 0.52f, s * 0.74f, s * 0.52f, line);
+                c.drawLine(s * 0.26f, s * 0.64f, s * 0.62f, s * 0.64f, line);
+                break;
+            case AUDIO: {      // a speaker with two waves
+                Path p = new Path();
+                p.moveTo(s * 0.14f, s * 0.40f);
+                p.lineTo(s * 0.28f, s * 0.40f);
+                p.lineTo(s * 0.46f, s * 0.24f);
+                p.lineTo(s * 0.46f, s * 0.76f);
+                p.lineTo(s * 0.28f, s * 0.60f);
+                p.lineTo(s * 0.14f, s * 0.60f);
+                p.close();
+                c.drawPath(p, line);
+                c.drawArc(new RectF(s * 0.44f, s * 0.36f, s * 0.68f, s * 0.64f), -55, 110, false, line);
+                c.drawArc(new RectF(s * 0.46f, s * 0.24f, s * 0.86f, s * 0.76f), -55, 110, false, line);
                 break;
             }
             case TV:

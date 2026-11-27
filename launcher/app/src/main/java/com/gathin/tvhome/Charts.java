@@ -514,6 +514,23 @@ final class Charts {
             {"hrr", "Horror"}, {"hst", "History"}, {"msc", "Music"}, {"rly", "Reality"}, {"rma", "Romance"},
             {"scf", "Sci-Fi"}, {"spt", "Sport"}, {"trl", "Thriller"}, {"war", "War"}, {"wsn", "Western"}};
 
+    /** How many recommended films, and how many series, are kept (they were ten in all). */
+    static final int PICKS_EACH = 30;
+    private static final String PICK_NODE = " { edges { node { id content(country: %C, language: \"en\") { title originalReleaseYear"
+            + " genres { shortName } scoring { tomatoMeter imdbScore } } } } }";
+
+    /** A title from Watch Next's source is a series (its id starts "ts"), not a film ("tm"). */
+    static boolean isSeries(String[] t) {
+        return t != null && t.length > 3 && t[3] != null && t[3].startsWith("ts");
+    }
+
+    /** The recommendations of one kind: films, or series. */
+    static List<String[]> picksOf(boolean series) {
+        List<String[]> all = cache.get(PICKS), out = new ArrayList<>();
+        if (all != null) for (String[] t : all) if (isSeries(t) == series) out.add(t);
+        return out;
+    }
+
     static List<String[]> picks() {
         return cache.get(PICKS);
     }
@@ -573,12 +590,18 @@ final class Charts {
         for (String g : genres) gs.append(gs.length() > 0 ? "," : "").append('"').append(g).append('"');
         // Candidates: popular, decently rated titles in those genres. Each is then scored by how well all of its
         // genres fit the viewer (likes add, dislikes subtract), by its ratings, and a little by how popular it is.
-        String q = "query { r: popularTitles(country: " + cc + ", first: 60, sortBy: POPULAR, filter: {"
-                + (packs.length() > 0 ? "packages: [" + packs + "], " : "") + "genres: [" + gs + "], imdbScore: {min: 6.5}})"
-                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title originalReleaseYear"
-                + " genres { shortName } scoring { tomatoMeter imdbScore } } } } } }";
-        JSONArray edges = new JSONObject(post("https://apis.justwatch.com/graphql",
-                new JSONObject().put("query", q).toString())).getJSONObject("data").getJSONObject("r").getJSONArray("edges");
+        // Films and series are asked for apart, 80 of each, so neither crowds the other out of the list.
+        String q = "query { m: popularTitles(country: " + cc + ", first: 80, sortBy: POPULAR, filter: {objectTypes: [MOVIE], "
+                + (packs.length() > 0 ? "packages: [" + packs + "], " : "") + "genres: [" + gs + "], imdbScore: {min: 6.5}})" + PICK_NODE.replace("%C", cc)
+                + " s: popularTitles(country: " + cc + ", first: 80, sortBy: POPULAR, filter: {objectTypes: [SHOW], "
+                + (packs.length() > 0 ? "packages: [" + packs + "], " : "") + "genres: [" + gs + "], imdbScore: {min: 6.5}})" + PICK_NODE.replace("%C", cc) + " }";
+        JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
+                new JSONObject().put("query", q).toString())).getJSONObject("data");
+        JSONArray edges = new JSONArray();
+        for (String k : new String[]{"m", "s"}) {
+            JSONArray e = data.getJSONObject(k).getJSONArray("edges");
+            for (int i = 0; i < e.length(); i++) edges.put(e.get(i));
+        }
         List<String[]> found = parse(edges, cc);
         final Map<String, Double> score = new HashMap<>();
         for (int i = 0; i < found.size(); i++) {
@@ -595,8 +618,14 @@ final class Charts {
         }
         java.util.Collections.sort(found, (x, y) -> Double.compare(score.get(y[3]), score.get(x[3])));
         List<String[]> picks = new ArrayList<>();
+        int films = 0, shows = 0;
         for (String[] t : found) {
-            if (Library.flags(p, t[3]) == 0 && picks.size() < PER_LIST) picks.add(t);
+            if (Library.flags(p, t[3]) != 0) continue;
+            boolean show = isSeries(t);
+            if (show ? shows >= PICKS_EACH : films >= PICKS_EACH) continue;
+            picks.add(t);
+            if (show) shows++;
+            else films++;
         }
         out.put(PICKS, picks);
         List<String> names = new ArrayList<>();

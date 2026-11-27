@@ -96,7 +96,15 @@ public class IptvActivity extends Activity {
         root.setClipToPadding(false);
         setContentView(root);
         root.getViewTreeObserver().addOnGlobalLayoutListener(() -> free(root));
-        root.getViewTreeObserver().addOnGlobalFocusChangeListener((old, now) -> shadeHeads());
+        root.getViewTreeObserver().addOnGlobalFocusChangeListener((old, now) -> {
+            shadeHeads();
+            showTip(now);
+            // On Home's picture at the top, the page goes all the way up, so the whole picture shows.
+            if (now != null && heroView != null && within(now, heroView)) {
+                ScrollView sc = findScroll(content != null ? content : root);
+                if (sc != null && sc.getScrollY() != 0) sc.smoothScrollTo(0, 0);
+            }
+        });
         root.getViewTreeObserver().addOnPreDrawListener(() -> {
             Ui.keepInk();                  // the one rule for the selected look: see Ui.select()
             return true;
@@ -704,6 +712,7 @@ public class IptvActivity extends Activity {
         final TextView caption = text(String.valueOf(b.getContentDescription()), 11, 0x99FFFFFF);
         caption.setGravity(Gravity.CENTER_HORIZONTAL);
         caption.setMaxLines(2);
+        caption.setEllipsize(TextUtils.TruncateAt.END);              // never wider than its column
         caption.setPadding(0, px(7), 0, 0);
         col.addView(caption, new LinearLayout.LayoutParams(px(70), -2));
         b.setTag(R.id.label, caption);
@@ -782,6 +791,44 @@ public class IptvActivity extends Activity {
         g.setCornerRadius(radiusDp < 0 ? px(200) : px(radiusDp));
         g.setStroke(Math.max(1, px(0.75f)), 0x3DFFFFFF);
         return g;
+    }
+
+    // ---- the shortcut line: what the Menu button does on the thing selected, shown small at the bottom -------
+
+    /** What Menu does on each selectable thing that has a shortcut (a favourite, a removal), as words. */
+    private final java.util.WeakHashMap<View, java.util.function.Supplier<String>> tips = new java.util.WeakHashMap<>();
+    private LinearLayout tipView;
+    private TextView tipWords;
+
+    /** `v` has a Menu shortcut, described by `words` (asked each time, so it can say Add or Remove). */
+    private void tip(View v, java.util.function.Supplier<String> words) {
+        tips.put(v, words);
+        if (v.isFocused()) showTip(v);
+    }
+
+    /** Shows the shortcut of the thing selected, at the bottom right; hides it when that thing has none. */
+    private void showTip(View now) {
+        java.util.function.Supplier<String> w = now == null || menuView != null || navView != null ? null : tips.get(now);
+        if (tipView == null) {
+            if (w == null) return;
+            tipView = new LinearLayout(this);
+            tipView.setGravity(Gravity.CENTER_VERTICAL);
+            tipView.setPadding(px(12), px(6), px(16), px(6));
+            tipView.setBackground(shape(-1, 0xD91C1C22, 0x33FFFFFF));
+            ImageView k = new ImageView(this);
+            k.setImageDrawable(new Glyph(Glyph.KEY_MENU, 0xFFFFFFFF));
+            tipView.addView(k, new LinearLayout.LayoutParams(px(18), px(18)));
+            tipWords = text("", 12, 0xF2FFFFFF);
+            tipWords.setPadding(px(8), 0, 0, 0);
+            tipView.addView(tipWords);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+            lp.setMargins(0, 0, px(40), px(24));
+            ((FrameLayout) findViewById(android.R.id.content)).addView(tipView, lp);
+            tipView.setAlpha(0f);
+        }
+        if (w != null) tipWords.setText(w.get());
+        tipView.animate().cancel();
+        tipView.animate().alpha(w == null ? 0f : 1f).setDuration(Ui.FOCUS_MS).start();
     }
 
     /** The category list at the left of the section in front (Live TV, Movies, Series), if one is showing. */
@@ -1596,6 +1643,7 @@ public class IptvActivity extends Activity {
             // From the home screen's Watch Next: its watchlist and its recommendations, where this account has the title.
             Charts.load(Profiles.prefs(this));            // the home screen's own lists, if it has not loaded them in this run
             final List<Xtream.Item> saved = playable(Library.list(Profiles.prefs(this), Library.WATCHLIST), 16), picks = playable(Charts.picks(), 16),
+                    pickFilms = playable(Charts.picksOf(false), 20), pickShows = playable(Charts.picksOf(true), 20),
                     followed = playable(Charts.cached(Charts.PEOPLE), 16);
             final List<Xtream.Item> topFilms = playable(Charts.top(Profiles.prefs(this), "top_movies"), 10),
                     topShows = playable(Charts.top(Profiles.prefs(this), "top_series"), 10);
@@ -1652,7 +1700,9 @@ public class IptvActivity extends Activity {
                     for (int i = 0; i < going.size(); i++) {
                         final IptvStore.Seen s = going.get(i);
                         final Xtream.Item x = goingItems.get(i);
-                        View card = Kit.stillCard(this, s.name, episodeLine(s.sub, s.dur - s.pos), s.icon, s.dur > 0 ? s.pos / (float) s.dur : 0f, () -> {
+                        boolean upNext = s.pos == IptvStore.UP_NEXT;
+                        View card = Kit.stillCard(this, s.name, upNext ? upNextLine(s.sub) : episodeLine(s.sub, s.dur - s.pos), s.icon,
+                                !upNext && s.dur > 0 ? s.pos / (float) s.dur : 0f, () -> {
                             if (x == null) notice("That title is not in your lists right now");
                             else go(() -> title(x));
                         });
@@ -1661,6 +1711,7 @@ public class IptvActivity extends Activity {
                             first = false;
                         }
                         // Menu on a card offers to take that title out of the row.
+                        tip(card, () -> "Remove from Continue Watching");
                         card.setOnKeyListener((v, code, e) -> {
                             if (code != KeyEvent.KEYCODE_MENU) return false;
                             if (e.getAction() == KeyEvent.ACTION_UP)
@@ -1678,6 +1729,7 @@ public class IptvActivity extends Activity {
                     LinearLayout row = strip(body, "Favourite Channels");
                     for (final Xtream.Item x : channels) {
                         View card = wide(x.name, "Channel " + x.num, x.icon, 0f, () -> activate(x, channels));
+                        favouriteOnMenu(card, x, null);
                         if (first) {
                             card.setTag("first");
                             first = false;
@@ -1687,7 +1739,6 @@ public class IptvActivity extends Activity {
                 }
                 // Each row ends in See all: the whole list as a grid, or for the new arrivals the library itself, newest first.
                 final java.util.concurrent.Callable<List<Xtream.Item>> allSaved = () -> playable(Library.list(Profiles.prefs(this), Library.WATCHLIST), 200);
-                final java.util.concurrent.Callable<List<Xtream.Item>> allPicks = () -> playable(Charts.picks(), 200);
                 final java.util.concurrent.Callable<List<Xtream.Item>> allFavs = () -> {
                     List<Xtream.Item> out = new ArrayList<>();
                     for (String key : Profiles.prefs(this).getString("iptv_fav", "").split(",")) {
@@ -1698,7 +1749,8 @@ public class IptvActivity extends Activity {
                 };
                 final java.util.concurrent.Callable<List<Xtream.Item>> allFollowed = () -> playable(Charts.cached(Charts.PEOPLE), 200);
                 Object[][] rows = {{"Your Watchlist", saved, (Runnable) () -> go(() -> shelf("Your Watchlist", allSaved))},
-                        {"Recommended for You", picks, (Runnable) () -> go(() -> shelf("Recommended for You", allPicks))},
+                        {"Recommended Films", pickFilms, (Runnable) () -> go(() -> shelf("Recommended Films", () -> playable(Charts.picksOf(false), 200)))},
+                        {"Recommended Series", pickShows, (Runnable) () -> go(() -> shelf("Recommended Series", () -> playable(Charts.picksOf(true), 200)))},
                         {"Top 10 Films", topFilms, null}, {"Top 10 Series", topShows, null},
                         {"From People You Follow", followed, (Runnable) () -> go(() -> shelf("From People You Follow", allFollowed))},
                         {"Favourites", favs, (Runnable) () -> go(() -> shelf("Favourites", allFavs))},
@@ -1742,6 +1794,12 @@ public class IptvActivity extends Activity {
     }
 
     /** "S1, E3 · 12m" for an episode, "1h 12m left" for a film: what a Continue Watching card says on its picture. */
+    /** "Up next · S1, E3" for the episode after one watched to its end. */
+    private static String upNextLine(String sub) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^S(\\d+)\\s*E(\\d+)").matcher(sub == null ? "" : sub);
+        return m.find() ? "Up next · S" + m.group(1) + ", E" + m.group(2) : "Up next";
+    }
+
     private static String episodeLine(String sub, long left) {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("^S(\\d+)\\s*E(\\d+)").matcher(sub == null ? "" : sub);
         return m.find() ? "S" + m.group(1) + ", E" + m.group(2) + " · " + shortLeft(left) : shortLeft(left) + " left";
@@ -1752,14 +1810,18 @@ public class IptvActivity extends Activity {
      * at the lower left, Play and two round buttons, and dots for which one this is. It moves on by itself every
      * few seconds, but never while the selector is on it.
      */
+    /** Home's picture at the top, while Home is showing. */
+    private View heroView;
+
     private FrameLayout homeHero(LinearLayout body, final List<Object[]> heroes, final int mine) {
         final FrameLayout hero = new FrameLayout(this);
+        heroView = hero;
         hero.setClipChildren(false);
         LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(-1, px(336));
         hl.setMargins(0, -px(20), 0, px(4));
         body.addView(hero, hl);
         final Art still = new Art(this);
-        still.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        still.cropFromTop(0.2f);                      // as on a title's page: heads stay in the picture
         still.setCropToPadding(true);                 // the picture stays inside its own box
         still.setAlpha(0f);
         hero.addView(still, new FrameLayout.LayoutParams(-1, -1));
@@ -2015,9 +2077,11 @@ public class IptvActivity extends Activity {
                                 boolean now = IptvStore.toggleFavourite(IptvActivity.this, x.key());
                                 notice(x.title() + (now ? " added to favourites" : " removed from favourites"));
                                 notifyItemChanged(h.getBindingAdapterPosition());
+                                showTip(v);
                             }
                             return true;
                         });
+                        tip(h.itemView, () -> IptvStore.favourite(IptvActivity.this, x.key()) ? "Remove from favourites" : "Add to favourites");
                     }
 
                     @Override
@@ -2440,9 +2504,11 @@ public class IptvActivity extends Activity {
                         boolean now = IptvStore.toggleFavourite(IptvActivity.this, x.key());
                         notice(x.title() + (now ? " added to favourites" : " removed from favourites"));
                         notifyItemChanged(h.getBindingAdapterPosition());
+                        showTip(v);
                     }
                     return true;
                 });
+                tip(h.itemView, () -> IptvStore.favourite(IptvActivity.this, x.key()) ? "Remove from favourites" : "Add to favourites");
                 if (!posters) {
                     h.itemView.setOnFocusChangeListener((v, f) -> {
                         v.setBackground(f ? lit(v, 12, Ui.FOCUS) : clear());
@@ -3085,6 +3151,14 @@ public class IptvActivity extends Activity {
     }
 
     /** One version of a title in a few words: its language and its picture quality. */
+    /** The same, short enough to sit under a round button: the language over the quality ("English" / "4K"). */
+    private static String versionCaption(Xtream.Item x) {
+        String lang = x.lang.isEmpty() ? "" : capitalised(java.util.Collections.singletonList(x.lang));
+        String q = x.q < 0 ? "Cinema copy" : x.q > 0 ? QUALITY[x.q] : "";
+        if (lang.isEmpty() && q.isEmpty()) return "Version";
+        return lang.isEmpty() ? q : q.isEmpty() ? lang : lang + "\n" + q;
+    }
+
     private static String versionLabel(Xtream.Item x) {
         List<String> parts = new ArrayList<>();
         if (!x.lang.isEmpty()) parts.add(capitalised(java.util.Collections.singletonList(x.lang)));
@@ -3132,7 +3206,26 @@ public class IptvActivity extends Activity {
         h.score.setVisibility(words.length() == 0 ? View.GONE : View.VISIBLE);
     }
 
+    /**
+     * The one Menu shortcut for a title or a channel, wherever it is shown: favourite, or not. Lists that need
+     * more (Continue Watching) set their own; the shortcut line at the bottom says what Menu will do.
+     */
+    private void favouriteOnMenu(final View v, final Xtream.Item x, final Runnable after) {
+        v.setOnKeyListener((view, code, e) -> {
+            if (code != KeyEvent.KEYCODE_MENU) return false;
+            if (e.getAction() == KeyEvent.ACTION_UP) {
+                boolean now = IptvStore.toggleFavourite(IptvActivity.this, x.key());
+                notice(x.title() + (now ? " added to favourites" : " removed from favourites"));
+                if (after != null) after.run();
+                showTip(view);
+            }
+            return true;
+        });
+        tip(v, () -> IptvStore.favourite(IptvActivity.this, x.key()) ? "Remove from favourites" : "Add to favourites");
+    }
+
     private void bindPoster(final Cell h, final Xtream.Item x) {
+        favouriteOnMenu(h.itemView, x, () -> h.name.setText(x.clean + (IptvStore.favourite(this, x.key()) ? "  ♥" : "")));
         h.name.setText(x.clean + (IptvStore.favourite(this, x.key()) ? "  ♥" : ""));
         // Under the name: the year, then either how many versions there are or what this one is.
         String what = x.versions > 1 ? x.versions + " versions" : Xtream.notes(x.name);
@@ -3367,6 +3460,7 @@ public class IptvActivity extends Activity {
                         LinearLayout strip = strip(body, "Channels");
                         for (final Xtream.Item x : live) {
                             View card = wide(x.name, "Channel " + x.num, x.icon, 0f, () -> activate(x, live));
+                        favouriteOnMenu(card, x, null);
                             strip.addView(card);
                             if (firstHit == null) firstHit = card;
                         }
@@ -3919,6 +4013,7 @@ public class IptvActivity extends Activity {
             poster.animate().alpha(0f).setDuration(Ui.REVEAL_MS).start();
         };
         IptvStore.picture(x.icon, poster, px(200), x.key(), art(x));
+        wide.cropFromTop(0.2f);                       // heads stay in: the cut comes mostly from the bottom
         titleWide = wide;
         String known = !matchWide.isEmpty() ? matchWide : Xtream.WIDE.get(x.key());
         if (known != null && !known.isEmpty()) IptvStore.picture(known, wide, px(480));
@@ -4095,7 +4190,7 @@ public class IptvActivity extends Activity {
         if (versions.size() > 1) openVersion = chooseVersion;
         // Everything else, in one short menu: start over, another version, like or dislike.
         // Other copies (languages, qualities): a button of its own, named after the copy that is open.
-        if (versions.size() > 1) acts.addView(captioned(roundButton(Glyph.STACK, versionLabel(x), null, chooseVersion)));
+        if (versions.size() > 1) acts.addView(captioned(roundButton(Glyph.STACK, versionCaption(x), null, chooseVersion)));
         if (resume) acts.addView(captioned(roundButton(Glyph.DOTS, "More", null, () -> {
             final List<String> names = new ArrayList<>();
             final List<Runnable> does = new ArrayList<>();

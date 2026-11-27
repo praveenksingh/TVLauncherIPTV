@@ -156,13 +156,16 @@ final class IptvStore {
     }
 
     /** Films and episodes begun but not finished, newest first; one entry per film or series. */
+    /** The place recorded for an episode not yet started that comes next in a series: "Up next". */
+    static final long UP_NEXT = -1;
+
     static List<Seen> unfinished(Context c, int most) {
         List<Seen> out = new ArrayList<>();
         List<String> had = new ArrayList<>();
         for (Seen s : read(c)) {
             if (s.dur <= 0 || had.contains(s.itemKey)) continue;      // live channels have no length
             had.add(s.itemKey);
-            if (!s.finished() && s.pos > 30_000 && out.size() < most) out.add(s);
+            if ((s.pos == UP_NEXT || !s.finished() && s.pos > 30_000) && out.size() < most) out.add(s);
         }
         return out;
     }
@@ -184,6 +187,8 @@ final class IptvStore {
             if (!w.isEmpty() && !(w.matches("(?i)HD|FHD|UHD|SD|4K|8K|HEVC") && !words.isEmpty())) words.add(w);
         if (words.isEmpty()) return "";
         String one = words.get(0);
+        // A short single name is shown whole (CNBC, ESPN, MUTV): two letters of it would be a different name.
+        if (words.size() == 1 && one.length() <= 4) return one.toUpperCase(java.util.Locale.ROOT);
         if (words.size() == 1) return one.substring(0, Math.min(2, one.length())).toUpperCase(java.util.Locale.ROOT);
         return (one.substring(0, 1) + words.get(1).substring(0, 1)).toUpperCase(java.util.Locale.ROOT);
     }

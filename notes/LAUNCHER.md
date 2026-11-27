@@ -1204,3 +1204,14 @@ press of mine went to the home screen; no OK.
 - **Back:** deep in a long page, first to its top; then one page back to exactly what was selected (Watch Next kept its place already; IPTV now does too: `leftOn`, `returnTo`, by the selected thing's words); on a page's own level: Watch Next closes to the apps, IPTV opens its menu, Back on the menu goes to IPTV Home; only Home leaves IPTV.
 - **Header hint is live (Watch Next):** "Left: Daily Brief · Right: Apps" on the main page; on a title, person, list or news page it says "Back: <the page underneath>" (the person page used to say Left/Right, which did nothing). `wayHint()`, `backName()`.
 - Checked on the TV: person page Right ×10 stays, Back ×3 = top, title, Watch Next (selector restored); Left to Daily Brief, Right from its top row to Watch Next and on to the apps; IPTV hero Right stops at ›, Continue Watching Right stops at its last card, title page Right stops at More, Back = Play, then Home on the card opened.
+
+## 27 Nov 2026, later: Continue Watching rules, shortcut line, player quick row, banners, recommendations
+
+- **Continue Watching:** an episode watched to its end leaves the series in the row as "Up next · S1, E3" (`IptvStore.UP_NEXT`, recorded by the player when the next episode of the same series is queued). Mark watched in Watch Next now also takes the title out of IPTV's Continue Watching. Remove (Menu) and Mark watched in IPTV as before.
+- **Shortcut line (IPTV):** a small capsule at the bottom right says what Menu does on the selected thing ("☰ Add to favourites" / "Remove from favourites" / "Remove from Continue Watching"). Menu = favourite on every title and channel card now, wherever it is (`favouriteOnMenu`, in `bindPoster` and the channel tiles).
+- **Player:** the text hint is now key pictures with a few words. Menu (and Down on a film) opens a quick row of round buttons over the picture: Subtitles and Audio (each OK steps to the next choice; the choice is remembered as before), Favourite on a channel, More = the full options.
+- **Version caption** under the round button is two short lines ("English" / "4K") and never wider than its column.
+- **Banners:** Home's picture and both title pages' backdrops crop mostly from the bottom (`Art.cropFromTop(0.2)`), so heads stay in. Selecting anything on Home's picture scrolls the page fully up.
+- **Recommendations:** fetched as films and series apart, 30 of each (was 10 in all). Watch Next: "Recommended films" and "Recommended series" blocks; IPTV Home: two rows with See all.
+- **Channel initials:** a short single name shows whole (CNBC, MUTV).
+- Built, 30 tests, installed. **Not yet seen on the TV** (the stick went to sleep).

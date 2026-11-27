@@ -398,9 +398,10 @@ public class LogicTest {
     public void monogramStandsInForAMissingLogo() {
         assertEquals("RB", IptvStore.monogram("IN: REPUBLIC BHARAT"));
         assertEquals("ST", IptvStore.monogram("UHD | SPORT TV 1 [PT]"));
-        assertEquals("MU", IptvStore.monogram("MUTV HD"));
+        assertEquals("MUTV", IptvStore.monogram("MUTV HD"));
         assertEquals("SS", IptvStore.monogram("Sky Sports Premier League HD"));
-        assertEquals("CN", IptvStore.monogram("US : CNBC HD"));
+        assertEquals("CNBC", IptvStore.monogram("US : CNBC HD"));
+        assertEquals("ZE", IptvStore.monogram("ZEECINEMA"));
         assertEquals("", IptvStore.monogram(""));
     }
 }

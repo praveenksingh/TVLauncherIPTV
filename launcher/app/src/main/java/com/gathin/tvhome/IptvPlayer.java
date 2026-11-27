@@ -117,7 +117,11 @@ public class IptvPlayer extends Activity implements Player.Listener {
     private SurfaceView surface;
     private ExoPlayer player;
     private Entry now;
-    private TextView subtitles, title, sub, timeNow, timeAll, hint, bubble, status, nextCard;
+    private TextView subtitles, title, sub, timeNow, timeAll, bubble, status, nextCard;
+    private LinearLayout keys, quick;
+    /** Which round button of the quick row is selected; -1 while the row is closed. */
+    private int quickAt = -1;
+    private final List<Runnable> quickDo = new ArrayList<>();
     private Bar bar;
     private View top, bottom;
     private LinearLayout sheet, channels;
@@ -240,11 +244,20 @@ public class IptvPlayer extends Activity implements Player.Listener {
         timeAll.setGravity(Gravity.END);
         line.addView(timeAll, new LinearLayout.LayoutParams(px(74), -2));
         b.addView(line);
-        hint = text("", 11, 0xB3FFFFFF);
-        hint.setGravity(Gravity.CENTER);
-        hint.setPadding(0, px(6), 0, 0);
-        b.addView(hint);
+        // Under the line: the keys, each as its own button's picture with one or two words.
+        keys = new LinearLayout(this);
+        keys.setGravity(Gravity.CENTER);
+        keys.setPadding(0, px(8), 0, 0);
+        b.addView(keys, new LinearLayout.LayoutParams(-1, -2));
         bottom = b;
+
+        // Above the bar, when Menu is pressed: round buttons for subtitles, audio, favourite and the rest.
+        quick = new LinearLayout(this);
+        quick.setGravity(Gravity.CENTER);
+        quick.setVisibility(View.GONE);
+        FrameLayout.LayoutParams ql = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        ql.bottomMargin = px(136);
+        root.addView(quick, ql);
         FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         bl.setMargins(px(60), 0, px(60), px(34));
         root.addView(b, bl);
@@ -330,8 +343,8 @@ public class IptvPlayer extends Activity implements Player.Listener {
         title.setText(now.title);
         sub.setText(now.sub);
         subtitles.setText("");
-        hint.setText(now.live ? "Up / Down: channel      OK: channel list      Left: previous channel      Menu: options"
-                : "OK: play / pause      Left / Right: 5 seconds (hold to go faster)      Down: audio, subtitles, more");
+        setKeys();
+        closeQuick();
         timeAll.setVisibility(now.live ? View.INVISIBLE : View.VISIBLE);
         bar.setVisibility(now.live ? View.INVISIBLE : View.VISIBLE);
         timeNow.setText(now.live ? "LIVE" : "0:00");
@@ -531,8 +544,15 @@ public class IptvPlayer extends Activity implements Player.Listener {
     private void remember() {
         if (player == null || now == null) return;
         long dur = player.getDuration();
-        IptvStore.mark(this, now.key, now.itemKey, now.title, now.sub, now.icon, now.live ? 0 : player.getCurrentPosition(),
+        long pos = now.live ? 0 : player.getCurrentPosition();
+        IptvStore.mark(this, now.key, now.itemKey, now.title, now.sub, now.icon, pos,
                 now.live || dur == C.TIME_UNSET ? 0 : dur);
+        // An episode watched to its end: the series stays in Continue Watching, on the episode after it ("Up next").
+        if (!now.live && dur > 0 && dur != C.TIME_UNSET && pos > dur * 0.93 && index + 1 < queue.size()) {
+            Entry next = queue.get(index + 1);
+            if (next.itemKey.equals(now.itemKey) && !next.key.equals(now.key))
+                IptvStore.mark(this, next.key, next.itemKey, next.title, next.sub, next.icon, IptvStore.UP_NEXT, 1);
+        }
     }
 
     // ---- the next episode ------------------------------------------------------------------------------
@@ -576,7 +596,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         }
         // They go away by themselves whenever the picture is meant to be running: right after a seek or after
         // un-pausing the player is not "playing" yet, but it has been told to play, and that is what counts.
-        if (show && player != null && player.getPlayWhenReady() && !scrubbing && sheet == null && channels == null) {
+        if (show && player != null && player.getPlayWhenReady() && !scrubbing && sheet == null && channels == null && quickAt < 0) {
             main.postDelayed(hide, 3500);
         }
     }
@@ -584,7 +604,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
     @Override
     public void onIsPlayingChanged(boolean playing) {
         // The picture has started moving (again): the controls leave it clear a moment later.
-        if (playing && controlsShown && !scrubbing && sheet == null && channels == null) {
+        if (playing && controlsShown && !scrubbing && sheet == null && channels == null && quickAt < 0) {
             main.removeCallbacks(hide);
             main.postDelayed(hide, 3000);
         }
@@ -679,6 +699,20 @@ public class IptvPlayer extends Activity implements Player.Listener {
             }
             return super.dispatchKeyEvent(e);
         }
+        if (quickAt >= 0) {
+            if (!first) return true;
+            if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                quickAt = Math.max(0, Math.min(quickDo.size() - 1, quickAt + (key == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1)));
+                paintQuick();
+            } else if (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER) {
+                quickDo.get(quickAt).run();
+            } else if (key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_MENU || key == KeyEvent.KEYCODE_DPAD_UP
+                    || key == KeyEvent.KEYCODE_DPAD_DOWN) {
+                closeQuick();
+                showControls(true);
+            }
+            return true;
+        }
         if (nextCard.getVisibility() == View.VISIBLE) {
             if (first && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) play(index + 1);
             else if (first && key == KeyEvent.KEYCODE_BACK) finish();
@@ -752,17 +786,195 @@ public class IptvPlayer extends Activity implements Player.Listener {
                     boolean up = key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_CHANNEL_UP;
                     play((index + (up ? -1 : 1) + queue.size()) % queue.size());
                 } else if (key == KeyEvent.KEYCODE_DPAD_DOWN) {
-                    showSheet();
+                    openQuick();
                 } else {
                     showControls(true);
                 }
                 return true;
             case KeyEvent.KEYCODE_MENU:
-                if (first) showSheet();
+                if (first) openQuick();
                 return true;
             default:
                 return super.dispatchKeyEvent(e);
         }
+    }
+
+    // ---- the keys line and the quick row -----------------------------------------------------------------
+
+    /** One key's hint: the key's own picture and a word or two. */
+    private View keyChip(int glyph, String words) {
+        LinearLayout c = new LinearLayout(this);
+        c.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.ImageView k = new android.widget.ImageView(this);
+        k.setImageDrawable(new Glyph(glyph, 0xD9FFFFFF));
+        c.addView(k, new LinearLayout.LayoutParams(px(16), px(16)));
+        TextView t = text(words, 11, 0xB3FFFFFF);
+        t.setPadding(px(6), 0, 0, 0);
+        c.addView(t);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMargins(px(14), 0, px(14), 0);
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    /** The keys line under the bar, for a channel or for a film. */
+    private void setKeys() {
+        keys.removeAllViews();
+        if (now.live) {
+            keys.addView(keyChip(Glyph.KEY_DPAD, "Up / Down  Channel"));
+            keys.addView(keyChip(Glyph.KEY_DPAD, "Left  Last channel"));
+            keys.addView(keyChip(Glyph.KEY_OK, "Channel list"));
+            keys.addView(keyChip(Glyph.KEY_MENU, "Subtitles, audio, favourite"));
+        } else {
+            keys.addView(keyChip(Glyph.KEY_OK, "Play / Pause"));
+            keys.addView(keyChip(Glyph.KEY_DPAD, "Left / Right  5 s, hold for more"));
+            keys.addView(keyChip(Glyph.KEY_MENU, "Subtitles, audio, more"));
+        }
+    }
+
+    /** A round button of the quick row: its picture, and under it what it is set to now. */
+    private View quickButton(int glyph, String words) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        FrameLayout disc = new FrameLayout(this);
+        android.widget.ImageView k = new android.widget.ImageView(this);
+        k.setImageDrawable(new Glyph(glyph, 0xFFFFFFFF));
+        FrameLayout.LayoutParams kl = new FrameLayout.LayoutParams(px(26), px(26), Gravity.CENTER);
+        disc.addView(k, kl);
+        col.addView(disc, new LinearLayout.LayoutParams(px(56), px(56)));
+        TextView t = text(words, 12, 0xE6FFFFFF);
+        t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setMaxWidth(px(130));
+        t.setPadding(0, px(8), 0, 0);
+        t.setShadowLayer(px(4), 0, 0, 0xCC000000);
+        col.addView(t);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(130), -2);
+        col.setLayoutParams(lp);
+        return col;
+    }
+
+    /** The selected round button is white with a dark picture; the rest are dark glass with white ones. */
+    private void paintQuick() {
+        for (int i = 0; i < quick.getChildCount(); i++) {
+            LinearLayout col = (LinearLayout) quick.getChildAt(i);
+            FrameLayout disc = (FrameLayout) col.getChildAt(0);
+            boolean on = i == quickAt;
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(on ? 0xFFFFFFFF : 0xB3101016);
+            g.setStroke(Math.max(1, px(0.75f)), on ? 0xFFFFFFFF : 0x40FFFFFF);
+            disc.setBackground(g);
+            ((android.widget.ImageView) disc.getChildAt(0)).setColorFilter(on ? Ui.INK : 0xFFFFFFFF);
+            disc.animate().scaleX(on ? 1.08f : 1f).scaleY(on ? 1.08f : 1f).setDuration(Ui.FOCUS_MS).start();
+        }
+    }
+
+    /**
+     * Menu (or Down on a film): a row of round buttons over the picture, so the common choices need no list.
+     * Subtitles and Audio show what is on and step to the next choice on each OK; Favourite (on a channel)
+     * switches; More opens every option.
+     */
+    private void openQuick() {
+        if (player == null || now == null) return;
+        quick.removeAllViews();
+        quickDo.clear();
+        Tracks tracks = player.getCurrentTracks();
+        final List<Object[]> texts = tracksOf(tracks, C.TRACK_TYPE_TEXT), audios = tracksOf(tracks, C.TRACK_TYPE_AUDIO);
+        if (!texts.isEmpty()) {
+            final View b = quickButton(Glyph.SUBTITLES, subtitleNow(texts));
+            quick.addView(b);
+            quickDo.add(() -> {
+                int at = -1;                                             // -1: Off
+                for (int i = 0; i < texts.size(); i++) {
+                    Tracks.Group g = (Tracks.Group) texts.get(i)[0];
+                    if (g.isTrackSelected((Integer) texts.get(i)[1])) at = i;
+                }
+                int next = at + 1 >= texts.size() ? -1 : at + 1;
+                if (next < 0) {
+                    player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build());
+                    keepChoice(C.TRACK_TYPE_TEXT, "", -1);
+                    subtitles.setText("");
+                } else {
+                    Tracks.Group g = (Tracks.Group) texts.get(next)[0];
+                    int i = (Integer) texts.get(next)[1];
+                    keepChoice(C.TRACK_TYPE_TEXT, langOf(g.getTrackFormat(i)), next);
+                    player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(new TrackSelectionOverride(g.getMediaTrackGroup(), i)).build());
+                }
+                ((TextView) ((LinearLayout) b).getChildAt(1)).setText(next < 0 ? "Subtitles off"
+                        : trackName(((Tracks.Group) texts.get(next)[0]).getTrackFormat((Integer) texts.get(next)[1]), next + 1, true));
+            });
+        }
+        if (audios.size() > 1) {
+            final View b = quickButton(Glyph.AUDIO, audioNow(audios));
+            quick.addView(b);
+            quickDo.add(() -> {
+                int at = 0;
+                for (int i = 0; i < audios.size(); i++) {
+                    Tracks.Group g = (Tracks.Group) audios.get(i)[0];
+                    if (g.isTrackSelected((Integer) audios.get(i)[1])) at = i;
+                }
+                int next = (at + 1) % audios.size();
+                Tracks.Group g = (Tracks.Group) audios.get(next)[0];
+                int i = (Integer) audios.get(next)[1];
+                keepChoice(C.TRACK_TYPE_AUDIO, langOf(g.getTrackFormat(i)), next);
+                player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                        .setOverrideForType(new TrackSelectionOverride(g.getMediaTrackGroup(), i)).build());
+                ((TextView) ((LinearLayout) b).getChildAt(1)).setText(trackName(g.getTrackFormat(i), next + 1, false));
+            });
+        }
+        if (now.live) {
+            final boolean[] fav = {IptvStore.favourite(this, now.key)};
+            final View b = quickButton(fav[0] ? Glyph.HEART_FULL : Glyph.HEART, fav[0] ? "Favourite" : "Add to favourites");
+            quick.addView(b);
+            quickDo.add(() -> {
+                fav[0] = IptvStore.toggleFavourite(this, now.key);
+                LinearLayout col = (LinearLayout) b;
+                ((android.widget.ImageView) ((FrameLayout) col.getChildAt(0)).getChildAt(0)).setImageDrawable(new Glyph(fav[0] ? Glyph.HEART_FULL : Glyph.HEART, 0xFFFFFFFF));
+                ((TextView) col.getChildAt(1)).setText(fav[0] ? "Favourite" : "Add to favourites");
+                paintQuick();
+                flash(now.title + (fav[0] ? " added to favourites" : " removed from favourites"));
+            });
+        }
+        quick.addView(quickButton(Glyph.DOTS, "More"));
+        quickDo.add(() -> {
+            closeQuick();
+            showSheet();
+        });
+        quickAt = 0;
+        paintQuick();
+        quick.setAlpha(0f);
+        quick.setTranslationY(px(10));
+        quick.setVisibility(View.VISIBLE);
+        quick.animate().alpha(1f).translationY(0f).setDuration(Ui.REVEAL_MS).start();
+        showControls(true);
+    }
+
+    private void closeQuick() {
+        if (quick == null) return;
+        quickAt = -1;
+        quick.setVisibility(View.GONE);
+    }
+
+    private String subtitleNow(List<Object[]> texts) {
+        for (int i = 0; i < texts.size(); i++) {
+            Tracks.Group g = (Tracks.Group) texts.get(i)[0];
+            int k = (Integer) texts.get(i)[1];
+            if (g.isTrackSelected(k)) return trackName(g.getTrackFormat(k), i + 1, true);
+        }
+        return "Subtitles off";
+    }
+
+    private String audioNow(List<Object[]> audios) {
+        for (int i = 0; i < audios.size(); i++) {
+            Tracks.Group g = (Tracks.Group) audios.get(i)[0];
+            int k = (Integer) audios.get(i)[1];
+            if (g.isTrackSelected(k)) return trackName(g.getTrackFormat(k), i + 1, false);
+        }
+        return "Audio";
     }
 
     private int typed;
