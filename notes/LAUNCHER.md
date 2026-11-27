@@ -1223,3 +1223,22 @@ press of mine went to the home screen; no OK.
 - **Live preview (Live TV):** resting a second on a channel plays it small and silent above its schedule; "Not working right now" / "Not responding right now" (8 s) if it fails; stops when the selector leaves the list, when a channel is opened, and when IPTV is left. Checked: Bnt 1, then Bnt 4, then opened full screen with no connection clash.
 - **Initials:** a country code in front is dropped ("CA CNBC" is CNBC). 30 tests.
 - **Check round fixes:** IPTV title pages list three genres at most (the line ran into the age badge). One circle per person in Cast & Crew (IPTV and Watch Next): a director who also voices a part was shown twice, and in IPTV the photos were matched by position, so after the duplicate was removed every later face got the photo before it (Sandra Bullock showed Pierre Coffin); now matched per person. Live TV rows without a logo show the channel's initials. Continue Watching leaves out titles the provider no longer lists (Inception: grey card, OK did nothing). IPTV's first selection waits up to 4.8 s for Home to fill, so it lands on the banner's Play, not the menu bubble. Checked on the TV: all of these, "Series · 1 Season", Watch Next title page.
+
+## 27 Nov 2026, late morning: full check (part), follow limit, preview sound, frame rate
+
+- Follow up to 50 people (was a silent 12); a message when full; the row takes one title from each person in turn (60 in all).
+- Control Center: hint lines shortened so they fit (Night dim, Watch Next, Daily Brief). More settings: an off switch on a selected (white) row is drawn dark. Daily Brief: "Business and markets" heading shown as "Business" so its YouTube button is not cut.
+- Weather place (and every one-box page in the Control Center): the selected box is white, so its words now turn dark (owner: readability issue).
+- Live TV preview plays with sound (0.7 volume).
+- Frame-rate matching in the player: the rate is measured from shown frames (CNBC: 25.0 fps), then `preferredDisplayModeId` is set to the mode at the same size whose rate is a whole multiple (IptvStore.modeFor, tested). On the stick, Display.getSupportedModes() offers only the current mode (1080p 59.94) although dumpsys lists 21, so nothing switches yet: needs Fire TV Settings > Display & Sounds > Display > Match Original Frame Rate on (to be confirmed).
+- Checked on the TV: home, channel tiles, Control Center and More settings, Daily Brief, Watch Next and a title page with Back. Not checked: IPTV sections, player tracks, profiles/kids (the TV was in use).
+
+## 27 Nov 2026, midday: small updates (built, committed 28573e7, NOT installed: IPTV player was in use)
+
+- Watch Next: Menu on a name in the EDIT row unfollows at once ("Menu on a name unfollows" in the heading).
+- Channel tiles: the selected tile's label is "CNBC · <programme on now>" (guide kept on the stick, fetched if missing); tiles ordered by how often each is watched (`ch_plays_<key>`, counted by the player).
+- IPTV refresh: a capsule at the top centre with "Updating Live TV" and a progress bar (Xtream.progress; saving measured against the last count).
+- Live TV preview: sound fades in over 1 s; a channel whose preview fails is shown faded with "· not working today" until it works again or the day ends (prefs iptv_dead).
+- Skip intro: a forward jump from the first 2.5 min of an episode to within 5 min is remembered per series; later episodes show "OK: skip intro" while still in the intro.
+- Daily Brief: every headline is selectable (words turn dark on the white selection); OK finds the outlet's clip of that story on YouTube.
+- IPTV shortcut line (Menu: ...) moved from bottom right, where it sat on Live TV's schedule card, to the top right.
