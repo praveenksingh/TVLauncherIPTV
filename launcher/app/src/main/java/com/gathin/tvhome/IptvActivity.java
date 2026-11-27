@@ -1904,11 +1904,14 @@ public class IptvActivity extends Activity {
                     body.addView(pick);
                     ((LinearLayout.LayoutParams) pick.getLayoutParams()).bottomMargin = -px(30);       // it shares the first heading's line
                 }
-                // Today's score of a followed team, in one line at the top; it arrives after the rest of Home.
-                final LinearLayout scoreBox = new LinearLayout(this);
-                scoreBox.setOrientation(LinearLayout.VERTICAL);
-                scoreBox.setClipChildren(false);
-                body.addView(scoreBox);
+                // A game the viewer chose to track sits at the top; the followed teams' games at the end of Home.
+                // Both arrive after the rest of Home, from the network.
+                final LinearLayout trackBox = new LinearLayout(this), teamsBox = new LinearLayout(this);
+                trackBox.setOrientation(LinearLayout.VERTICAL);
+                trackBox.setClipChildren(false);
+                teamsBox.setOrientation(LinearLayout.VERTICAL);
+                teamsBox.setClipChildren(false);
+                body.addView(trackBox);
                 if (!going.isEmpty()) {
                     LinearLayout row = strip(body, "Continue Watching");
                     for (int i = 0; i < going.size(); i++) {
@@ -1998,7 +2001,9 @@ public class IptvActivity extends Activity {
                     }
                     if (all != null && list.size() >= 6) row.addView(seeAll(all));
                 }
-                loadScores(scoreBox, mine);
+                body.addView(teamsBox);
+                if (Profiles.prefs(this).getBoolean("sport_on", true)) loadGames(trackBox, teamsBox, mine);
+                if (heroFrame != null) quickJumps(heroFrame, body);
                 if (wantFocus != null) {
                     View again = findButton(content, wantFocus);
                     if (again != null) again.requestFocus();
@@ -2008,16 +2013,132 @@ public class IptvActivity extends Activity {
         });
     }
 
-    // ---- Scores: today's game of a followed team, one line at the top of Home ----------------------------
+    // ---- Quick jumps: small circles on Home's picture that take the selector to a row ----------------------
 
-    private static final int LIVE_RED = 0xFFFF5A5F;
+    /** At the lower right of Home's picture: Continue Watching, the watchlist, films, series and Your Teams. */
+    private void quickJumps(FrameLayout hero, final LinearLayout body) {
+        String films = firstHeading(body, "Recommended Films", "Top 10 Films", "New Films");
+        String series = firstHeading(body, "Recommended Series", "Top 10 Series", "New Series");
+        Object[][] want = {{Glyph.PLAY, "Continue \u2193", "Continue Watching"}, {Glyph.PLUS, "Watchlist \u2193", "Your Watchlist"},
+                {Glyph.FILM, "Films \u2193", films}, {Glyph.TV, "Series \u2193", series}, {Glyph.STAR, "Teams \u2193", "Your Teams"}};
+        LinearLayout row = new LinearLayout(this);
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
+        for (Object[] w : want) {
+            final String heading = (String) w[2];
+            if (heading == null || (!"Your Teams".equals(heading) && headingView(body, heading) == null)) continue;
+            if ("Your Teams".equals(heading) && !Profiles.prefs(this).getBoolean("sport_on", true)) continue;
+            FrameLayout b = roundButton((Integer) w[0], (String) w[1], null, () -> jumpTo(body, heading));
+            LinearLayout col = captioned(b);
+            LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(px(62), -2);
+            col.setLayoutParams(cl);
+            row.addView(col);
+        }
+        if (row.getChildCount() == 0) return;
+        // A label over the circles says what they are: shortcuts down the page, not things to play.
+        LinearLayout group = new LinearLayout(this);
+        group.setOrientation(LinearLayout.VERTICAL);
+        group.setClipChildren(false);
+        group.setClipToPadding(false);
+        TextView label = text("JUMP TO", 10, 0xB3FFFFFF);
+        label.setLetterSpacing(0.15f);
+        label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        label.setPadding(px(10), 0, 0, px(8));
+        label.setShadowLayer(px(4), 0, 0, 0xE6000000);
+        group.addView(label);
+        group.addView(row);
+        FrameLayout.LayoutParams rl = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        rl.setMargins(0, 0, px(52), px(22));
+        hero.addView(group, rl);
+        // Right from the last of the picture's own buttons goes to the first circle (not up to Language).
+        final View firstCircle = firstFocusable(row);
+        final FrameLayout h = hero;
+        main.postDelayed(() -> {
+            if (firstCircle == null || !firstCircle.isAttachedToWindow()) return;
+            int[] c = new int[2];
+            firstCircle.getLocationOnScreen(c);
+            int mid = c[1] + firstCircle.getHeight() / 2;
+            View best = null;
+            int bestRight = -1;
+            for (View v : h.getFocusables(View.FOCUS_FORWARD)) {
+                if (isInside(v, row)) continue;
+                int[] o = new int[2];
+                v.getLocationOnScreen(o);
+                int vm = o[1] + v.getHeight() / 2, right = o[0] + v.getWidth();
+                if (Math.abs(vm - mid) < px(40) && right < c[0] && right > bestRight) {
+                    best = v;
+                    bestRight = right;
+                }
+            }
+            if (best == null) return;
+            if (best.getId() == View.NO_ID) best.setId(View.generateViewId());
+            if (firstCircle.getId() == View.NO_ID) firstCircle.setId(View.generateViewId());
+            best.setNextFocusRightId(firstCircle.getId());
+            firstCircle.setNextFocusLeftId(best.getId());
+        }, 700);
+    }
 
-    /** Fetches the followed teams' games and shows today's; asked again every minute while one is on. */
-    private void loadScores(final LinearLayout box, final int mine) {
+    private String firstHeading(LinearLayout body, String... names) {
+        for (String n : names) if (headingView(body, n) != null) return n;
+        return null;
+    }
+
+    /** A row's heading on Home (inside the body, or inside the boxes the games fill in later). */
+    private TextView headingView(ViewGroup in, String name) {
+        for (int i = 0; i < in.getChildCount(); i++) {
+            View v = in.getChildAt(i);
+            if (v instanceof TextView && name.contentEquals(((TextView) v).getText())) return (TextView) v;
+            if (v instanceof LinearLayout && !(v.isFocusable())) {
+                TextView t = headingView((ViewGroup) v, name);
+                if (t != null) return t;
+            }
+        }
+        return null;
+    }
+
+    /** Scrolls Home to a row and puts the selector on its first card. */
+    private void jumpTo(LinearLayout body, String heading) {
+        TextView h = headingView(body, heading);
+        if (h == null) {
+            notice("No games of your teams this week");
+            return;
+        }
+        ViewGroup parent = (ViewGroup) h.getParent();
+        View row = parent.getChildAt(parent.indexOfChild(h) + 1);
+        View first = row == null ? null : firstFocusable(row);
+        if (first != null) first.requestFocus();
+        android.graphics.Rect r = new android.graphics.Rect(0, 0, h.getWidth(), h.getHeight());
+        h.requestRectangleOnScreen(r, false);
+        ScrollView sv = (ScrollView) body.getParent();
+        int y = 0;
+        for (View v = h; v != body && v != null; v = (View) v.getParent()) y += v.getTop();
+        sv.smoothScrollTo(0, Math.max(0, y - px(90)));
+    }
+
+    private static View firstFocusable(View v) {
+        if (v.isFocusable() && v.getVisibility() == View.VISIBLE) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View f = firstFocusable(g.getChildAt(i));
+                if (f != null) return f;
+            }
+        }
+        return null;
+    }
+
+    // ---- Games: the followed teams' games at the end of Home; a tracked game at its top ---------------------
+
+    /** The score and status words of each game card, by game, so a live score changes in place. */
+    private final java.util.Map<String, TextView[]> gameWords = new java.util.HashMap<>();
+    private static final int LIVE_RED = 0xFFFF5A5F, STAR = 0xFFFFC94D;
+
+    /** Fetches the games, fills both places, and asks again while Home shows: every minute while a game is on. */
+    private void loadGames(final LinearLayout trackBox, final LinearLayout teamsBox, final int mine) {
         Ui.work(() -> {
             final List<Sports.Game> games;
             try {
-                games = Sports.today(getApplicationContext());
+                games = Sports.load(getApplicationContext());
             } catch (Exception e) {
                 Log.w("Sports", "load failed: " + e);
                 return;
@@ -2025,22 +2146,20 @@ public class IptvActivity extends Activity {
             main.post(() -> {
                 if (mine != gen || tab != HOME || !stack.isEmpty()) return;
                 View now = getCurrentFocus();
-                boolean inside = now != null && isInside(now, box);
-                int at = inside ? box.indexOfChild((View) now) : -1;
-                box.removeAllViews();
-                if (!games.isEmpty()) {
-                    TextView h = text("Your Teams", 17, 0x80FFFFFF);
-                    h.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                    h.setPadding(px(64), px(14), 0, px(6));
-                    box.addView(h);
-                }
-                for (Sports.Game g : games) box.addView(scoreLine(g));
-                if (at > 0 && at < box.getChildCount()) box.getChildAt(at).requestFocus();
-                else if (inside && box.getChildCount() > 1) box.getChildAt(1).requestFocus();
+                boolean inside = now != null && (isInside(now, trackBox) || isInside(now, teamsBox));
+                if (inside) {
+                    // The selector is on a game: only the scores and times change, nothing moves under it.
+                    for (Sports.Game g : games) {
+                        TextView[] w = gameWords.get(g.id + "@top");
+                        if (w != null) fillGame(w, g);
+                        w = gameWords.get(g.id);
+                        if (w != null) fillGame(w, g);
+                    }
+                } else fillGames(trackBox, teamsBox, games);
                 boolean live = false;
                 for (Sports.Game g : games) live |= g.live();
                 main.postDelayed(() -> {
-                    if (mine == gen && tab == HOME && stack.isEmpty()) loadScores(box, mine);
+                    if (mine == gen && tab == HOME && stack.isEmpty()) loadGames(trackBox, teamsBox, mine);
                 }, live ? 60_000L : 5 * 60_000L);
             });
         });
@@ -2051,43 +2170,268 @@ public class IptvActivity extends Activity {
         return false;
     }
 
-    /** "● LIVE  Tennessee 21 – 14 Vanderbilt   ·   Q3 4:12   ·   ESPN"; OK tunes the channel, or opens the app. */
-    private View scoreLine(final Sports.Game g) {
-        final LinearLayout r = new LinearLayout(this);
-        r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(px(18), px(10), px(18), px(10));
-        r.setFocusable(true);
-        r.setClickable(true);
-        r.setBackground(idle(r, 14));
-        boolean scored = g.live() || g.done();
-        if (g.live()) {
-            TextView dot = text("\u25CF  LIVE", 13, LIVE_RED);
-            dot.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            dot.setPadding(0, 0, px(14), 0);
-            r.addView(dot);
+    private void fillGames(LinearLayout trackBox, LinearLayout teamsBox, List<Sports.Game> games) {
+        gameWords.clear();
+        trackBox.removeAllViews();
+        teamsBox.removeAllViews();
+        String tracked = Sports.tracked(Profiles.prefs(this));
+        for (Sports.Game g : games)
+            if (g.id.equals(tracked)) strip(trackBox, "Tracking").addView(gameCard(g, true));
+        LinearLayout row = strip(teamsBox, "Your Teams");
+        for (Sports.Game g : games) row.addView(gameCard(g, false));
+        row.addView(wide("Edit teams", games.isEmpty() ? "No games this week" : "Add or remove teams", "", 0f, () -> go(this::teamsPage)));
+    }
+
+    /** A game: the league, both teams with their logos and scores, when, and where it is on. */
+    private View gameCard(final Sports.Game g, final boolean top) {
+        final LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(px(16), px(12), px(16), px(12));
+        card.setFocusable(true);
+        card.setClickable(true);
+        card.setBackground(idle(card, 16));
+        TextView league = text(g.leagueName.toUpperCase(Locale.US), 10, 0x99FFFFFF);
+        league.setLetterSpacing(0.08f);
+        league.setSingleLine(true);
+        card.addView(league);
+        TextView[] words = new TextView[6];
+        Sports.Team[] both = {g.away, g.home};
+        for (int i = 0; i < 2; i++) {
+            Sports.Team t = both[i];
+            LinearLayout line = new LinearLayout(this);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setPadding(0, px(i == 0 ? 8 : 5), 0, 0);
+            FrameLayout mark = new FrameLayout(this);
+            TextView letters = text(t.abbr, 9, 0xB3FFFFFF);     // until the logo arrives, or when there is none
+            letters.setGravity(Gravity.CENTER);
+            mark.addView(letters, new FrameLayout.LayoutParams(-1, -1));
+            Art logo = new Art(this);
+            logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            logo.shown = () -> letters.setVisibility(View.INVISIBLE);
+            mark.addView(logo, new FrameLayout.LayoutParams(-1, -1));
+            if (!t.logo.isEmpty()) IptvStore.picture(t.logo, logo, px(48));
+            LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(px(24), px(24));
+            ll.setMarginEnd(px(10));
+            line.addView(mark, ll);
+            String rank = t.rank <= 25 ? t.rank + "  " : "";
+            TextView name = text(rank + t.name + (t.fav ? "  \u2605" : ""), 15, 0xFFFFFFFF);
+            if (t.fav) {
+                android.text.SpannableString sp = new android.text.SpannableString(name.getText());
+                sp.setSpan(new android.text.style.ForegroundColorSpan(STAR), sp.length() - 1, sp.length(), 0);
+                name.setText(sp);
+            }
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            line.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView score = text("", 17, 0xFFFFFFFF);
+            score.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            score.setPadding(px(10), 0, 0, 0);
+            line.addView(score);
+            words[i * 2] = name;
+            words[i * 2 + 1] = score;
+            card.addView(line);
         }
-        TextView match = text(scored ? g.away.name + "  " + g.away.score + "  \u2013  " + g.home.score + "  " + g.home.name
-                : g.away.name + "  at  " + g.home.name, 16, 0xFFFFFFFF);
-        match.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        match.setSingleLine(true);
-        r.addView(match);
-        String where = g.channel != null ? g.channel.name : !g.app.isEmpty() ? g.app : g.on.isEmpty() ? "" : g.on.get(0);
-        TextView rest = text("   \u00B7   " + Sports.when(g).replace("Today ", "") + (where.isEmpty() ? "" : "   \u00B7   " + where), 14, 0xB8FFFFFF);
-        rest.setSingleLine(true);
-        rest.setEllipsize(TextUtils.TruncateAt.END);
-        r.addView(rest);
-        r.setOnFocusChangeListener((v, f) -> r.setBackground(f ? lit(r, 14, Ui.FOCUS) : idle(r, 14)));
-        r.setOnClickListener(v -> {
-            if (g.channel != null) activate(g.channel, null);
-            else if (!g.app.isEmpty()) {
+        TextView status = text("", 12, 0xD9FFFFFF);
+        status.setSingleLine(true);
+        status.setPadding(0, px(9), 0, 0);
+        card.addView(status);
+        TextView where = text("", 12, 0x99FFFFFF);
+        where.setSingleLine(true);
+        where.setEllipsize(TextUtils.TruncateAt.END);
+        where.setPadding(0, px(2), 0, 0);
+        card.addView(where);
+        words[4] = status;
+        words[5] = where;
+        words[0].setTag(g);
+        fillGame(words, g);
+        gameWords.put(top ? g.id + "@top" : g.id, words);
+        card.setOnFocusChangeListener((v, f) -> {
+            card.setBackground(f ? lit(card, 16, Ui.FOCUS) : idle(card, 16));
+            // On the light selected card the words turn dark; a live game's time stays red, a deeper red.
+            card.setTag(R.id.btnResume, f);
+            league.setTextColor(f ? 0x99000000 : 0x99FFFFFF);
+            fillGame(words, (Sports.Game) words[0].getTag(), f);
+            card.animate().scaleX(f ? 1.05f : 1f).scaleY(f ? 1.05f : 1f).setDuration(Ui.FOCUS_MS).start();
+        });
+        card.setOnClickListener(v -> watchGame(g));
+        boolean tracking = g.id.equals(Sports.tracked(Profiles.prefs(this)));
+        tip(card, () -> tracking ? "Stop tracking" : "Track: pull this game to the top");
+        card.setOnKeyListener((v, code, e) -> {
+            if (code != KeyEvent.KEYCODE_MENU) return false;
+            if (e.getAction() == KeyEvent.ACTION_UP) gameMenu(g);
+            return true;
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(290), -2);
+        lp.setMarginEnd(px(14));
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    /** Writes a game's scores, time and channel into its card; a live game's time is red, a beaten team grey. */
+    private void fillGame(TextView[] w, Sports.Game g) {
+        View card = (View) w[0].getParent().getParent();
+        fillGame(w, g, Boolean.TRUE.equals(card.getTag(R.id.btnResume)));
+    }
+
+    private void fillGame(TextView[] w, Sports.Game g, boolean lit) {
+        w[0].setTag(g);
+        int ink = lit ? 0xFF111111 : 0xFFFFFFFF, faint = lit ? 0x80000000 : 0x80FFFFFF;
+        w[0].setTextColor(ink);
+        w[2].setTextColor(ink);
+        w[1].setTextColor(ink);
+        w[3].setTextColor(ink);
+        boolean scored = g.live() || g.done();
+        w[1].setText(scored ? g.away.score : "");
+        w[3].setText(scored ? g.home.score : "");
+        if (g.done()) {
+            double a = number(g.away.score), h = number(g.home.score);
+            w[0].setAlpha(a < h ? 0.55f : 1f);
+            w[1].setTextColor(a < h ? faint : ink);
+            w[2].setAlpha(h < a ? 0.55f : 1f);
+            w[3].setTextColor(h < a ? faint : ink);
+        }
+        w[4].setText(g.live() ? "\u25CF  LIVE   \u00B7   " + Sports.when(g) : Sports.when(g));
+        w[4].setTextColor(g.live() ? (lit ? 0xFFC62828 : LIVE_RED) : lit ? 0xD9000000 : 0xD9FFFFFF);
+        w[5].setTextColor(lit ? 0x99000000 : 0x99FFFFFF);
+        String on = g.channel != null ? g.channel.name : !g.app.isEmpty() ? g.app + " app" : g.on.isEmpty() ? "No TV listing yet" : g.on.get(0) + " \u00B7 not in your channels";
+        w[5].setText("\u25B6  " + on);
+    }
+
+    private static double number(String s) {
+        try {
+            return Double.parseDouble(s.trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** OK on a game: its channel, else the streaming app (or the app's Appstore page). */
+    private void watchGame(Sports.Game g) {
+        if (g.channel != null) {
+            activate(g.channel, null);
+            return;
+        }
+        if (!g.app.isEmpty()) {
+            stopPreview();
+            if (Sports.openApp(this, g)) return;
+        }
+        notice(g.on.isEmpty() ? "No TV listing for this game yet" : "None of your channels shows this game (on " + TextUtils.join(", ", g.on) + ")");
+    }
+
+    /** Menu on a game: track it (pull it to the top of Home), where to watch it, edit teams. */
+    private void gameMenu(final Sports.Game g) {
+        final SharedPreferences p = Profiles.prefs(this);
+        final boolean tracking = g.id.equals(Sports.tracked(p));
+        final List<String> words = new ArrayList<>();
+        final List<Runnable> acts = new ArrayList<>();
+        words.add(tracking ? "Stop tracking" : "Track this game");
+        acts.add(() -> {
+            Sports.track(p, tracking ? null : g);
+            notice(tracking ? "No longer tracking" : "Tracking " + g.away.name + " at " + g.home.name + ": it is at the top of Home");
+            rebuild();
+        });
+        if (g.channel != null) {
+            words.add("Watch on " + g.channel.name);
+            acts.add(() -> activate(g.channel, null));
+        }
+        if (!g.app.isEmpty()) {
+            words.add("Open " + g.app);
+            acts.add(() -> {
                 stopPreview();
                 Sports.openApp(this, g);
-            } else notice(g.on.isEmpty() ? "No TV listing for this game yet" : "None of your channels shows this game (on " + TextUtils.join(", ", g.on) + ")");
+            });
+        }
+        words.add("Edit teams");
+        acts.add(() -> go(this::teamsPage));
+        menu(g.away.name + " at " + g.home.name, words.toArray(new String[0]), 0, c -> acts.get(c).run());
+    }
+
+    /** The teams followed: OK removes one; Add a team searches every sport. */
+    private void teamsPage() {
+        LinearLayout col = page("Your Teams", "OK removes a team   \u00B7   Back: done");
+        final LinearLayout body = scrolling(col, 14);
+        final SharedPreferences p = Profiles.prefs(this);
+        LinearLayout add = setting(body, "Add a team", "Any sport", () -> go(this::addTeam));
+        add.setTag("first");
+        TextView cap = caption("FOLLOWING");
+        cap.setPadding(px(4), px(14), 0, px(8));
+        body.addView(cap);
+        for (final String[] t : Sports.teams(p)) {
+            final LinearLayout[] r = new LinearLayout[1];
+            r[0] = setting(body, t[2], t[3], () -> {
+                Sports.remove(p, t);
+                notice(t[2] + " (" + t[3] + ") removed");
+                int at = body.indexOfChild(r[0]);
+                body.removeView(r[0]);
+                View next = body.getChildAt(Math.min(at, body.getChildCount() - 1));
+                if (next != null && next.isFocusable()) next.requestFocus();
+                else add.requestFocus();
+            });
+        }
+        TextView note = text("Each team's game on now or next shows in Your Teams at the end of Home. Menu on a game tracks it: that game moves to the top. Scores and fixtures: ESPN.", 12, 0x99FFFFFF);
+        note.setLineSpacing(0f, 1.25f);
+        note.setPadding(px(4), px(10), px(340), px(18));
+        body.addView(note);
+    }
+
+    /** A box for words and the teams that match, from every sport ESPN covers. */
+    private void addTeam() {
+        LinearLayout col = page("Add a team", "Type a team, then pick it   \u00B7   Back: done");
+        final LinearLayout body = scrolling(col, 14);
+        final EditText box = field("Team or city, for example Knicks, Arsenal, Gonzaga", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(px(640), -2);
+        bl.bottomMargin = px(14);
+        body.addView(box, bl);
+        box.setTag("first");
+        final LinearLayout found = new LinearLayout(this);
+        found.setOrientation(LinearLayout.VERTICAL);
+        body.addView(found);
+        final SharedPreferences p = Profiles.prefs(this);
+        final Runnable look = () -> {
+            final String q = box.getText().toString().trim();
+            if (q.length() < 2) return;
+            Ui.work(() -> {
+                final List<String[]> teams = Sports.search(q);
+                main.post(() -> {
+                    if (!q.equals(box.getText().toString().trim())) return;
+                    found.removeAllViews();
+                    if (teams.isEmpty()) {
+                        found.addView(text("No teams found for " + q, 13, 0x99FFFFFF));
+                        return;
+                    }
+                    for (final String[] t : teams) {
+                        boolean have = false;
+                        for (String[] f : Sports.teams(p)) have |= f[0].equals(t[0]) && f[1].equals(t[1]);
+                        final LinearLayout[] r = new LinearLayout[1];
+                        r[0] = setting(found, t[2], t[3] + (have ? "   \u00B7   Following" : ""), () -> {
+                            Sports.add(p, t);
+                            value(r[0], t[3] + "   \u00B7   Following");
+                            notice(t[2] + " added to Your Teams");
+                        });
+                    }
+                });
+            });
+        };
+        box.setOnEditorActionListener((v, id, e) -> {
+            look.run();
+            View first = found.getChildCount() > 0 ? found.getChildAt(0) : null;
+            if (first != null) main.postDelayed(() -> {
+                if (found.getChildCount() > 0 && found.getChildAt(0).isFocusable()) found.getChildAt(0).requestFocus();
+            }, 1200);
+            return false;
         });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-        lp.setMargins(px(58), px(4), px(58), px(4));
-        r.setLayoutParams(lp);
-        return r;
+        box.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            public void afterTextChanged(android.text.Editable s) {
+                main.removeCallbacks(look);
+                main.postDelayed(look, 500);
+            }
+        });
     }
 
     /** "S1, E3 · 12m" for an episode, "1h 12m left" for a film: what a Continue Watching card says on its picture. */
@@ -3865,6 +4209,20 @@ public class IptvActivity extends Activity {
         TextView note = text("Lists are fetched when you add the account, when you ask, and at most as often as you choose here. Opening the app never fetches them.", 12, 0x99FFFFFF);
         note.setPadding(px(4), px(4), px(340), px(18));
         body.addView(note);
+
+        cap = caption("SPORT");
+        cap.setPadding(px(4), 0, 0, px(8));
+        body.addView(cap);
+        final LinearLayout[] sportRow = new LinearLayout[1];
+        sportRow[0] = setting(body, "Sports scores on Home", Profiles.prefs(this).getBoolean("sport_on", true) ? "On" : "Off", () -> {
+            boolean on = !Profiles.prefs(this).getBoolean("sport_on", true);
+            Profiles.prefs(this).edit().putBoolean("sport_on", on).apply();
+            value(sportRow[0], on ? "On" : "Off");
+        });
+        setting(body, "Your teams", Sports.teams(Profiles.prefs(this)).size() + " followed", () -> go(this::teamsPage));
+        TextView sportNote = text("Their games show at the end of Home. Menu on a game tracks it, which moves it to the top. The stock ticker is switched off in the Daily Brief: Customize, Markets.", 12, 0x99FFFFFF);
+        sportNote.setPadding(px(4), px(4), px(340), px(18));
+        body.addView(sportNote);
 
         cap = caption("PLAYBACK");
         cap.setPadding(px(4), 0, 0, px(8));

@@ -33,17 +33,16 @@ final class Sports {
     private static final String TAG = "Sports";
     private static final String BASE = "https://site.api.espn.com/apis/site/v2/sports/";
 
-    /** {key, ESPN path, name, unused, family}: where each followed team's page is. College teams share one family. */
-    static final String[][] LEAGUES = {
-            {"cfb", "football/college-football", "College Football", "", "ncaa"},
-            {"mcb", "basketball/mens-college-basketball", "Men's College Basketball", "", "ncaa"},
-            {"wcb", "basketball/womens-college-basketball", "Women's College Basketball", "", "ncaa"},
-            {"nfl", "football/nfl", "NFL", "", "nfl"},
-            {"epl", "soccer/eng.1", "Premier League", "", "soccer"},
-    };
-
-    /** Followed until the viewer changes it: Vanderbilt and Tennessee (every sport), the Titans, and Chelsea. family:id:name. */
-    static final String DEFAULT_FAVS = "ncaa:238:Vanderbilt,ncaa:2633:Tennessee,nfl:10:Titans,soccer:363:Chelsea";
+    /** Followed until the viewer changes it: Vanderbilt and Tennessee in each college sport, the Titans, Chelsea, the Knicks. path|id|name|league. */
+    static final String DEFAULT_TEAMS = "football/college-football|2633|Tennessee|College Football\n"
+            + "basketball/mens-college-basketball|2633|Tennessee|Men's College Basketball\n"
+            + "basketball/womens-college-basketball|2633|Tennessee|Women's College Basketball\n"
+            + "football/college-football|238|Vanderbilt|College Football\n"
+            + "basketball/mens-college-basketball|238|Vanderbilt|Men's College Basketball\n"
+            + "basketball/womens-college-basketball|238|Vanderbilt|Women's College Basketball\n"
+            + "football/nfl|10|Titans|NFL\n"
+            + "soccer/eng.1|363|Chelsea|Premier League\n"
+            + "basketball/nba|18|Knicks|NBA";
 
     static final class Team {
         String id = "", name = "", nick = "", abbr = "", logo = "", score = "";
@@ -52,7 +51,7 @@ final class Sports {
     }
 
     static final class Game {
-        String id = "", league = "", leagueName = "", family = "", state = "pre", detail = "";
+        String id = "", path = "", leagueName = "", state = "pre", detail = "";
         long start;
         Team away = new Team(), home = new Team();
         List<String> on = new ArrayList<>();      // broadcasters, as ESPN writes them
@@ -66,38 +65,108 @@ final class Sports {
         boolean done() {
             return "post".equals(state);
         }
-
-        boolean fav() {
-            return away.fav || home.fav;
-        }
     }
 
     // ---- what the viewer chose ----------------------------------------------------------------------
 
-    /** The teams followed, each {family, id, name}. */
-    static List<String[]> favs(SharedPreferences p) {
+    /** The teams followed, each {ESPN path, id, name, league}. */
+    static List<String[]> teams(SharedPreferences p) {
         List<String[]> out = new ArrayList<>();
-        for (String s : p.getString("sport_favs", DEFAULT_FAVS).split(",")) {
-            String[] f = s.split(":", 3);
-            if (f.length == 3) out.add(f);
+        for (String s : p.getString("sport_teams", DEFAULT_TEAMS).split("\n")) {
+            String[] f = s.split("\\|", 4);
+            if (f.length == 4) out.add(f);
         }
         return out;
     }
 
-    static boolean isFav(SharedPreferences p, String family, String id) {
-        for (String[] f : favs(p)) if (f[0].equals(family) && f[1].equals(id)) return true;
+    private static void save(SharedPreferences p, List<String[]> all) {
+        StringBuilder b = new StringBuilder();
+        for (String[] f : all) {
+            if (b.length() > 0) b.append('\n');
+            b.append(f[0]).append('|').append(f[1]).append('|').append(f[2].replace("|", " ").replace("\n", " ")).append('|').append(f[3].replace("|", " "));
+        }
+        p.edit().putString("sport_teams", b.toString()).apply();
+    }
+
+    static void add(SharedPreferences p, String[] team) {
+        List<String[]> all = teams(p);
+        for (String[] f : all) if (f[0].equals(team[0]) && f[1].equals(team[1])) return;
+        all.add(team);
+        save(p, all);
+    }
+
+    static void remove(SharedPreferences p, String[] team) {
+        List<String[]> all = teams(p);
+        for (java.util.Iterator<String[]> it = all.iterator(); it.hasNext(); ) {
+            String[] f = it.next();
+            if (f[0].equals(team[0]) && f[1].equals(team[1])) it.remove();
+        }
+        save(p, all);
+    }
+
+    /** A followed team: the same team in the same league (a football club in any competition). */
+    private static boolean isFav(SharedPreferences p, String path, String id) {
+        for (String[] f : teams(p))
+            if (f[1].equals(id) && (f[0].equals(path) || (f[0].startsWith("soccer/") && path.startsWith("soccer/")))) return true;
         return false;
+    }
+
+    /** The one game pulled to the top of Home, by its id; "" for none. */
+    static String tracked(SharedPreferences p) {
+        return p.getString("sport_track", "");
+    }
+
+    static void track(SharedPreferences p, Game g) {
+        p.edit().putString("sport_track", g == null ? "" : g.id).apply();
+    }
+
+    /** Teams matching words ("arsenal", "lakers"): {path, id, name, league}. Network: off the main thread. */
+    static List<String[]> search(String words) {
+        List<String[]> out = new ArrayList<>();
+        try {
+            JSONArray items = new JSONObject(Weather.get("https://site.api.espn.com/apis/common/v3/search?type=team&limit=25&query="
+                    + java.net.URLEncoder.encode(words, "UTF-8"))).optJSONArray("items");
+            List<String> sports = java.util.Arrays.asList("football", "basketball", "soccer", "baseball", "hockey");
+            for (int i = 0; items != null && i < items.length(); i++) {
+                JSONObject t = items.getJSONObject(i);
+                String sport = t.optString("sport"), league = t.optString("defaultLeagueSlug", t.optString("league"));
+                if (!sports.contains(sport) || league.isEmpty() || league.matches(".*(friendly|u1\\d|u2\\d|promotion|intercontinental).*")) continue;
+                out.add(new String[]{sport + "/" + league, t.optString("id"), t.optString("displayName"), leagueName(sport + "/" + league, t.optString("label"))});
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "team search failed: " + e);
+        }
+        return out;
+    }
+
+    private static String leagueName(String path, String label) {
+        switch (path) {
+            case "football/college-football": return "College Football";
+            case "basketball/mens-college-basketball": return "Men's College Basketball";
+            case "basketball/womens-college-basketball": return "Women's College Basketball";
+            case "football/nfl": return "NFL";
+            case "basketball/nba": return "NBA";
+            case "basketball/wnba": return "WNBA";
+            case "baseball/mlb": return "MLB";
+            case "hockey/nhl": return "NHL";
+            case "soccer/eng.1": return "Premier League";
+            case "soccer/esp.1": return "La Liga";
+            case "soccer/ita.1": return "Serie A";
+            case "soccer/ger.1": return "Bundesliga";
+            case "soccer/fra.1": return "Ligue 1";
+            case "soccer/usa.1": return "MLS";
+            default: return label.replace(" Team", "").replace("Soccer", "Football");
+        }
     }
 
     // ---- fetching -----------------------------------------------------------------------------------
 
-    private static Game game(SharedPreferences p, String[] lg, JSONObject e) throws Exception {
+    private static Game game(SharedPreferences p, String path, String leagueName, JSONObject e) throws Exception {
         JSONObject c = e.getJSONArray("competitions").getJSONObject(0);
         Game g = new Game();
-        g.id = lg[0] + ":" + e.optString("id");
-        g.league = lg[0];
-        g.leagueName = lg[2];
-        g.family = lg[4];
+        g.id = path + ":" + e.optString("id");
+        g.path = path;
+        g.leagueName = leagueName;
         g.start = parseTime(e.optString("date"));
         JSONObject st = e.optJSONObject("status");
         if (st == null) st = c.optJSONObject("status");
@@ -119,11 +188,15 @@ final class Sports {
             team.abbr = t.optString("abbreviation");
             team.nick = t.optString("name", "");
             team.logo = t.optString("logo");
+            if (team.logo.isEmpty()) {
+                JSONArray logos = t.optJSONArray("logos");
+                if (logos != null && logos.length() > 0) team.logo = logos.getJSONObject(0).optString("href");
+            }
             Object sc = x.opt("score");
             team.score = sc instanceof JSONObject ? ((JSONObject) sc).optString("displayValue", "") : x.optString("score", "");
             JSONObject r = x.optJSONObject("curatedRank");
             if (r != null) team.rank = r.optInt("current", 99);
-            team.fav = isFav(p, g.family, team.id);
+            team.fav = isFav(p, path, team.id);
         }
         JSONArray bc = c.optJSONArray("broadcasts");
         for (int i = 0; bc != null && i < bc.length(); i++) {
@@ -152,19 +225,19 @@ final class Sports {
 
     private static final java.util.concurrent.ExecutorService NET = java.util.concurrent.Executors.newFixedThreadPool(6);
 
-    /** The next (or current) game of one team in one league, from ESPN's page for the team; kept a minute near a game. */
+    /** The next (or current) game of one team, from ESPN's page for the team; kept a minute near a game. */
     private static final Map<String, Game> nextOf = new ConcurrentHashMap<>();
     private static final Map<String, Long> nextAt = new ConcurrentHashMap<>();
 
-    private static Game teamNext(SharedPreferences p, String[] lg, String teamId) {
-        String key = lg[0] + "/" + teamId;
+    private static Game teamNext(SharedPreferences p, String[] team) {
+        String key = team[0] + "/" + team[1];
         Game have = nextOf.get(key);
         Long at = nextAt.get(key);
         long fresh = have != null && (have.live() || have.start - System.currentTimeMillis() < 3600_000L) ? 60_000L : 15 * 60_000L;
         if (at != null && System.currentTimeMillis() - at < fresh) return have;
         try {
-            JSONArray ev = new JSONObject(Weather.get(BASE + lg[1] + "/teams/" + teamId)).getJSONObject("team").optJSONArray("nextEvent");
-            Game g = ev == null || ev.length() == 0 ? null : game(p, lg, ev.getJSONObject(0));
+            JSONArray ev = new JSONObject(Weather.get(BASE + team[0] + "/teams/" + team[1])).getJSONObject("team").optJSONArray("nextEvent");
+            Game g = ev == null || ev.length() == 0 ? null : game(p, team[0], team[3], ev.getJSONObject(0));
             if (g != null) nextOf.put(key, g);
             else nextOf.remove(key);
             nextAt.put(key, System.currentTimeMillis());
@@ -175,38 +248,38 @@ final class Sports {
         }
     }
 
-    /** Today's and tomorrow's games of the teams followed (at most three), those on now first. Network: off the main thread. */
-    static List<Game> today(Context c) {
+    /** Each followed team's game on now or next (within a week; a finished one stays for its day), soonest first. */
+    static List<Game> load(Context c) {
         final SharedPreferences p = Profiles.prefs(c);
         List<java.util.concurrent.Future<Game>> jobs = new ArrayList<>();
-        for (final String[] f : favs(p)) {
-            boolean firstSoccer = true;
-            for (final String[] lg : LEAGUES) {
-                if (!lg[4].equals(f[0])) continue;
-                if (lg[4].equals("soccer")) {                // a club's page lists its next game in any competition
-                    if (!firstSoccer) continue;
-                    firstSoccer = false;
-                }
-                jobs.add(NET.submit(() -> teamNext(p, lg, f[1])));
-            }
+        java.util.Set<String> clubs = new java.util.HashSet<>();
+        for (final String[] t : teams(p)) {
+            if (t[0].startsWith("soccer/") && !clubs.add(t[1])) continue;     // a club's page lists every competition
+            jobs.add(NET.submit(() -> teamNext(p, t)));
         }
-        long now = System.currentTimeMillis(), until = startOfToday() + 2 * 86_400_000L;
+        long now = System.currentTimeMillis();
         LinkedHashMap<String, Game> mine = new LinkedHashMap<>();
         for (java.util.concurrent.Future<Game> j : jobs) {
             try {
                 Game g = j.get(25, java.util.concurrent.TimeUnit.SECONDS);
                 if (g == null || "off".equals(g.state) || mine.containsKey(g.id)) continue;
-                if (g.live() || (g.done() && g.start >= startOfToday()) || ("pre".equals(g.state) && g.start > now - 3600_000L && g.start < until))
+                if (g.live() || (g.done() && g.start >= startOfToday()) || ("pre".equals(g.state) && g.start > now - 3600_000L && g.start < now + 7 * 86_400_000L))
                     mine.put(g.id, g);
             } catch (Exception e) {
                 Log.w(TAG, "team: " + e);
             }
         }
         List<Game> a = new ArrayList<>(mine.values());
-        Collections.sort(a, (x, y) -> x.live() != y.live() ? (x.live() ? -1 : 1) : Long.compare(x.start, y.start));
-        if (a.size() > 3) a = new ArrayList<>(a.subList(0, 3));
+        Collections.sort(a, (x, y) -> x.live() != y.live() ? (x.live() ? -1 : 1) : x.done() != y.done() ? (x.done() ? 1 : -1) : Long.compare(x.start, y.start));
         IptvDb db = IptvDb.get(c);
         for (Game g : a) where(c, db, g);
+        // A tracked game that has finished and whose day is over is let go.
+        String t = tracked(p);
+        if (!t.isEmpty()) {
+            boolean still = false;
+            for (Game g : a) still |= g.id.equals(t);
+            if (!still) track(p, null);
+        }
         return a;
     }
 

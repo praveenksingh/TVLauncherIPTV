@@ -1140,8 +1140,9 @@ final class Sheet {
                 settingsPage(from);
             });
         }
-        // Two more parts of the page: the markets row and the three papers.
-        for (final String[] part : new String[][]{{"topic_markets", "Markets (indices and your stocks)"}, {"topic_papers", "The papers (NYT, WSJ, FT)"}})
+        // More parts: the markets row, the three papers, and the IPTV Home's sports scores.
+        for (final String[] part : new String[][]{{"topic_markets", "Markets (indices and your stocks)"}, {"topic_papers", "The papers (NYT, WSJ, FT)"},
+                {"sport_on", "Sports scores (on the IPTV Home)"}})
             option(body, part[1], p.getBoolean(part[0], true), Ui.GREEN, () -> {
                 p.edit().putBoolean(part[0], !p.getBoolean(part[0], true)).apply();
                 settingsPage(from);
