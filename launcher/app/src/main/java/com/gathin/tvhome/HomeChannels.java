@@ -118,6 +118,11 @@ final class HomeChannels {
         return out;
     }
 
+    /** The channel's initials on a graphite square, for a list row with no logo. */
+    static Drawable letters(Context c, String name) {
+        return tile(c, null, name);
+    }
+
     /** A square for the tile: the logo whole on a graphite square, or the channel's initials. */
     private static Drawable tile(Context c, Bitmap logo, String name) {
         int s = 180;

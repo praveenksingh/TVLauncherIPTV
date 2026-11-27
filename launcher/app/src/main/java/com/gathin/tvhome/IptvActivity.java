@@ -1677,7 +1677,7 @@ public class IptvActivity extends Activity {
     private void focusFirstSoon() {
         if (capsule != null) capsule.requestFocus();
         final int mine = gen;
-        for (long wait : new long[]{0, 250, 600, 1200, 2000}) {
+        for (long wait : new long[]{0, 250, 600, 1200, 2000, 3200, 4800}) {
             main.postDelayed(() -> {
                 if (mine != gen && wait > 0 && gen - mine > 1) return;
                 View f = root.findFocus();
@@ -1768,7 +1768,12 @@ public class IptvActivity extends Activity {
         Ui.work(() -> {
             final List<IptvStore.Seen> going = IptvStore.unfinished(this, 10);
             final List<Xtream.Item> goingItems = new ArrayList<>();
-            for (IptvStore.Seen s : going) goingItems.add(db.byKey(s.itemKey));
+            // A title the provider no longer lists is left out of the row (it comes back if the provider adds it again).
+            for (java.util.Iterator<IptvStore.Seen> it = going.iterator(); it.hasNext(); ) {
+                Xtream.Item x = db.byKey(it.next().itemKey);
+                if (x == null) it.remove();
+                else goingItems.add(x);
+            }
             final List<Xtream.Item> favs = new ArrayList<>(), channels = new ArrayList<>();
             for (String key : Profiles.prefs(this).getString("iptv_fav", "").split(",")) {
                 Xtream.Item x = key.isEmpty() ? null : db.byKey(key);
@@ -2628,7 +2633,8 @@ public class IptvActivity extends Activity {
                 } else {
                     h.name.setText(x.name + (IptvStore.favourite(IptvActivity.this, x.key()) ? "   ♥" : ""));
                     h.number.setText(String.valueOf(x.num));
-                    IptvStore.picture(x.icon, h.picture, px(60));
+                    if (x.icon == null || !x.icon.startsWith("http")) h.picture.setImageDrawable(HomeChannels.letters(IptvActivity.this, x.name));
+                    else IptvStore.picture(x.icon, h.picture, px(60));
                 }
                 h.itemView.setOnClickListener(v -> {
                     leftPos[kind] = h.getBindingAdapterPosition();
@@ -4371,6 +4377,8 @@ public class IptvActivity extends Activity {
             final String[] m = match;
             final Charts.Info details = matchInfo;
             String genres = details != null && !details.genres.isEmpty() ? details.genres : provider != null ? provider[3] : "";
+            String[] gl = genres.split("\\s*,\\s*");                       // three at most: the line stays on one line
+            if (gl.length > 3) genres = gl[0] + ", " + gl[1] + ", " + gl[2];
             // A series says how many seasons it has as soon as its episodes are in: "Series · 9 Seasons · Comedy".
             int nSeasons = 0;
             if (series && episodes != null && episodes.size() > 0 && episodesFor.equals(x.key())) {
@@ -4410,7 +4418,12 @@ public class IptvActivity extends Activity {
                 faces.setPadding(0, px(6), px(20), px(10));
                 hs.addView(faces);
                 int n = 0;
+                // One circle per person: someone who directs and acts is shown once, as the director.
+                List<String> shown = new ArrayList<>();
                 for (final String[] who : details.people) {
+                    String id = who.length > 2 && who[2] != null && !who[2].isEmpty() ? who[2] : who[0];
+                    if (shown.contains(id)) continue;
+                    shown.add(id);
                     if (n++ >= 12) break;
                     faces.addView(personCircle(who[0], "Director".equals(who[1]) ? "Director" : "", () -> startActivity(new Intent(this, MainActivity.class)
                             .putExtra("open_person", who).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))));
@@ -4418,8 +4431,16 @@ public class IptvActivity extends Activity {
                 peopleBlock.addView(hs);
                 head(h, hs);
                 peopleBlock.setVisibility(View.VISIBLE);
+                // One id per circle, in the circles' own order (a person shown once has one circle).
                 final List<String> ids = new ArrayList<>();
-                for (int k = 0; k < Math.min(12, details.people.size()); k++) ids.add(details.people.get(k).length > 2 ? details.people.get(k)[2] : "");
+                List<String> seenIds = new ArrayList<>();
+                for (String[] who : details.people) {
+                    String id = who.length > 2 && who[2] != null && !who[2].isEmpty() ? who[2] : who[0];
+                    if (seenIds.contains(id)) continue;
+                    seenIds.add(id);
+                    if (ids.size() >= faces.getChildCount()) break;
+                    ids.add(who.length > 2 ? who[2] : "");
+                }
                 final int pageGen = gen;
                 Ui.work(() -> {
                     final java.util.Map<String, String> got = Charts.portraits(Profiles.prefs(this), ids);

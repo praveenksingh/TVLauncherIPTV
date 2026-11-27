@@ -1372,7 +1372,10 @@ final class Today {
             final LinearLayout faces = sideways();
             final List<String> ids = new ArrayList<>();
             int n = 0;
+            List<String> once = new ArrayList<>();                  // one face per person, even with two roles
             for (final String[] who : info.people) {
+                if (once.contains(who[2])) continue;
+                once.add(who[2]);
                 if (n++ >= 10) break;
                 boolean follows = Charts.follows(p, who[2]);
                 faces.addView(face(who[0], ("Director".equals(who[1]) ? "Director" : "") + (follows ? ("Director".equals(who[1]) ? "  ·  " : "") + "Following" : ""),
