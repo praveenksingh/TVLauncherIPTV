@@ -16,6 +16,7 @@ import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -566,10 +567,29 @@ final class Today {
             any = true;
             final List<String[]> newOnes = Extras.on(p, "x_episodes") ? Charts.newEpisodes(p) : new ArrayList<String[]>();
             final List<String[]> theirs = Extras.on(p, "x_people") ? Charts.cached(Charts.PEOPLE) : null;
-            if (theirs != null && !theirs.isEmpty()) {
+            final List<String[]> people = Extras.on(p, "x_people") ? Charts.followed(p) : new ArrayList<String[]>();
+            if (!people.isEmpty()) {
                 sections.add(() -> {
-                    heading("FROM PEOPLE YOU FOLLOW", Charts.followed(p).size() + " followed", null);
-                    wide(theirs, 4);
+                    heading("FROM PEOPLE YOU FOLLOW", people.size() + " followed", null);
+                    // Who is followed, one capsule each: OK opens their page, where Following can be switched off.
+                    HorizontalScrollView hs = new HorizontalScrollView(a);
+                    hs.setHorizontalScrollBarEnabled(false);
+                    hs.setClipChildren(false);
+                    hs.setClipToPadding(false);
+                    LinearLayout who = new LinearLayout(a);
+                    who.setGravity(Gravity.CENTER_VERTICAL);
+                    who.setPadding(px(2), px(10), px(20), px(4));
+                    who.setClipChildren(false);
+                    who.setClipToPadding(false);
+                    TextView l = text("EDIT", 11, 0xB3FFFFFF);
+                    l.setLetterSpacing(0.14f);
+                    l.setPadding(0, 0, px(12), 0);
+                    who.addView(l);
+                    for (final String[] f : people)
+                        who.addView(pill(f[0] + "  \u203A", (Runnable) () -> openPerson(new String[]{f[0], "Following", f[1]})));
+                    hs.addView(who);
+                    body.addView(hs);
+                    if (theirs != null && !theirs.isEmpty()) wide(theirs, 4);
                 });
             }
             final List<String[]> left = Extras.on(p, "x_unfinished") ? Charts.unfinished(p) : new ArrayList<String[]>();

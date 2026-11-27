@@ -860,20 +860,21 @@ final class Charts {
     /** The key under which titles from followed people sit in the cache. */
     static final String PEOPLE = "people";
 
-    /** Titles from the people the viewer follows: a few from each, nothing already watched or disliked. */
+    /** Titles from the people the viewer follows: up to six from each, nothing already watched or disliked. */
     private static void fromPeople(SharedPreferences p, Map<String, List<String[]>> out) throws Exception {
         List<String[]> all = new ArrayList<>();
         List<String> seen = new ArrayList<>();
         for (String[] f : followed(p)) {
             int taken = 0;
-            for (String[] t : byPerson(p, f[1], 8)) {
-                if (taken >= 3 || seen.contains(t[3]) || (Library.flags(p, t[3]) & (Library.WATCHED | Library.DISLIKED)) != 0) continue;
+            for (String[] t : byPerson(p, f[1], 12)) {
+                if (taken >= 6 || seen.contains(t[3]) || (Library.flags(p, t[3]) & (Library.WATCHED | Library.DISLIKED)) != 0) continue;
                 seen.add(t[3]);
                 all.add(t);
                 taken++;
             }
         }
-        out.put(PEOPLE, all.size() > PER_LIST ? all.subList(0, PER_LIST) : all);
+        // Up to six from each person and 40 in all (it was three and ten: too few once a few people are followed).
+        out.put(PEOPLE, all.size() > 40 ? new ArrayList<>(all.subList(0, 40)) : all);
     }
 
     /** Refetches the titles from followed people in the background (after following or unfollowing someone). */

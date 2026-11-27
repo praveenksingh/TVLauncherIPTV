@@ -1196,3 +1196,4 @@ press of mine went to the home screen; no OK.
 - **Search inside a section:** Live TV, Movies and Series each have a Search button at the start of their line of buttons; it opens a search of that section only (its last words kept apart). The Search screen still looks through everything.
 - Built, 30 tests pass; **not installed yet** (IPTV was open on the TV).
 - **Local git repo:** `fire-tv-cleanup` is now on local branch `family-build`, commit a2f990c, with notes copied into `notes/`. Pushing is switched off for both GitHub remotes (pushurl DISABLED-local-only); `dist/`, APKs and `tools/iconvenv/` ignored; the ADB key stays ignored.
+- **Followed people (Watch Next):** the "From People You Follow" block now has an EDIT line of capsules, one per followed person; OK opens their page, where Following switches off. The block shows even before their titles arrive. Titles per person 3 → 6, and the row's cap 10 → 40 (`Charts.fromPeople`). Built, 30 tests pass.
