@@ -26,7 +26,7 @@
         android:alpha="0" />
 
     <!-- Name tooltip above the focused dock icon, positioned in code. -->
-    <TextView
+    <view class="com.gathin.tvhome.QuietText"
         android:id="@+id/heroName"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
@@ -177,8 +177,8 @@
                 android:id="@+id/grid"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:paddingStart="264dp"
-                android:paddingEnd="264dp"
+                android:paddingStart="28dp"
+                android:paddingEnd="28dp"
                 android:paddingTop="10dp"
                 android:paddingBottom="40dp"
                 android:clipToPadding="false"

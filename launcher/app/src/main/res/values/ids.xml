@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="btnResume" type="id" />
+    <item name="btnSleep" type="id" />
+</resources>

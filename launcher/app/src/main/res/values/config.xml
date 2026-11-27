@@ -8,10 +8,12 @@
     <!-- Starting dock, in this order. After that the dock is edited on the TV (hold OK or press Menu on an app)
          and saved on the device. Missing apps are skipped. -->
     <string-array name="dock_apps">
-        <item>com.amazon.firetv.youtube</item>
-        <item>com.netflix.ninja</item>
-        <item>com.amazon.firebat</item>
-        <item>com.apple.airplay.amazon.airplay</item>
+        <item>com.netflix.ninja</item>            <!-- Netflix -->
+        <item>com.amazon.firebat</item>           <!-- Prime Video -->
+        <item>com.amazon.firetv.youtube</item>    <!-- YouTube -->
+        <item>com.disney.disneyplus</item>        <!-- Disney+ -->
+        <item>com.hulu.plus</item>                <!-- Hulu -->
+        <item>com.hbo.hbonow</item>               <!-- HBO Max -->
     </string-array>
 
     <!-- Apps never shown as tiles (e.g. the Live TV app, which the Inputs menu already covers). -->
@@ -27,5 +29,16 @@
     <string name="live_tv_package" translatable="false">com.amazon.tv.livetv</string>
 
     <!-- Tiles per row in the grid, and the most apps the dock can hold. -->
-    <integer name="columns">4</integer>
+    <integer name="columns">6</integer>
+
+    <!-- Weather line under the clock (Open-Meteo, no account). Leave weather_latitude empty to turn it off.
+         weather_unit: fahrenheit or celsius. -->
+    <string name="weather_latitude" translatable="false">30.5788</string>
+    <string name="weather_longitude" translatable="false">-97.8531</string>
+    <string name="weather_place" translatable="false">Leander</string>
+    <string name="weather_unit" translatable="false">fahrenheit</string>
+
+    <!-- Second clock under the weather. Any tz database name; leave the zone empty to hide it. -->
+    <string name="second_clock_zone" translatable="false">Asia/Kolkata</string>
+    <string name="second_clock_label" translatable="false">India</string>
 </resources>

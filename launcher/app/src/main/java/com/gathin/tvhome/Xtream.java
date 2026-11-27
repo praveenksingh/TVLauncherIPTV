@@ -1,0 +1,634 @@
+package com.gathin.tvhome;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.util.Base64;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The IPTV account, over the "Xtream Codes" player API that most IPTV providers speak: one address, a username
+ * and a password give three libraries: live channels, films, and series.
+ *
+ * The owner types the account in on the TV. It is kept only in this app's private settings on the stick and is
+ * sent only to the provider's own address. The libraries themselves are kept in IptvDb; they are fetched when
+ * the account is added, when the owner asks, or when they are older than the owner's chosen number of days:
+ * never just because the app was opened.
+ */
+final class Xtream {
+
+    static final int LIVE = 0, MOVIES = 1, SERIES = 2;
+    static final String[] NAMES = {"Live TV", "Movies", "Series"};
+    private static final String TAG = "Xtream", PREFS = "iptv";
+    private static final String[] LIST = {"get_live_streams", "get_vod_streams", "get_series"},
+            CATS = {"get_live_categories", "get_vod_categories", "get_series_categories"};
+
+    /** One channel, film or series. */
+    static final class Item {
+        long row, added;
+        int kind, num;
+        float rating;
+        boolean archive;
+        String id = "", name = "", icon = "", cat = "", ext = "", year = "", clean = "", epg = "", lang = "";
+        /** Picture quality as the name tells it: 3 4K, 2 Full HD, 1 HD, 0 not said, -1 filmed in a cinema. */
+        int q;
+        /** How many versions of this title the account has (languages, qualities); this is the best of them. */
+        int versions = 1;
+
+        String key() {
+            return kind + ":" + id;
+        }
+
+        /** The name to show: a channel's as the provider wrote it, a title's without year and quality tags. */
+        String title() {
+            return kind == LIVE ? name : clean;
+        }
+    }
+
+    static final class Cat {
+        String id = "", name = "", lang = "";
+        int count;
+    }
+
+    static final class Episode {
+        String id = "", title = "", ext = "mp4", plot = "", image = "";
+        int season, num, secs;
+    }
+
+    private Xtream() {
+    }
+
+    // ---- the account -----------------------------------------------------------------------------------
+
+    static SharedPreferences prefs(Context c) {
+        return c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    static boolean signedIn(Context c) {
+        return !prefs(c).getString("server", "").isEmpty();
+    }
+
+    static String user(Context c) {
+        return prefs(c).getString("user", "");
+    }
+
+    static String accountLine(Context c) {
+        SharedPreferences p = prefs(c);
+        String until = p.getString("expires", "");
+        return p.getString("user", "") + (until.isEmpty() ? "" : "   ·   until " + until);
+    }
+
+    /** How many streams the account may play at once (1 if the provider does not say). */
+    static int connections(Context c) {
+        return Math.max(1, prefs(c).getInt("connections", 1));
+    }
+
+    /** "example.com:8080/" or "http://example.com/player_api.php" become "http://example.com:8080". */
+    static String tidy(String server) {
+        String s = server.trim();
+        if (s.isEmpty()) return s;
+        if (!s.matches("(?i)^https?://.*")) s = "http://" + s;
+        s = s.replaceAll("(?i)/(player_api|get)\\.php.*$", "");
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s;
+    }
+
+    /**
+     * Checks an account with the provider and, if it is accepted, keeps it. Returns null on success, or a
+     * sentence saying what went wrong. Network call: off the main thread.
+     */
+    static String signIn(Context c, String server, String user, String pass) {
+        server = tidy(server);
+        if (server.isEmpty() || user.trim().isEmpty() || pass.isEmpty()) return "Fill in all three: the address, the username and the password.";
+        try {
+            JSONObject o = new JSONObject(text(api(server, user.trim(), pass.trim(), null)));
+            JSONObject info = o.optJSONObject("user_info");
+            if (info == null || info.optInt("auth", 0) != 1) return "The provider did not accept that username and password.";
+            String status = info.optString("status", "Active");
+            if (!"Active".equalsIgnoreCase(status)) return "The provider says this account is " + status.toLowerCase(Locale.US) + ".";
+            String until = "";
+            long exp = info.optLong("exp_date", 0);
+            if (exp > 0) until = new java.text.SimpleDateFormat("d MMM yyyy", Locale.US).format(new java.util.Date(exp * 1000));
+            boolean same = server.equals(prefs(c).getString("server", "")) && user.trim().equals(prefs(c).getString("user", ""));
+            prefs(c).edit().putString("server", server).putString("user", user.trim()).putString("pass", pass.trim())
+                    .putString("expires", until).putInt("connections", info.optInt("max_connections", 1)).apply();
+            if (!same) forget(c);
+            return null;
+        } catch (java.net.UnknownHostException e) {
+            return "That address could not be found. Check the spelling.";
+        } catch (org.json.JSONException e) {
+            return "That address answered, but not like an IPTV provider. Check it.";
+        } catch (Exception e) {
+            Log.w(TAG, "sign-in failed: " + e);
+            return "Could not reach the provider. Check the address and the connection.";
+        }
+    }
+
+    static void signOut(Context c) {
+        SharedPreferences p = prefs(c);
+        int days = p.getInt("auto_days", 3);
+        p.edit().clear().putInt("auto_days", days).apply();
+        forget(c);
+    }
+
+    /** Drops the saved libraries (another account, or signed out). */
+    private static void forget(Context c) {
+        IptvDb.get(c).clear();
+        prefs(c).edit().remove("at0").remove("at1").remove("at2").apply();
+        for (int k = 0; k < 3; k++) {
+            new File(c.getCacheDir(), "iptv_list" + k + ".json").delete();
+            new File(c.getCacheDir(), "iptv_cats" + k + ".json").delete();
+        }
+    }
+
+    private static String api(String server, String user, String pass, String action) throws Exception {
+        return server + "/player_api.php?username=" + URLEncoder.encode(user, "UTF-8") + "&password=" + URLEncoder.encode(pass, "UTF-8")
+                + (action == null ? "" : "&action=" + action);
+    }
+
+    private static String api(Context c, String action) throws Exception {
+        SharedPreferences p = prefs(c);
+        return api(p.getString("server", ""), p.getString("user", ""), p.getString("pass", ""), action);
+    }
+
+    // ---- fetching the libraries ------------------------------------------------------------------------
+
+    /** True while the libraries are being fetched; `status` says how far it has got, for any screen to show. */
+    static volatile boolean busy;
+    static volatile String status = "";
+    static volatile String problem = "";
+
+    /** When a library was last fetched (0 if never). */
+    static long fetchedAt(Context c, int kind) {
+        return prefs(c).getLong("at" + kind, 0);
+    }
+
+    /** How many days old the lists may get before they are fetched again by themselves; 0 means never. */
+    static int autoDays(Context c) {
+        return prefs(c).getInt("auto_days", 3);
+    }
+
+    /**
+     * True when a library has never been fetched, or (with automatic refresh on) the oldest one is older than
+     * the chosen number of days. Opening the app only fetches when this says so.
+     */
+    static boolean due(Context c) {
+        long oldest = Long.MAX_VALUE;
+        for (int k = 0; k < 3; k++) {
+            long at = fetchedAt(c, k);
+            if (at == 0) return true;
+            oldest = Math.min(oldest, at);
+        }
+        int days = autoDays(c);
+        return days > 0 && System.currentTimeMillis() - oldest > days * 86_400_000L;
+    }
+
+    /**
+     * Fetches all three libraries, one after another, on a thread of its own. `only` true skips the ones already
+     * fetched once (finishing an interrupted first load). Calls `done` on that thread when finished.
+     */
+    static void refresh(final Context ctx, final boolean onlyMissing, final Runnable done) {
+        if (busy) return;
+        busy = true;
+        problem = "";
+        final Context c = ctx.getApplicationContext();
+        new Thread(() -> {
+            try {
+                for (int k = 0; k < 3; k++) {
+                    if (onlyMissing && fetchedAt(c, k) > 0) continue;
+                    final int kind = k;
+                    File cat = new File(c.getCacheDir(), "iptv_cats" + k + ".json"), list = new File(c.getCacheDir(), "iptv_list" + k + ".json");
+                    try {
+                        status = "Fetching " + NAMES[k] + " from your provider…";
+                        save(api(c, CATS[k]), cat);
+                        save(api(c, LIST[k]), list);
+                        status = "Saving " + NAMES[k] + "…";
+                        int n = IptvDb.get(c).replace(k, cat, list, count -> status = "Saving " + NAMES[kind] + String.format(Locale.US, ":  %,d", count));
+                        prefs(c).edit().putLong("at" + k, System.currentTimeMillis()).apply();
+                        Log.i(TAG, NAMES[k] + ": " + n);
+                    } catch (Exception e) {
+                        Log.w(TAG, "refresh of " + NAMES[k] + " failed: " + e);
+                        problem = "Could not update " + NAMES[k] + ". What was saved before is still here.";
+                    } finally {
+                        cat.delete();          // the replies are large; only the database is kept
+                        list.delete();
+                    }
+                }
+            } finally {
+                status = "";
+                busy = false;
+                if (done != null) done.run();
+            }
+        }, "iptv-refresh").start();
+    }
+
+    /** A series' episodes, in season and episode order. Network call: off the main thread. */
+    static List<Episode> episodes(Context c, String seriesId) throws Exception {
+        JSONObject o = new JSONObject(text(api(c, "get_series_info") + "&series_id=" + URLEncoder.encode(seriesId, "UTF-8")));
+        List<Episode> out = new ArrayList<>();
+        JSONObject si = o.optJSONObject("info");
+        if (si != null) {
+            String wide = firstPicture(si.opt("backdrop_path"));
+            if (!wide.isEmpty()) WIDE.put("2:" + seriesId, wide);
+        }
+        Object eps = o.opt("episodes");
+        List<JSONArray> seasons = new ArrayList<>();
+        List<Integer> seasonNums = new ArrayList<>();          // the provider's own grouping: "1", "2", ... (0 if not a number)
+        if (eps instanceof JSONObject) {
+            JSONObject by = (JSONObject) eps;
+            List<String> keys = new ArrayList<>();
+            for (java.util.Iterator<String> it = by.keys(); it.hasNext(); ) keys.add(it.next());
+            java.util.Collections.sort(keys, (a, b) -> num(a) - num(b));
+            for (String k : keys) if (by.optJSONArray(k) != null) {
+                seasons.add(by.optJSONArray(k));
+                seasonNums.add(num(k));
+            }
+        } else if (eps instanceof JSONArray) {
+            JSONArray arr = (JSONArray) eps;
+            for (int i = 0; i < arr.length(); i++) if (arr.optJSONArray(i) != null) seasons.add(arr.optJSONArray(i));
+        }
+        for (int si2 = 0; si2 < seasons.size(); si2++) {
+            JSONArray season = seasons.get(si2);
+            // Some providers leave "season" out or say 1 on every episode; the group the episode sits in is then the truth.
+            int group = si2 < seasonNums.size() && seasonNums.get(si2) > 0 ? seasonNums.get(si2) : seasons.size() > 1 ? si2 + 1 : 0;
+            for (int i = 0; i < season.length(); i++) {
+                JSONObject e = season.optJSONObject(i);
+                if (e == null) continue;
+                Episode x = new Episode();
+                x.id = e.optString("id");
+                x.title = e.optString("title");
+                x.ext = e.optString("container_extension", "mp4");
+                x.season = group > 0 ? group : e.optInt("season", 1);
+                x.num = e.optInt("episode_num", i + 1);
+                JSONObject info = e.optJSONObject("info");
+                if (info != null) {
+                    x.plot = info.isNull("plot") ? "" : info.optString("plot");
+                    x.secs = info.optInt("duration_secs");
+                    x.image = info.isNull("movie_image") ? "" : info.optString("movie_image").trim();
+                }
+                if (!x.id.isEmpty()) out.add(x);
+            }
+        }
+        return out;
+    }
+
+    private static int num(String s) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** What the provider knows about one film: {plot, cast, director, genre, year, minutes, picture}. Network call. */
+    /** Wide pictures (backdrops) the provider sent for a title, by its key; filled as titles are opened. */
+    static final java.util.Map<String, String> WIDE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The first picture address in the provider's backdrop field, which comes as a list or as one address. */
+    private static String firstPicture(Object v) {
+        if (v instanceof JSONArray) {
+            JSONArray a = (JSONArray) v;
+            for (int k = 0; k < a.length(); k++) {
+                String u = a.optString(k, "").trim();
+                if (u.startsWith("http")) return u;
+            }
+        } else if (v instanceof String && ((String) v).trim().startsWith("http")) return ((String) v).trim();
+        return "";
+    }
+
+    static String[] movieInfo(Context c, String id) throws Exception {
+        JSONObject o = new JSONObject(text(api(c, "get_vod_info") + "&vod_id=" + URLEncoder.encode(id, "UTF-8")));
+        JSONObject i = o.optJSONObject("info");
+        if (i == null) return new String[]{"", "", "", "", "", "", ""};
+        String wide = firstPicture(i.opt("backdrop_path"));
+        if (!wide.isEmpty()) WIDE.put("1:" + id, wide);
+        String date = i.optString("releasedate", i.optString("release_date", ""));
+        return new String[]{field(i, "plot"), field(i, "cast"), field(i, "director"), field(i, "genre"),
+                date.length() >= 4 ? date.substring(0, 4) : "", String.valueOf(i.optInt("duration_secs") / 60), field(i, "movie_image")};
+    }
+
+    private static String field(JSONObject o, String name) {
+        return o.isNull(name) ? "" : o.optString(name).trim();
+    }
+
+    /**
+     * A channel's schedule from now on. Kept on the stick for six hours, so moving up and down a list does not
+     * ask the provider again; `fresh` asks regardless. Network call when it has to ask: off the main thread.
+     */
+    static List<IptvDb.Show> schedule(Context c, String streamId, boolean fresh) {
+        IptvDb db = IptvDb.get(c);
+        if (!fresh && System.currentTimeMillis() - db.guideAge(streamId) < 6 * 3600_000L) return db.guide(streamId, 12);
+        List<IptvDb.Show> got = new ArrayList<>();
+        try {
+            JSONObject o = new JSONObject(text(api(c, "get_short_epg") + "&stream_id=" + URLEncoder.encode(streamId, "UTF-8") + "&limit=14"));
+            JSONArray l = o.optJSONArray("epg_listings");
+            for (int i = 0; l != null && i < l.length(); i++) {
+                JSONObject e = l.getJSONObject(i);
+                IptvDb.Show s = new IptvDb.Show();
+                s.title = decode(e.optString("title"));
+                s.about = decode(e.optString("description"));
+                s.start = e.optLong("start_timestamp", 0) * 1000;
+                s.stop = e.optLong("stop_timestamp", 0) * 1000;
+                if (s.start > 0 && !s.title.isEmpty()) got.add(s);
+            }
+            db.saveGuide(streamId, got);
+        } catch (Exception e) {
+            Log.w(TAG, "schedule failed: " + e);
+            return db.guide(streamId, 12);
+        }
+        return db.guide(streamId, 12);
+    }
+
+    private static String decode(String s) {
+        try {
+            return new String(Base64.decode(s, Base64.DEFAULT), StandardCharsets.UTF_8).trim();
+        } catch (Exception e) {
+            return s.trim();
+        }
+    }
+
+    // ---- addresses to play -----------------------------------------------------------------------------
+
+    /** Where a channel or film plays from. `liveAsTs` picks the plain stream over the segmented one for a channel. */
+    static String url(Context c, Item x, boolean liveAsTs) {
+        SharedPreferences p = prefs(c);
+        String base = p.getString("server", "") + "/" + (x.kind == LIVE ? "live" : "movie") + "/" + enc(p.getString("user", "")) + "/"
+                + enc(p.getString("pass", "")) + "/" + x.id;
+        return base + "." + (x.kind == LIVE ? (liveAsTs ? "ts" : "m3u8") : (x.ext.isEmpty() ? "mp4" : x.ext));
+    }
+
+    static String url(Context c, Episode e) {
+        SharedPreferences p = prefs(c);
+        return p.getString("server", "") + "/series/" + enc(p.getString("user", "")) + "/" + enc(p.getString("pass", "")) + "/" + e.id
+                + "." + (e.ext.isEmpty() ? "mp4" : e.ext);
+    }
+
+    private static String enc(String s) {
+        try {
+            return URLEncoder.encode(s, "UTF-8");
+        } catch (Exception e) {
+            return s;
+        }
+    }
+
+    // ---- names -----------------------------------------------------------------------------------------
+
+    private static final Pattern YEAR = Pattern.compile("[\\(\\[ ]((?:19|20)\\d{2})[\\)\\] ]?");
+    private static final Pattern NOISE = Pattern.compile("(?i)\\b(4k|uhd|fhd|hd|sd|hevc|h265|h264|x264|x265|1080p|720p|2160p|multi|dual audio|dubbed|subbed|cam)\\b");
+    private static final Pattern PREFIX = Pattern.compile("^[A-Za-z]{2,3}\\s*[-:|]\\s+");
+    private static final Pattern YEAR_IN_BRACKETS = Pattern.compile("[\\(\\[](?:19|20)\\d{2}[\\)\\]]");
+    private static final Pattern BRACKETS = Pattern.compile("[\\[\\(][^\\]\\)]*[\\]\\)]");
+    private static final Pattern SPACES = Pattern.compile("\\s+");
+    private static final Pattern TAIL = Pattern.compile("\\s*[-|:]\\s*$|\\s+(?:19|20)\\d{2}$");
+    private static final Pattern NOT_PLAIN = Pattern.compile("[^a-z0-9]");
+
+    /** A provider's name for a title, without the year, quality tags, language notes or a "EN - " style prefix. */
+    static String clean(String name) {
+        String s = PREFIX.matcher(name).replaceFirst("");
+        s = YEAR_IN_BRACKETS.matcher(s).replaceAll(" ");
+        s = NOISE.matcher(s).replaceAll(" ");
+        s = BRACKETS.matcher(s).replaceAll(" ");
+        s = SPACES.matcher(s).replaceAll(" ").trim();
+        s = TAIL.matcher(s).replaceAll("");
+        return s.isEmpty() ? name.trim() : s;
+    }
+
+    /** What a provider put in brackets after a title, other than the year: "Tamil", "CAM". Empty if nothing. */
+    static String notes(String name) {
+        StringBuilder b = new StringBuilder();
+        Matcher m = BRACKETS.matcher(name);
+        while (m.find()) {
+            String inner = m.group().substring(1, m.group().length() - 1).trim();
+            if (inner.isEmpty() || inner.matches("(?:19|20)\\d{2}")) continue;
+            b.append(b.length() > 0 ? "  ·  " : "").append(inner);
+        }
+        return b.toString();
+    }
+
+    /** Languages a provider may name, each with the words that mean it. The first word is the language's key. */
+    private static final String[][] LANGUAGES = {
+            {"english"}, {"hindi", "bollywood"}, {"bengali", "bangla"}, {"tamil"}, {"telugu"}, {"malayalam"}, {"kannada"}, {"marathi"},
+            {"punjabi"}, {"gujarati"}, {"urdu", "pakistani", "pakistan"}, {"bhojpuri"}, {"odia"}, {"assamese"}, {"nepali"}, {"turkish"}, {"arabic"},
+            {"spanish"}, {"french"}, {"german"}, {"italian"}, {"korean"}, {"japanese"}, {"chinese"}, {"russian"}, {"portuguese"},
+            {"albanian"}, {"polish"}, {"dutch"}, {"greek"}, {"persian"}, {"thai"}, {"indonesian"},
+    };
+    /**
+     * Words in a category's name that tell its language without naming it: Indian television networks and
+     * streaming services, mostly. Only used for categories, never for a title's own name.
+     */
+    private static final String[][] NETWORKS = {
+            {"bengali", "jalsha", "aath", "hoichoi"},
+            {"malayalam", "asianet", "surya"},
+            {"tamil", "vijay"},
+            {"telugu", "star maa", "gemini", "etv"},
+            {"marathi", "pravah"},
+            {"kannada", "suvarna", "udaya"},
+            {"urdu", "hum tv", "geo ", "ary ", "ptv", "express tv", "aplus", "aan tv", "mun tv", "tv one", "green tv", "aur life", "play entertainment", "islamic"},
+            {"english", "australian", "hbo", "starz", "apple tv", "oscar", "marvel", "james bond", "harry potter", "star wars", "jurassic", "indiana jones",
+                    "fast & furious", "godfather", "alien", "predator", "die hard", "terminator", "rambo", "rocky", "denzel", "morgan freeman", "van damme", "documentar"},
+            {"hindi", "indian", "sony", "star plus", "star bharat", "zee tv", "zee5", "sab", "and tv", "colors", "jio", "mx player", "hotstar", "voot", "hungama",
+                    "tvf", "ullu", "eros", "balaji", "epic", "khan", "kapoor", "bachchan", "kumar", "khanna", "saregama", "flipkart"},
+    };
+
+    /**
+     * The language a name states, as its key ("hindi"), or empty. For a title only what stands in brackets
+     * counts ("(Tamil)"); for a category (`category` true) any word does, and network names are understood too.
+     */
+    static String language(String name, boolean category) {
+        String low = name.toLowerCase(Locale.US);
+        if (!category) {
+            Matcher m = BRACKETS.matcher(low);
+            StringBuilder inner = new StringBuilder();
+            while (m.find()) inner.append(' ').append(m.group());
+            low = inner.toString();
+            if (low.isEmpty()) return "";
+        }
+        // "English | Hindi dubbed" is Hindi to listen to: the dubbed language wins when one is named.
+        int dub = low.indexOf("dubbed");
+        for (String[] lang : LANGUAGES) {
+            for (String word : lang) {
+                int at = low.indexOf(word);
+                if (at >= 0 && dub > at && low.substring(at, dub).trim().equals(word)) return lang[0];
+            }
+        }
+        for (String[] lang : LANGUAGES) for (String word : lang) if (low.contains(word)) return lang[0];
+        if (category) for (String[] net : NETWORKS) for (int i = 1; i < net.length; i++) if (low.contains(net[i])) return net[0];
+        return "";
+    }
+
+    /** The languages the owner wants to see, as keys; empty means every language. */
+    /** The name of each language this app knows, as providers write it ("hindi", "tamil"). */
+    static String[] languageWords() {
+        String[] out = new String[LANGUAGES.length];
+        for (int i = 0; i < out.length; i++) out[i] = LANGUAGES[i][0];
+        return out;
+    }
+
+    /** The languages chosen in Settings, in the order they were chosen. Empty: every language. */
+    static List<String> chosen(Context c) {
+        List<String> out = new ArrayList<>();
+        for (String l : prefs(c).getString("langs", "").split(",")) if (!l.isEmpty()) out.add(l);
+        return out;
+    }
+
+    /** One language picked for now from a list's Language button; it stands in for the Settings choice. Empty: none. */
+    static String quick(Context c) {
+        return Profiles.prefs(c).getString("iptv_quick_lang", "");
+    }
+
+    static void setQuick(Context c, String language) {
+        Profiles.prefs(c).edit().putString("iptv_quick_lang", language == null ? "" : language).apply();
+    }
+
+    /** The languages to show right now: the quick pick if there is one, else the Settings choice. */
+    static List<String> wanted(Context c) {
+        String now = quick(c);
+        if (now.isEmpty()) return chosen(c);
+        List<String> out = new ArrayList<>();
+        out.add(now);
+        return out;
+    }
+
+    /**
+     * How good a version of a title is for this owner, as a number to sort by (smaller is better): first by
+     * language, in the order the owner chose them (with no choice: English, then unstated, then the rest),
+     * then by picture quality, with copies filmed in a cinema last.
+     */
+    static String rank(Context c) {
+        List<String> want = wanted(c);
+        StringBuilder b = new StringBuilder("((CASE lang");
+        if (want.isEmpty()) {
+            b.append(" WHEN 'english' THEN 0 WHEN '' THEN 1 ELSE 2");
+        } else {
+            for (int i = 0; i < want.size(); i++) b.append(" WHEN '").append(want.get(i).replaceAll("[^a-z]", "")).append("' THEN ").append(i);
+            b.append(" WHEN '' THEN ").append(want.size()).append(" ELSE 50");
+        }
+        return b.append(" END)*10 + (CASE WHEN q<0 THEN 9 ELSE 3-q END))").toString();
+    }
+
+    /** The owner's language choice as a condition for a list, or empty when every language is shown. */
+    static String languageFilter(Context c) {
+        List<String> want = wanted(c);
+        if (want.isEmpty()) return "";
+        // Titles that do not say their language are shown only if the owner asked for them too (never with a quick pick).
+        StringBuilder b = new StringBuilder(quick(c).isEmpty() && prefs(c).getBoolean("lang_unknown", false) ? "(lang='' OR lang IN (" : "(lang IN (");
+        for (int i = 0; i < want.size(); i++) b.append(i > 0 ? "," : "").append('\'').append(want.get(i).replaceAll("[^a-z]", "")).append('\'');
+        return b.append("))").toString();
+    }
+
+    /** Asks the provider about the account again: when it runs out, and how many streams it may play at once. */
+    static void checkAccount(Context c) {
+        try {
+            JSONObject info = new JSONObject(text(api(c, null))).optJSONObject("user_info");
+            if (info == null || info.optInt("auth", 0) != 1) return;
+            String until = "";
+            long exp = info.optLong("exp_date", 0);
+            if (exp > 0) until = new java.text.SimpleDateFormat("d MMM yyyy", Locale.US).format(new java.util.Date(exp * 1000));
+            prefs(c).edit().putString("expires", until).putInt("connections", info.optInt("max_connections", 1)).apply();
+            Log.i(TAG, "account allows " + info.optInt("max_connections", 1) + " stream(s) at once");
+        } catch (Exception e) {
+            Log.w(TAG, "account check failed: " + e);
+        }
+    }
+
+    private static final Pattern Q4K = Pattern.compile("(?i)\\b(4k|uhd|2160p?)\\b"), QFHD = Pattern.compile("(?i)\\b(fhd|1080p?)\\b"),
+            QHD = Pattern.compile("(?i)\\b(hd|720p?)\\b"), QCAM = Pattern.compile("(?i)[\\(\\[ ](cam|hdcam|ts|telesync)[\\)\\] ]");
+
+    /** The picture quality a name claims: 3 for 4K, 2 for Full HD, 1 for HD, -1 for a cinema-camera copy, 0 if it does not say. */
+    static int quality(String name) {
+        String s = name + " ";
+        if (QCAM.matcher(s).find()) return -1;
+        if (Q4K.matcher(s).find()) return 3;
+        if (QFHD.matcher(s).find()) return 2;
+        if (QHD.matcher(s).find()) return 1;
+        return 0;
+    }
+
+    static String yearIn(String name) {
+        Matcher m = YEAR.matcher(name + " ");
+        String y = "";
+        while (m.find()) y = m.group(1);
+        return y;
+    }
+
+    /** Letters and digits only, lower case: how two spellings of a title are compared. */
+    static String plain(String s) {
+        return NOT_PLAIN.matcher(s.toLowerCase(Locale.US).replace("&", "and")).replaceAll("");
+    }
+
+    /**
+     * What a title is known by when titles are compared and folded: its plain name, or, for a name that has no
+     * plain letters or digits at all (a title in another script), the name itself in lower case. Without this
+     * every such title would share one empty identity and fold into a single "title" with many "versions".
+     */
+    static String identity(String clean) {
+        String p = plain(clean);
+        return p.isEmpty() ? clean.toLowerCase(Locale.US).trim() : p;
+    }
+
+    /** A year a film can have: 1900 to next year. Anything else in a name is a number, not a year. */
+    static boolean plausibleYear(int year, int thisYear) {
+        return year >= 1900 && year <= thisYear + 1;
+    }
+
+    /**
+     * The films or series in the account that match a title from elsewhere (the launcher's Watch Next): same
+     * name and, where both give one, the same year. Empty if none; several if the account has versions of it.
+     */
+    static List<Item> matches(Context c, String title, String year, boolean series) {
+        try {
+            return signedIn(c) ? IptvDb.get(c).matches(title, year, series, rank(c)) : new ArrayList<Item>();
+        } catch (Exception e) {
+            return new ArrayList<>();
+        }
+    }
+
+    // ---- plumbing --------------------------------------------------------------------------------------
+
+    private static HttpURLConnection open(String address) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(60000);
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 7.1) tvhome-iptv");
+        return c;
+    }
+
+    private static String text(String address) throws Exception {
+        HttpURLConnection c = open(address);
+        try (InputStream in = c.getInputStream()) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[16384];
+            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            return out.toString("UTF-8");
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /** Saves a reply straight to disk (lists can be many megabytes). */
+    private static void save(String address, File to) throws Exception {
+        HttpURLConnection c = open(address);
+        try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(to)) {
+            byte[] b = new byte[65536];
+            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+        } finally {
+            c.disconnect();
+        }
+        if (to.length() < 2) throw new java.io.IOException("empty reply");
+    }
+}

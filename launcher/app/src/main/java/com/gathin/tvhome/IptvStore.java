@@ -1,0 +1,435 @@
+package com.gathin.tvhome;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.widget.ImageView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * What the IPTV player remembers for the active profile (favourites, where each film and episode was left, what
+ * was watched last) and the pictures it has fetched. All of it stays on the stick.
+ */
+final class IptvStore {
+
+    private IptvStore() {
+    }
+
+    // ---- favourites ------------------------------------------------------------------------------------
+
+    static boolean favourite(Context c, String key) {
+        return ("," + Profiles.prefs(c).getString("iptv_fav", "") + ",").contains("," + key + ",");
+    }
+
+    static boolean toggleFavourite(Context c, String key) {
+        SharedPreferences p = Profiles.prefs(c);
+        List<String> all = new ArrayList<>();
+        for (String k : p.getString("iptv_fav", "").split(",")) if (!k.isEmpty()) all.add(k);
+        boolean now = !all.remove(key);
+        if (now) all.add(0, key);
+        p.edit().putString("iptv_fav", android.text.TextUtils.join(",", all)).apply();
+        return now;
+    }
+
+    // ---- where things were left ------------------------------------------------------------------------
+
+    /** One thing that was played: enough to show it in Continue watching and to start it again. */
+    static final class Seen {
+        String key = "", name = "", sub = "", icon = "", itemKey = "";
+        long pos, dur, at;
+
+        boolean finished() {
+            return dur > 0 && pos > dur * 0.93;
+        }
+    }
+
+    private static List<Seen> read(Context c) {
+        List<Seen> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(Profiles.prefs(c).getString("iptv_seen", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                Seen s = new Seen();
+                s.key = o.optString("k");
+                s.name = o.optString("n");
+                s.sub = o.optString("s");
+                s.icon = o.optString("i");
+                s.itemKey = o.optString("t");
+                s.pos = o.optLong("p");
+                s.dur = o.optLong("d");
+                s.at = o.optLong("a");
+                out.add(s);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /** Records where something was left. The newest is first; the list keeps the last 300. */
+    /** Takes one title out of the watch history (and so out of Continue Watching). The rest is kept as it was. */
+    static void forget(Context c, String key) {
+        List<Seen> all = read(c);
+        boolean had = false;
+        for (int i = all.size() - 1; i >= 0; i--) if (all.get(i).key.equals(key)) {
+            all.remove(i);
+            had = true;
+        }
+        if (had) write(c, all);
+    }
+
+    /** Takes a whole title (a film, or every episode of a series) out of Continue Watching; true if it was there. */
+    static boolean forgetTitle(Context c, String itemKey) {
+        List<Seen> all = read(c);
+        boolean had = false;
+        for (int i = all.size() - 1; i >= 0; i--) if (all.get(i).itemKey.equals(itemKey) && all.get(i).dur > 0) {
+            all.remove(i);
+            had = true;
+        }
+        if (had) write(c, all);
+        return had;
+    }
+
+    private static void write(Context c, List<Seen> all) {
+        try {
+            JSONArray arr = new JSONArray();
+            for (int i = 0; i < Math.min(300, all.size()); i++) {
+                Seen x = all.get(i);
+                arr.put(new JSONObject().put("k", x.key).put("n", x.name).put("s", x.sub).put("i", x.icon).put("t", x.itemKey)
+                        .put("p", x.pos).put("d", x.dur).put("a", x.at));
+            }
+            Profiles.prefs(c).edit().putString("iptv_seen", arr.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    static void mark(Context c, String key, String itemKey, String name, String sub, String icon, long pos, long dur) {
+        List<Seen> all = read(c);
+        for (int i = all.size() - 1; i >= 0; i--) if (all.get(i).key.equals(key)) all.remove(i);
+        Seen s = new Seen();
+        s.key = key;
+        s.itemKey = itemKey;
+        s.name = name;
+        s.sub = sub;
+        s.icon = icon;
+        s.pos = pos;
+        s.dur = dur;
+        s.at = System.currentTimeMillis();
+        all.add(0, s);
+        write(c, all);
+    }
+
+    static Seen seen(Context c, String key) {
+        for (Seen s : read(c)) if (s.key.equals(key)) return s;
+        return null;
+    }
+
+    /** The channels watched most recently, newest first: their own ids. */
+    static List<String> recentChannels(Context c, int most) {
+        List<String> out = new ArrayList<>();
+        for (Seen s : read(c)) {
+            if (s.dur > 0 || !s.key.startsWith("0:") || out.contains(s.key.substring(2))) continue;
+            out.add(s.key.substring(2));
+            if (out.size() >= most) break;
+        }
+        return out;
+    }
+
+    /** Everything that was played, by its key: for a screen that asks about many things at once. */
+    static Map<String, Seen> seenAll(Context c) {
+        Map<String, Seen> out = new java.util.HashMap<>();
+        for (Seen s : read(c)) if (!out.containsKey(s.key)) out.put(s.key, s);
+        return out;
+    }
+
+    /** Films and episodes begun but not finished, newest first; one entry per film or series. */
+    static List<Seen> unfinished(Context c, int most) {
+        List<Seen> out = new ArrayList<>();
+        List<String> had = new ArrayList<>();
+        for (Seen s : read(c)) {
+            if (s.dur <= 0 || had.contains(s.itemKey)) continue;      // live channels have no length
+            had.add(s.itemKey);
+            if (!s.finished() && s.pos > 30_000 && out.size() < most) out.add(s);
+        }
+        return out;
+    }
+
+    /** The channel watched before the current one, for the "last channel" button; null if none. */
+    // ---- what the player remembers and says (no Android: tested on the computer) ---------------------------
+
+    /**
+     * Up to two letters standing in for a channel that has no logo: "IN: REPUBLIC BHARAT" gives "RB",
+     * "UHD | SPORT TV 1 [PT]" gives "ST". The provider's country and quality prefix (before ':' or '|') is dropped.
+     */
+    static String monogram(String name) {
+        if (name == null) return "";
+        String s = name.replaceAll("\\[[^\\]]*\\]|\\([^)]*\\)", " ");
+        int cut = Math.max(s.lastIndexOf(':'), s.lastIndexOf('|'));
+        if (cut >= 0 && cut < s.length() - 1 && s.substring(cut + 1).trim().length() > 0) s = s.substring(cut + 1);
+        List<String> words = new ArrayList<>();
+        for (String w : s.trim().split("[^\\p{L}\\p{N}]+"))
+            if (!w.isEmpty() && !(w.matches("(?i)HD|FHD|UHD|SD|4K|8K|HEVC") && !words.isEmpty())) words.add(w);
+        if (words.isEmpty()) return "";
+        String one = words.get(0);
+        if (words.size() == 1) return one.substring(0, Math.min(2, one.length())).toUpperCase(java.util.Locale.ROOT);
+        return (one.substring(0, 1) + words.get(1).substring(0, 1)).toUpperCase(java.util.Locale.ROOT);
+    }
+
+    /**
+     * Which of a stream's tracks matches a remembered choice: the one in the remembered language (the same
+     * place first, if it still holds that language), or, for tracks that name no language, the same place.
+     * -1 when nothing matches, and the stream's own default stays.
+     */
+    static int pickTrack(String[] langs, String lang, int place) {
+        if (lang == null || lang.isEmpty()) return place >= 0 && place < langs.length && langs[place].isEmpty() ? place : -1;
+        if (place >= 0 && place < langs.length && lang.equals(langs[place])) return place;
+        for (int i = 0; i < langs.length; i++) if (lang.equals(langs[i])) return i;
+        return -1;
+    }
+
+    /**
+     * Plain words for a stream that will not play. `code` is the player's error number (2xxx fetching, 3xxx
+     * and 4xxx the stream's own format), `http` the provider's answer when there was one (else 0).
+     */
+    static String failWords(int code, int http, boolean live) {
+        String thing = live ? "channel" : "title", end = "   OK: try again   \u00B7   Back: leave";
+        if (http == 401 || http == 403 || http == 456 || http == 458 || http == 509)
+            return "The provider refused this " + thing + ". The account may be playing on another screen." + end;
+        if (http == 404 || http == 410 || code == 2005) return "The provider no longer has this " + thing + "." + end;
+        if (http >= 500) return "The provider's server is having trouble." + end;
+        if (code == 2001 || code == 2002) return "No connection to the provider. Check the internet." + end;
+        if (code >= 3000 && code < 5000)
+            return "This TV can't play this copy." + (live ? "" : " Other copies are under Version on its page.") + end;
+        return "This " + thing + " is not playing right now." + end;
+    }
+
+    /**
+     * Copies that read the same (same language and quality) are offered once: the places to keep, in order.
+     * The first of each is kept (the list arrives best first), except that the copy now open is kept in place of
+     * its twin, so the menu always shows the one being looked at.
+     */
+    static List<Integer> once(List<String> labels, int current) {
+        List<Integer> keep = new ArrayList<>();
+        for (int i = 0; i < labels.size(); i++) {
+            int twin = -1;
+            for (int k = 0; k < keep.size(); k++) if (labels.get(keep.get(k)).equals(labels.get(i))) twin = k;
+            if (twin < 0) keep.add(i);
+            else if (i == current) keep.set(twin, i);
+        }
+        return keep;
+    }
+
+    /**
+     * An episode's own name without what providers pile onto it: the series' name, languages in brackets, and
+     * "S01E02" or "S01 E02". "Episode 2" when nothing is left.
+     */
+    static String episodeName(String raw, String series, int num) {
+        String t = raw == null ? "" : raw;
+        t = t.replaceAll("\\([^)]*\\)|\\[[^\\]]*\\]", " ");
+        t = t.replaceAll("(?i)\\bS\\d{1,2}\\s*[-.]?\\s*E\\d{1,3}\\b", " ");
+        if (series != null && !series.isEmpty() && t.trim().toLowerCase(java.util.Locale.US).startsWith(series.toLowerCase(java.util.Locale.US)))
+            t = t.trim().substring(series.length());
+        t = t.replaceAll("\\s+", " ").replaceAll("^[\\s\\-:|.\u00B7]+|[\\s\\-:|.\u00B7]+$", "");
+        return t.isEmpty() ? "Episode " + num : t;
+    }
+
+    /** The place in a list of channel numbers of the one that was typed, or -1. */
+    static int channelAt(int[] nums, int typed) {
+        if (typed <= 0) return -1;
+        for (int i = 0; i < nums.length; i++) if (nums[i] == typed) return i;
+        return -1;
+    }
+
+    static String lastChannel(Context c, String notThis) {
+        for (Seen s : read(c)) if (s.dur <= 0 && !s.key.equals(notThis)) return s.key;
+        return null;
+    }
+
+    // ---- pictures --------------------------------------------------------------------------------------
+
+    /** Pictures in memory, newest used last; trimmed by how many bytes they hold. */
+    private static final Map<String, Bitmap> pictures = new LinkedHashMap<String, Bitmap>(64, 0.75f, true);
+    private static int held;
+    private static final int HOLD = 20 * 1024 * 1024;
+    /** The newest request is served first: what is on screen now matters more than what scrolled past. */
+    private static final java.util.concurrent.LinkedBlockingDeque<Runnable> waiting = new java.util.concurrent.LinkedBlockingDeque<Runnable>() {
+        @Override
+        public boolean offer(Runnable r) {
+            return offerFirst(r);
+        }
+    };
+    private static final ExecutorService fetch = new java.util.concurrent.ThreadPoolExecutor(5, 5, 30, java.util.concurrent.TimeUnit.SECONDS, waiting);
+
+    /**
+     * Film databases serve posters in several sizes; the provider's lists name the largest. A grid needs a
+     * small one: a fifth of the bytes, so it arrives several times sooner.
+     */
+    static String sized(String address, int widthPx) {
+        if (address == null || !address.contains("image.tmdb.org/t/p/")) return address;
+        String size = widthPx <= 220 ? "w185" : widthPx <= 400 ? "w342" : "w500";
+        return address.replaceFirst("/t/p/[^/]+/", "/t/p/" + size + "/");
+    }
+
+    private static File file(Context c, String address) {
+        File dir = new File(c.getCacheDir(), "iptv_img");
+        if (!dir.exists()) dir.mkdirs();
+        return new File(dir, Integer.toHexString(address.hashCode()) + "_" + address.length());
+    }
+
+    /** Addresses that gave no picture this session: not asked again, the second source is used at once. */
+    private static final java.util.Set<String> bad = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+
+    static void picture(String address, ImageView into, int widthPx) {
+        picture(address, into, widthPx, null, null);
+    }
+
+    /** The picture at `url` scaled down to about `widthPx`, from the stick's own store or fetched and kept; null if none. */
+    private static Bitmap load(Context c, String url, int widthPx) {
+        try {
+            File f = file(c, url);
+            byte[] all;
+            if (f.exists() && f.length() > 0) {
+                f.setLastModified(System.currentTimeMillis());          // used just now: among the last to be tidied away
+                all = new byte[(int) f.length()];
+                try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                    int at = 0;
+                    for (int n; at < all.length && (n = in.read(all, at, all.length - at)) > 0; ) at += n;
+                }
+            } else {
+                HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
+                h.setConnectTimeout(6000);
+                h.setReadTimeout(10000);
+                try (InputStream in = h.getInputStream()) {
+                    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                    byte[] b = new byte[16384];
+                    for (int n; (n = in.read(b)) > 0 && buf.size() < 3_000_000; ) buf.write(b, 0, n);
+                    all = buf.toByteArray();
+                } finally {
+                    h.disconnect();
+                }
+                if (all.length > 0 && all.length < 600_000) {
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                        out.write(all);
+                    }
+                }
+            }
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(all, 0, all.length, o);
+            o.inSampleSize = 1;
+            while (o.outWidth / (o.inSampleSize * 2) >= widthPx) o.inSampleSize *= 2;
+            o.inJustDecodeBounds = false;
+            o.inPreferredConfig = Bitmap.Config.RGB_565;
+            Bitmap got = BitmapFactory.decodeByteArray(all, 0, all.length, o);
+            if (got == null) f.delete();                               // not a picture: do not keep it
+            return got;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Shows the picture at `address` in `into`, scaled down to about `widthPx`: from memory at once, else from
+     * the stick's own store, else fetched (and kept for next time). Where the address is missing or gives no
+     * picture, `other` is asked for a second address (it may use the network; it is called off the main thread).
+     */
+    static void picture(String address, final ImageView into, final int widthPx, String id, final java.util.concurrent.Callable<String> other) {
+        final String sized = sized(address, widthPx);
+        final boolean real = sized != null && sized.startsWith("http");
+        final String url = real ? sized : other != null && id != null ? "alt:" + id : null;
+        into.setTag(R.id.icon, url);
+        if (url == null) {
+            into.setImageDrawable(null);
+            return;
+        }
+        Bitmap had;
+        synchronized (pictures) {
+            had = pictures.get(url);
+        }
+        if (had != null) {
+            into.setImageBitmap(had);
+            into.setAlpha(1f);
+            return;
+        }
+        into.setImageDrawable(null);
+        final Context c = into.getContext().getApplicationContext();
+        fetch.execute(() -> {
+            if (!url.equals(into.getTag(R.id.icon))) return;          // scrolled away before its turn came
+            Bitmap got = real && !bad.contains(url) ? load(c, url, widthPx) : null;
+            if (got == null && real) bad.add(url);
+            if (got == null && other != null) {
+                try {
+                    String second = other.call();
+                    if (second != null && second.startsWith("http")) got = load(c, second, widthPx);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (got == null) return;
+            final Bitmap bmp = got;
+            synchronized (pictures) {
+                pictures.put(url, bmp);
+                held += bmp.getByteCount();
+                java.util.Iterator<Map.Entry<String, Bitmap>> it = pictures.entrySet().iterator();
+                while (held > HOLD && it.hasNext()) {
+                    held -= it.next().getValue().getByteCount();
+                    it.remove();
+                }
+            }
+            into.post(() -> {
+                if (!url.equals(into.getTag(R.id.icon))) return;
+                into.setImageBitmap(bmp);
+                into.setAlpha(0f);
+                into.animate().alpha(1f).setDuration(160).start();
+            });
+        });
+    }
+
+    /** Forgets the pictures in memory and on the stick. */
+    static void forgetPictures() {
+        synchronized (pictures) {
+            pictures.clear();
+            held = 0;
+        }
+        bad.clear();
+    }
+
+    /**
+     * Keeps the pictures saved on the stick within an allowance: past 60 MB the least recently used go, down to
+     * 40 MB. Run now and then, off the main thread.
+     */
+    static void tidy(Context c) {
+        try {
+            File[] all = new File(c.getCacheDir(), "iptv_img").listFiles();
+            if (all == null) return;
+            long total = 0;
+            for (File f : all) total += f.length();
+            if (total <= 60L * 1024 * 1024) return;
+            java.util.Arrays.sort(all, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            for (File f : all) {
+                if (total <= 40L * 1024 * 1024) break;
+                total -= f.length();
+                f.delete();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void clearPictureStore(Context c) {
+        forgetPictures();
+        File[] all = new File(c.getCacheDir(), "iptv_img").listFiles();
+        if (all != null) for (File f : all) f.delete();
+    }
+}

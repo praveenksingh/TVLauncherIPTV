@@ -1,0 +1,1089 @@
+package com.gathin.tvhome;
+
+import android.content.SharedPreferences;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * What people are watching now, by country: the most popular films in cinemas, and the most popular films and
+ * series on each streaming service. Shown at the top of the Today page, above the news.
+ *
+ * Titles only, from JustWatch's public popularity lists: one small request per country, at most once an hour,
+ * kept on disk so the page opens from what it has. Countries and services are chosen in Customize.
+ */
+final class Charts {
+
+    private static final String TAG = "Charts";
+    private static final long MAX_AGE_MS = 60 * 60_000;
+    static final int PER_LIST = 10;
+    /** The code used for the cinema list in place of a service code. */
+    static final String CINEMA = "cinema";
+
+    static final String[] COUNTRIES = {"United States", "India", "United Kingdom", "Canada", "Australia"};
+    static final String[] COUNTRY_IDS = {"US", "IN", "GB", "CA", "AU"};
+    private static final boolean[] COUNTRY_DEFAULT = {true, true, false, false, false};
+
+    /** SERVICES[country] = {name, code, site (for the logo and the on/off choice), "1" if on by default}. */
+    static final String[][][] SERVICES = {
+            {{"In theaters", CINEMA, "", "1"}, {"Netflix", "nfx", "netflix.com", "1"}, {"Prime Video", "amp", "primevideo.com", "1"},
+                    {"Disney+", "dnp", "disneyplus.com", "1"}, {"Hulu", "hlu", "hulu.com", "1"}, {"HBO Max", "mxx", "hbomax.com", "1"},
+                    {"Apple TV", "atp", "tv.apple.com", "0"}, {"Peacock", "pct", "peacocktv.com", "0"},
+                    {"Paramount+", "ppp", "paramountplus.com", "0"}},
+            {{"In theaters", CINEMA, "", "1"}, {"Netflix", "nfx", "netflix.com", "1"}, {"Prime Video", "prv", "primevideo.com", "1"},
+                    {"JioHotstar", "jhs", "hotstar.com", "1"}, {"Zee5", "zee", "zee5.com", "0"}, {"Apple TV", "atp", "tv.apple.com", "0"}},
+            {{"In theaters", CINEMA, "", "1"}, {"Netflix", "nfx", "netflix.com", "1"}, {"Prime Video", "amp", "primevideo.com", "1"},
+                    {"Disney+", "dnp", "disneyplus.com", "1"}, {"HBO Max", "mxx", "hbomax.com", "1"},
+                    {"BBC iPlayer", "bbc", "bbc.co.uk", "0"}, {"Now", "ntv", "nowtv.com", "0"}, {"Apple TV", "atp", "tv.apple.com", "0"},
+                    {"Paramount+", "pmp", "paramountplus.com", "0"}},
+            {{"In theaters", CINEMA, "", "1"}, {"Netflix", "nfx", "netflix.com", "1"}, {"Prime Video", "prv", "primevideo.com", "1"},
+                    {"Disney+", "dnp", "disneyplus.com", "1"}, {"Crave", "crv", "crave.ca", "0"}, {"Apple TV", "atp", "tv.apple.com", "0"},
+                    {"Paramount+", "pmp", "paramountplus.com", "0"}},
+            {{"In theaters", CINEMA, "", "1"}, {"Netflix", "nfx", "netflix.com", "1"}, {"Prime Video", "prv", "primevideo.com", "1"},
+                    {"Disney+", "dnp", "disneyplus.com", "1"}, {"HBO Max", "mxx", "hbomax.com", "1"}, {"Stan", "stn", "stan.com.au", "0"},
+                    {"Binge", "bng", "binge.com.au", "0"}, {"Apple TV", "atp", "tv.apple.com", "0"},
+                    {"Paramount+", "pmp", "paramountplus.com", "0"}},
+    };
+
+    /**
+     * The lists on the Movies page. Each is {id, name, group, what it holds, list arguments, on by default}.
+     * Groups: "top" (the two long lists), "smart" (picked by what a title is good for), "genre".
+     * In the arguments, %P stands for the viewer's services, %Y for this year and %L for last year. The last
+     * field is a season ("MM-dd:MM-dd", may run over New Year): a seasonal list shows itself only then, so
+     * the page changes through the year without anyone touching the settings. Every list is "most popular
+     * first" unless it says otherwise, and every list is limited to the services switched on (except cinemas).
+     */
+    static String[][] CATS;
+    private static final String[][] BASE = {
+            {"top_movies", "Top movies", "top", "Most watched films on your services", "sortBy: POPULAR, filter: {%P objectTypes: [MOVIE]}", "1", ""},
+            {"top_series", "Top series", "top", "Most watched series on your services", "sortBy: POPULAR, filter: {%P objectTypes: [SHOW]}", "1", ""},
+            {"cinema", "In theaters", "smart", "Popular in cinemas now", "sortBy: POPULAR, filter: {monetizationTypes: [CINEMA], objectTypes: [MOVIE]}", "1", ""},
+            {"hype", "Hype right now", "smart", "Climbing fastest this week", "sortBy: TRENDING, filter: {%P}", "1", ""},
+            {"fresh", "New this year", "smart", "Released this year", "sortBy: POPULAR, filter: {%P releaseYear: {min: %Y}}", "1", ""},
+            {"acclaimed", "Critics' favourites", "smart", "90% and up on Rotten Tomatoes", "sortBy: POPULAR, filter: {%P tomatoMeter: {min: 90}}", "1", ""},
+            {"audience", "Audience favourites", "smart", "Films rated 8 and up on IMDb", "sortBy: POPULAR, filter: {%P objectTypes: [MOVIE], imdbScore: {min: 8}}", "1", ""},
+            {"binge", "Binge-worthy series", "smart", "Series rated 8 and up on IMDb", "sortBy: POPULAR, filter: {%P objectTypes: [SHOW], imdbScore: {min: 8}}", "1", ""},
+            {"holidays", "For the holidays", "smart", "Christmas films and specials", "sortBy: POPULAR, filter: {%P searchQuery: \"christmas\"}", "1", "11-15:01-02"},
+            {"halloween", "Spooky season", "smart", "Horror for October", "sortBy: POPULAR, filter: {%P genres: [\"hrr\"], tomatoMeter: {min: 60}}", "1", "10-01:11-01"},
+            {"valentine", "Valentine's", "smart", "Romance for February", "sortBy: POPULAR, filter: {%P genres: [\"rma\"]}", "1", "02-01:02-15"},
+            {"awards", "Awards season", "smart", "Acclaimed films from the past year", "sortBy: POPULAR, filter: {%P objectTypes: [MOVIE], tomatoMeter: {min: 90}, releaseYear: {min: %L}}", "1", "01-05:03-20"},
+            {"summer", "Summer blockbusters", "smart", "This year's big action films", "sortBy: POPULAR, filter: {%P objectTypes: [MOVIE], genres: [\"act\"], releaseYear: {min: %Y}}", "1", "06-01:08-31"},
+            {"kids", "Good for kids", "smart", "Family and animation, rated G or PG", "sortBy: POPULAR, filter: {%P ageCertifications: [\"G\", \"PG\", \"TV-Y\", \"TV-G\", \"TV-Y7\"], genres: [\"fml\", \"ani\"]}", "1", ""},
+            {"easy", "Easy watch", "smart", "Light films under 100 minutes", "sortBy: POPULAR, filter: {%P objectTypes: [MOVIE], runtime: {max: 100}, genres: [\"cmy\", \"rma\", \"fml\"]}", "1", ""},
+            {"friends", "Watch with friends", "smart", "Well-reviewed comedy, horror and action", "sortBy: POPULAR, filter: {%P genres: [\"cmy\", \"hrr\", \"act\"], tomatoMeter: {min: 70}}", "1", ""},
+            {"date", "Date night", "smart", "Romance films", "sortBy: POPULAR, filter: {%P objectTypes: [MOVIE], genres: [\"rma\"]}", "0", ""},
+            {"mind", "Mind-benders", "smart", "Sci-fi and thrillers rated 7 and up", "sortBy: POPULAR, filter: {%P genres: [\"scf\", \"trl\"], imdbScore: {min: 7}}", "1", ""},
+            {"long", "Long and epic", "smart", "Films of two and a half hours or more", "sortBy: POPULAR, filter: {%P objectTypes: [MOVIE], runtime: {min: 150}}", "0", ""},
+            {"true", "True stories", "smart", "Documentary and history", "sortBy: POPULAR, filter: {%P genres: [\"doc\", \"hst\"]}", "0", ""},
+            {"quick", "Quick episodes", "smart", "Comedy series, 30 minutes or less", "sortBy: POPULAR, filter: {%P objectTypes: [SHOW], runtime: {max: 30}, genres: [\"cmy\"]}", "0", ""},
+            // A child's profile: rated for the very young, on the services switched on.
+            {"k_shows", "Shows for little ones", "kid", "Rated TV-Y and TV-G", "sortBy: POPULAR, filter: {%P objectTypes: [SHOW], ageCertifications: [\"TV-Y\", \"TV-G\"]}", "1", ""},
+            {"k_bluey", "Bluey and friends", "kid", "", "sortBy: POPULAR, filter: {%P searchQuery: \"bluey\", ageCertifications: [\"TV-Y\", \"TV-G\", \"G\", \"TV-Y7\"]}", "1", ""},
+            {"k_dora", "Dora", "kid", "", "sortBy: POPULAR, filter: {%P searchQuery: \"dora\", ageCertifications: [\"TV-Y\", \"TV-G\", \"G\", \"TV-Y7\"]}", "1", ""},
+            {"k_movies", "Family movie night", "kid", "Films rated G", "sortBy: POPULAR, filter: {%P objectTypes: [MOVIE], ageCertifications: [\"G\"]}", "1", ""},
+            {"k_anim", "Cartoons", "kid", "Animation rated TV-Y, TV-G or G", "sortBy: POPULAR, filter: {%P genres: [\"ani\"], ageCertifications: [\"TV-Y\", \"TV-G\", \"G\"]}", "1", ""},
+            {"k_new", "New for kids", "kid", "Released this year", "sortBy: POPULAR, filter: {%P releaseYear: {min: %Y}, ageCertifications: [\"TV-Y\", \"TV-G\", \"G\"]}", "1", ""},
+            {"k_holiday", "Holiday cartoons", "kid", "Christmas for little ones", "sortBy: POPULAR, filter: {%P searchQuery: \"christmas\", ageCertifications: [\"TV-Y\", \"TV-G\", \"G\"]}", "1", "11-15:01-02"},
+            {"g_act", "Action", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"act\"]}", "1", ""},
+            {"g_cmy", "Comedy", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"cmy\"]}", "1", ""},
+            {"g_drm", "Drama", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"drm\"]}", "1", ""},
+            {"g_trl", "Thriller", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"trl\"]}", "1", ""},
+            {"g_scf", "Sci-Fi", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"scf\"]}", "1", ""},
+            {"g_doc", "Documentary", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"doc\"]}", "1", ""},
+            {"g_hrr", "Horror", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"hrr\"]}", "0", ""},
+            {"g_rma", "Romance", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"rma\"]}", "0", ""},
+            {"g_crm", "Crime", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"crm\"]}", "0", ""},
+            {"g_fnt", "Fantasy", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"fnt\"]}", "0", ""},
+            {"g_ani", "Animation", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"ani\"]}", "0", ""},
+            {"g_fml", "Family", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"fml\"]}", "0", ""},
+    };
+    static {
+        CATS = BASE;
+    }
+
+    /**
+     * Rebuilds the list table for the active profile. With the Family night extra on, a grown-up's profile
+     * gains a list rated for all ages in the three genres they like most (family, animation and comedy until
+     * there are likes to go on).
+     */
+    static void rebuild(SharedPreferences p) {
+        List<String[]> rows = new ArrayList<>(java.util.Arrays.asList(BASE));
+        if (!kid && Extras.on(p, "x_family")) {
+            final Map<String, Integer> tastes = Library.tastes(p);
+            List<String> g = new ArrayList<>();
+            for (Map.Entry<String, Integer> e : tastes.entrySet()) if (e.getValue() > 0) g.add(e.getKey());
+            java.util.Collections.sort(g, (x, y) -> tastes.get(y) - tastes.get(x));
+            if (g.size() > 3) g = g.subList(0, 3);
+            if (g.isEmpty()) g = java.util.Arrays.asList("fml", "ani", "cmy");
+            StringBuilder gs = new StringBuilder();
+            for (String x : g) gs.append(gs.length() > 0 ? ", " : "").append('"').append(x).append('"');
+            rows.add(3, new String[]{"family", "Family night", "smart", "Rated for all ages, in genres you like",
+                    "sortBy: POPULAR, filter: {%P genres: [" + gs + "], ageCertifications: [\"G\", \"PG\", \"TV-G\", \"TV-PG\", \"TV-Y7\"]}", "1", ""});
+        }
+        CATS = rows.toArray(new String[0][]);
+    }
+
+    /** Mood buttons: {name, list arguments}. Each press gives five picks drawn from the forty most popular. */
+    static final String[][] MOODS = {
+            {"Something funny", "sortBy: POPULAR, filter: {%P genres: [\"cmy\"], imdbScore: {min: 6.8}}"},
+            {"Something short", "sortBy: POPULAR, filter: {%P objectTypes: [MOVIE], runtime: {max: 95}, imdbScore: {min: 6.5}}"},
+            {"For all of us", "sortBy: POPULAR, filter: {%P ageCertifications: [\"G\", \"PG\", \"TV-G\", \"TV-PG\"], imdbScore: {min: 6.8}}"},
+            {"Edge of the seat", "sortBy: POPULAR, filter: {%P genres: [\"trl\", \"act\"], imdbScore: {min: 7}}"},
+            {"Feel-good", "sortBy: POPULAR, filter: {%P genres: [\"rma\", \"cmy\", \"fml\"], tomatoMeter: {min: 80}}"},
+    };
+
+    /** Five titles for a mood, different each time, never one already watched or disliked. Off the main thread. */
+    static List<String[]> mood(SharedPreferences p, int which) throws Exception {
+        return five(p, MOODS[which][1]);
+    }
+
+    /** Five titles, new on every asking, from a list described by `filter`; none the viewer has seen or disliked. */
+    private static List<String[]> five(SharedPreferences p, String filter) throws Exception {
+        int c = mainCountry(p);
+        String cc = COUNTRY_IDS[c];
+        String[] asCat = {"mood", "", "", "", filter, "1", ""};
+        String q = "query { l: popularTitles(country: " + cc + ", first: 40, " + args(p, c, asCat) + ")" + String.format(NODE, cc) + "}";
+        List<String[]> all = parse(new JSONObject(post("https://apis.justwatch.com/graphql",
+                new JSONObject().put("query", q).toString())).getJSONObject("data").getJSONObject("l").getJSONArray("edges"), cc);
+        java.util.Collections.shuffle(all);
+        List<String[]> out = new ArrayList<>();
+        for (String[] t : all) {
+            if ((Library.flags(p, t[3]) & (Library.WATCHED | Library.DISLIKED)) == 0 && out.size() < 5) out.add(t);
+        }
+        return out;
+    }
+
+    /**
+     * "Surprise me": five well-rated titles from genres outside the viewer's usual three, leaving out any genre
+     * their dislikes count against. Network call: off the main thread.
+     */
+    static List<String[]> surprise(SharedPreferences p) throws Exception {
+        final Map<String, Integer> tastes = Library.tastes(p);
+        List<String> usual = Taste.top(tastes, 3), pool = new ArrayList<>();
+        for (String[] cat : BASE) {
+            if (!"genre".equals(cat[2])) continue;
+            String g = cat[0].substring(2);
+            Integer score = tastes.get(g);
+            if (!usual.contains(g) && (score == null || score >= 0)) pool.add(g);
+        }
+        java.util.Collections.shuffle(pool);
+        StringBuilder genres = new StringBuilder();
+        for (int i = 0; i < Math.min(3, pool.size()); i++) genres.append(i > 0 ? ", " : "").append('"').append(pool.get(i)).append('"');
+        return five(p, "sortBy: POPULAR, filter: {%P " + (genres.length() > 0 ? "genres: [" + genres + "], " : "") + "imdbScore: {min: 7.2}}");
+    }
+
+    /**
+     * Titles by their ids at the source (a watchlist code from another TV), as list items with a seventh field:
+     * the genre codes. Ids the source does not know are left out. Network call: off the main thread.
+     */
+    static List<String[]> byIds(SharedPreferences p, List<String> ids) throws Exception {
+        String cc = COUNTRY_IDS[mainCountry(p)];
+        StringBuilder q = new StringBuilder("query {");
+        for (int i = 0; i < ids.size(); i++) {
+            if (!ids.get(i).matches("t[ms][0-9]{1,12}")) continue;
+            q.append(" n").append(i).append(": node(id: \"").append(ids.get(i)).append("\") { ... on MovieOrShow { id content(country: ")
+                    .append(cc).append(", language: \"en\") { title originalReleaseYear scoring { tomatoMeter imdbScore } genres { shortName } } } }");
+        }
+        q.append(" }");
+        JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
+                new JSONObject().put("query", q.toString()).toString())).getJSONObject("data");
+        List<String[]> out = new ArrayList<>();
+        for (int i = 0; i < ids.size(); i++) {
+            JSONObject node = data.optJSONObject("n" + i), content = node == null ? null : node.optJSONObject("content");
+            if (content == null || content.optString("title").isEmpty()) continue;
+            JSONObject scoring = content.optJSONObject("scoring");
+            String genres = "";
+            JSONArray gs = content.optJSONArray("genres");
+            for (int g = 0; gs != null && g < gs.length(); g++) genres += (g > 0 ? "," : "") + gs.getJSONObject(g).optString("shortName");
+            out.add(new String[]{content.getString("title"),
+                    content.isNull("originalReleaseYear") ? "" : String.valueOf(content.optInt("originalReleaseYear")),
+                    scoring == null || scoring.isNull("tomatoMeter") ? "" : String.valueOf(scoring.optInt("tomatoMeter")),
+                    node.optString("id"), cc,
+                    scoring == null || scoring.isNull("imdbScore") ? "" : String.format(java.util.Locale.US, "%.1f", scoring.optDouble("imdbScore")),
+                    genres});
+        }
+        return out;
+    }
+
+    static List<String[]> newEpisodes(SharedPreferences p) {
+        List<String[]> out = new ArrayList<>();
+        String flagged = "," + p.getString("ep_new", "") + ",";
+        for (String[] t : Library.list(p, Library.LIKED | Library.WATCHLIST)) if (flagged.contains("," + t[3] + ",")) out.add(t);
+        return out;
+    }
+
+    /** The viewer has opened this title: it is no longer news. */
+    static void seenEpisodes(SharedPreferences p, String id) {
+        List<String> left = new ArrayList<>();
+        for (String x : p.getString("ep_new", "").split(",")) if (!x.isEmpty() && !x.equals(id)) left.add(x);
+        p.edit().putString("ep_new", android.text.TextUtils.join(",", left)).apply();
+    }
+
+    /**
+     * Counts the episodes of each liked or watchlisted series (twenty at most, one request) and flags the
+     * ones that have more than at the last check. The first check of a series only records its count.
+     */
+    private static void checkEpisodes(SharedPreferences p) throws Exception {
+        List<String[]> shows = new ArrayList<>();
+        for (String[] t : Library.list(p, Library.LIKED | Library.WATCHLIST)) if (t[3].startsWith("ts") && shows.size() < 20) shows.add(t);
+        if (shows.isEmpty()) return;
+        StringBuilder q = new StringBuilder("query {");
+        for (int i = 0; i < shows.size(); i++) {
+            q.append(" e").append(i).append(": node(id: \"").append(shows.get(i)[3]).append("\") { ... on Show { seasons { totalEpisodeCount } } }");
+        }
+        q.append('}');
+        JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
+                new JSONObject().put("query", q.toString()).toString())).getJSONObject("data");
+        JSONObject counts = new JSONObject(p.getString("ep_counts", "{}"));
+        List<String> flagged = new ArrayList<>();
+        for (String x : p.getString("ep_new", "").split(",")) if (!x.isEmpty()) flagged.add(x);
+        for (int i = 0; i < shows.size(); i++) {
+            JSONObject node = data.optJSONObject("e" + i);
+            JSONArray seasons = node == null ? null : node.optJSONArray("seasons");
+            if (seasons == null) continue;
+            int total = 0;
+            for (int k = 0; k < seasons.length(); k++) total += seasons.getJSONObject(k).optInt("totalEpisodeCount");
+            String id = shows.get(i)[3];
+            if (counts.has(id) && total > counts.optInt(id) && !flagged.contains(id)) flagged.add(id);
+            counts.put(id, total);
+        }
+        p.edit().putString("ep_counts", counts.toString()).putString("ep_new", android.text.TextUtils.join(",", flagged)).apply();
+    }
+
+    /** How many titles the two top lists show, and how many each smart or genre list shows. */
+    static final int TOP_SHOWN = 20;
+
+    /** True for a list with no season, or one whose season includes today. */
+    static boolean inSeason(String[] cat) {
+        if (cat[6].isEmpty()) return true;
+        String today = new java.text.SimpleDateFormat("MM-dd", java.util.Locale.US).format(new java.util.Date());
+        String from = cat[6].substring(0, 5), to = cat[6].substring(6);
+        return from.compareTo(to) <= 0 ? today.compareTo(from) >= 0 && today.compareTo(to) <= 0
+                : today.compareTo(from) >= 0 || today.compareTo(to) <= 0;          // a season that runs over New Year
+    }
+
+    static boolean catOn(SharedPreferences p, String[] cat) {
+        return p.getBoolean("cat_" + cat[0], "1".equals(cat[5]));
+    }
+
+    /** The titles of one list in one country; null while nothing has been fetched. */
+    static List<String[]> list(int country, String[] cat) {
+        return cache.get(COUNTRY_IDS[country] + "|" + cat[0]);
+    }
+
+    /** The first country switched on: the one that gets every list (the others get the top lists and cinemas). */
+    static int mainCountry(SharedPreferences p) {
+        for (int c = 0; c < COUNTRIES.length; c++) if (countryOn(p, c)) return c;
+        return 0;
+    }
+
+    /** Whether a list is shown for a country. */
+    static boolean shows(SharedPreferences p, int c, String[] cat) {
+        if (kid != "kid".equals(cat[2])) return false;       // children's lists for a child's profile, and only there
+        if (!catOn(p, cat) || !inSeason(cat)) return false;
+        return c == mainCountry(p) || "top".equals(cat[2]) || "cinema".equals(cat[0]);
+    }
+
+    /** A list's arguments with the viewer's services for that country and the year filled in. */
+    private static String args(SharedPreferences p, int c, String[] cat) {
+        StringBuilder packs = new StringBuilder();
+        for (String[] s : SERVICES[c]) {
+            if (CINEMA.equals(s[1]) || !serviceOn(p, s)) continue;
+            packs.append(packs.length() > 0 ? "," : "").append('"').append(s[1]).append('"');
+        }
+        return cat[4].replace("%P", packs.length() > 0 ? "packages: [" + packs + "]," : "")
+                .replace("%Y", String.valueOf(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)))
+                .replace("%L", String.valueOf(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) - 1));
+    }
+
+    /** Titles by "country|code|m" (films) or "country|code|s" (series); each is {title, year, Tomatometer or ""}. */
+    private static final Map<String, List<String[]>> cache = new HashMap<>();
+    private static long fetchedAt;
+    private static boolean fetching, restored;
+
+    private Charts() {
+    }
+
+    private static final java.util.regex.Pattern VIDEO = java.util.regex.Pattern.compile("\"videoId\":\"([A-Za-z0-9_-]{11})\"");
+
+    /**
+     * The address of a title's trailer on YouTube: the first result of a YouTube search for it. Reads the search
+     * page only as far as the first video. Network call: run it off the main thread. Falls back to the search
+     * address itself when no video is found.
+     */
+    static String trailer(String[] title) {
+        return youtube(title[0] + " " + title[1] + " official trailer");
+    }
+
+    /**
+     * Hands a YouTube address (a video, or a search) to the YouTube app. The app is opened the ordinary way
+     * first and given the address a moment later: started cold straight on a video, it can begin playing before
+     * it has brought back who is signed in, and then the video plays as a guest (with adverts, without the
+     * account's subscription). False when YouTube is not on the stick.
+     */
+    static boolean openYouTube(final android.app.Activity a, final String address) {
+        final String app = "com.amazon.firetv.youtube";
+        final android.content.Intent video = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(address))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        android.content.Intent plain = a.getPackageManager().getLeanbackLaunchIntentForPackage(app);
+        if (plain == null) plain = a.getPackageManager().getLaunchIntentForPackage(app);
+        try {
+            if (plain == null) {                                // another app that plays YouTube addresses, if any
+                a.startActivity(video);
+                return true;
+            }
+            a.startActivity(plain.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                try {
+                    a.getApplicationContext().startActivity(video.setPackage(app));
+                } catch (Exception e) {
+                    Log.w(TAG, "YouTube did not take the address: " + e);
+                }
+            }, 2500);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** The first video YouTube finds for `words` (a trailer, an outlet's live news), as a watch address. */
+    static String youtube(String words) {
+        String search = "https://www.youtube.com/results?search_query=";
+        try {
+            search += java.net.URLEncoder.encode(words, "UTF-8");
+            HttpURLConnection c = (HttpURLConnection) new URL(search).openConnection();
+            try {
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(10000);
+                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        + "(KHTML, like Gecko) Chrome/120.0 Safari/537.36");
+                c.setRequestProperty("Accept-Language", "en-US");
+                try (InputStream in = c.getInputStream()) {
+                    StringBuilder tail = new StringBuilder();
+                    byte[] b = new byte[16384];
+                    for (int n; (n = in.read(b)) > 0; ) {
+                        tail.append(new String(b, 0, n, StandardCharsets.ISO_8859_1));
+                        java.util.regex.Matcher m = VIDEO.matcher(tail);
+                        if (m.find()) return "https://www.youtube.com/watch?v=" + m.group(1);
+                        if (tail.length() > 64) tail.delete(0, tail.length() - 64);   // keep a little for a split match
+                    }
+                }
+            } finally {
+                c.disconnect();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "video lookup failed: " + e);
+        }
+        return search;
+    }
+
+    /** Lite mode: forgets the saved lists and recommendations (the viewer's own watchlist and marks are kept). */
+    static void purge(SharedPreferences p) {
+        cache.clear();
+        fetchedAt = 0;
+        p.edit().remove("charts_cache5").remove("charts_at5").apply();
+    }
+
+    /** True in a child's profile: only the children's lists are shown, and nothing is recommended. */
+    static boolean kid;
+
+    /** Another profile is now active: its lists are read afresh from its own settings. */
+    static void reset() {
+        cache.clear();
+        fetchedAt = 0;
+        restored = false;
+    }
+
+    static boolean countryOn(SharedPreferences p, int c) {
+        return p.getBoolean("chart_country_" + COUNTRY_IDS[c], COUNTRY_DEFAULT[c]);
+    }
+
+    /** A service is switched on or off once, for every country that has it. */
+    static boolean serviceOn(SharedPreferences p, String[] service) {
+        return p.getBoolean(serviceKey(service), "1".equals(service[3]));
+    }
+
+    static String serviceKey(String[] service) {
+        return "chart_svc_" + (service[2].isEmpty() ? CINEMA : service[2]);
+    }
+
+    static boolean anyOn(SharedPreferences p) {
+        for (int c = 0; c < COUNTRIES.length; c++) if (countryOn(p, c)) return true;
+        return false;
+    }
+
+    /** Refreshes the lists in the background when they are over an hour old (or when forced). */
+    static void update(final MainActivity a, boolean force) {
+        final SharedPreferences p = a.prefs();
+        if (!restored) {
+            restored = true;
+            restore(p);
+        }
+        if (fetching || !anyOn(p) || !Today.moviesOn(p)) return;
+        if (!force && System.currentTimeMillis() - fetchedAt < MAX_AGE_MS) return;
+        fetching = true;
+        Ui.work(() -> {
+            final Map<String, List<String[]>> got = new HashMap<>();
+            for (int c = 0; c < COUNTRIES.length; c++) {
+                if (!countryOn(p, c)) continue;
+                try {
+                    fetch(a, p, c, got);
+                } catch (Exception e) {
+                    Log.w(TAG, "charts failed for " + COUNTRY_IDS[c] + ": " + e);
+                }
+            }
+            try {
+                recommend(p, got);
+            } catch (Exception e) {
+                Log.w(TAG, "recommendations failed: " + e);
+            }
+            try {
+                if (!kid && Extras.on(p, "x_people")) fromPeople(p, got);
+            } catch (Exception e) {
+                Log.w(TAG, "people failed: " + e);
+            }
+            try {
+                if (!kid && Extras.on(p, "x_episodes")) checkEpisodes(p);
+            } catch (Exception e) {
+                Log.w(TAG, "episode check failed: " + e);
+            }
+            a.runOnUiThread(() -> {
+                fetching = false;
+                if (!got.isEmpty()) {
+                    cache.putAll(got);
+                    fetchedAt = System.currentTimeMillis();
+                    save(p);
+                }
+                if (a.today != null) a.today.render();
+            });
+        });
+    }
+
+    private static final String NODE = " { edges { node { id content(country: %s, language: \"en\") { title originalReleaseYear scoring { tomatoMeter imdbScore } } } } } ";
+
+    /** One request for a country: every list shown for it, thirty titles each. */
+    private static void fetch(MainActivity a, SharedPreferences p, int c, Map<String, List<String[]>> out) throws Exception {
+        String cc = COUNTRY_IDS[c], node = String.format(NODE, cc);
+        StringBuilder q = new StringBuilder("query {");
+        for (String[] cat : CATS) {
+            if (!shows(p, c, cat)) continue;
+            q.append(' ').append(cat[0]).append(": popularTitles(country: ").append(cc).append(", first: ").append(FULL)
+                    .append(", ").append(args(p, c, cat)).append(')').append(node);
+        }
+        q.append('}');
+        for (String[] s : SERVICES[c]) if (!s[2].isEmpty() && serviceOn(p, s)) Today.fetchLogo(a, s[2]);   // for Customize
+        JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
+                new JSONObject().put("query", q.toString()).toString())).getJSONObject("data");
+        for (java.util.Iterator<String> it = data.keys(); it.hasNext(); ) {
+            String alias = it.next();
+            JSONObject list = data.optJSONObject(alias);
+            if (list != null) out.put(cc + "|" + alias, parse(list.getJSONArray("edges"), cc));
+        }
+    }
+
+    /** List items: {title, year, Tomatometer or "", JustWatch id, country, IMDb score or ""}. */
+    private static List<String[]> parse(JSONArray edges, String cc) throws Exception {
+        List<String[]> titles = new ArrayList<>();
+        for (int i = 0; i < edges.length(); i++) {
+            JSONObject node = edges.getJSONObject(i).getJSONObject("node"), content = node.getJSONObject("content");
+            JSONObject scoring = content.optJSONObject("scoring");
+            titles.add(new String[]{content.getString("title"),
+                    content.isNull("originalReleaseYear") ? "" : String.valueOf(content.optInt("originalReleaseYear")),
+                    scoring == null || scoring.isNull("tomatoMeter") ? "" : String.valueOf(scoring.optInt("tomatoMeter")),
+                    node.optString("id"), cc,
+                    scoring == null || scoring.isNull("imdbScore") ? "" : String.format(java.util.Locale.US, "%.1f", scoring.optDouble("imdbScore"))});
+        }
+        return titles;
+    }
+
+    /** The key under which recommendations sit in the cache, and the genre names behind them. */
+    static final String PICKS = "picks";
+    private static final String[][] GENRES = {{"act", "Action"}, {"ani", "Animation"}, {"cmy", "Comedy"}, {"crm", "Crime"},
+            {"doc", "Documentary"}, {"drm", "Drama"}, {"eur", "European"}, {"fml", "Family"}, {"fnt", "Fantasy"},
+            {"hrr", "Horror"}, {"hst", "History"}, {"msc", "Music"}, {"rly", "Reality"}, {"rma", "Romance"},
+            {"scf", "Sci-Fi"}, {"spt", "Sport"}, {"trl", "Thriller"}, {"war", "War"}, {"wsn", "Western"}};
+
+    static List<String[]> picks() {
+        return cache.get(PICKS);
+    }
+
+    /** Recomputes the recommendations in the background (after a title is liked, saved or marked watched). */
+    static void refreshPicks(final MainActivity a) {
+        final SharedPreferences p = a.prefs();
+        // At once: anything the viewer has just marked leaves the recommendations, without waiting for the
+        // network. The fresh list (with a new title in its place) follows a moment later.
+        List<String[]> now = cache.get(PICKS);
+        if (now != null) {
+            List<String[]> kept = new ArrayList<>();
+            for (String[] t : now) if (Library.flags(p, t[3]) == 0) kept.add(t);
+            cache.put(PICKS, kept);
+        }
+        Ui.work(() -> {
+            final Map<String, List<String[]>> got = new HashMap<>();
+            try {
+                recommend(p, got);
+            } catch (Exception e) {
+                Log.w(TAG, "recommendations failed: " + e);
+            }
+            a.runOnUiThread(() -> {
+                cache.putAll(got);
+                save(p);
+                if (a.today != null) a.today.render();
+            });
+        });
+    }
+
+    /**
+     * Recommendations: the most popular films and series, on the services switched on, in the viewer's three
+     * favourite genres (see Library.tastes), leaving out anything already saved, liked or watched.
+     */
+    private static void recommend(SharedPreferences p, Map<String, List<String[]>> out) throws Exception {
+        Map<String, Integer> tastes = Library.tastes(p);
+        if (kid) {
+            out.put(PICKS, new ArrayList<String[]>());
+            return;
+        }
+        List<String> genres = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : tastes.entrySet()) if (e.getValue() > 0) genres.add(e.getKey());   // only what is liked on balance
+        if (genres.isEmpty()) {
+            out.put(PICKS, new ArrayList<String[]>());
+            return;
+        }
+        java.util.Collections.sort(genres, (x, y) -> tastes.get(y) - tastes.get(x));
+        if (genres.size() > 3) genres = genres.subList(0, 3);
+        int c = 0;
+        while (c < COUNTRIES.length - 1 && !countryOn(p, c)) c++;
+        String cc = COUNTRY_IDS[c];
+        StringBuilder packs = new StringBuilder(), gs = new StringBuilder();
+        for (String[] s : SERVICES[c]) {
+            if (CINEMA.equals(s[1]) || !serviceOn(p, s)) continue;
+            packs.append(packs.length() > 0 ? "," : "").append('"').append(s[1]).append('"');
+        }
+        for (String g : genres) gs.append(gs.length() > 0 ? "," : "").append('"').append(g).append('"');
+        // Candidates: popular, decently rated titles in those genres. Each is then scored by how well all of its
+        // genres fit the viewer (likes add, dislikes subtract), by its ratings, and a little by how popular it is.
+        String q = "query { r: popularTitles(country: " + cc + ", first: 60, sortBy: POPULAR, filter: {"
+                + (packs.length() > 0 ? "packages: [" + packs + "], " : "") + "genres: [" + gs + "], imdbScore: {min: 6.5}})"
+                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title originalReleaseYear"
+                + " genres { shortName } scoring { tomatoMeter imdbScore } } } } } }";
+        JSONArray edges = new JSONObject(post("https://apis.justwatch.com/graphql",
+                new JSONObject().put("query", q).toString())).getJSONObject("data").getJSONObject("r").getJSONArray("edges");
+        List<String[]> found = parse(edges, cc);
+        final Map<String, Double> score = new HashMap<>();
+        for (int i = 0; i < found.size(); i++) {
+            String[] t = found.get(i);
+            double sc = -i * 0.08;
+            JSONArray g = edges.getJSONObject(i).getJSONObject("node").getJSONObject("content").optJSONArray("genres");
+            for (int k = 0; g != null && k < g.length(); k++) {
+                Integer w = tastes.get(g.getJSONObject(k).optString("shortName"));
+                if (w != null) sc += w;
+            }
+            if (!t[2].isEmpty()) sc += Integer.parseInt(t[2]) / 25.0;
+            if (t.length > 5 && !t[5].isEmpty()) sc += Double.parseDouble(t[5]) / 2.0;
+            score.put(t[3], sc);
+        }
+        java.util.Collections.sort(found, (x, y) -> Double.compare(score.get(y[3]), score.get(x[3])));
+        List<String[]> picks = new ArrayList<>();
+        for (String[] t : found) {
+            if (Library.flags(p, t[3]) == 0 && picks.size() < PER_LIST) picks.add(t);
+        }
+        out.put(PICKS, picks);
+        List<String> names = new ArrayList<>();
+        for (String g : genres) {
+            String name = g;
+            for (String[] known : GENRES) if (known[0].equals(g)) name = known[1];
+            names.add(name);
+        }
+        p.edit().putString("picks_why", android.text.TextUtils.join(", ", names)).apply();
+    }
+
+    /** What the title page shows beyond the list item: a description, genres, and where it can be watched. */
+    static final class Info {
+        String about = "", genres = "", genreCodes = "", poster = "", age = "";
+        int minutes;
+        /** Scores and standing beyond the Tomatometer; empty or zero when unknown. */
+        String imdb = "", imdbVotes = "", tmdb = "", justWatch = "";
+        int chartRank, daysInTop10;
+        /** Directors first, then the leading actors: {name, "Director" or "Actor", person id for the source}. */
+        final List<String[]> people = new ArrayList<>();
+        /** Each offer: {service name, "STREAM" | "RENT" | "BUY", intent address for the Fire TV app or ""}. */
+        final List<String[]> offers = new ArrayList<>();
+    }
+
+    private static final java.util.Map<String, String> wide = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * A wide picture (backdrop) of a title from the same catalogue the posters come from, or "" when it has none.
+     * Kept for the run. Network call: off the main thread.
+     */
+    static String backdrop(String[] item) {
+        if (item == null || item.length < 5) return "";
+        String have = wide.get(item[3]);
+        if (have != null) return have;
+        String out = "";
+        try {
+            String q = "query { node(id: \"" + item[3] + "\") { ... on MovieOrShow { content(country: " + item[4]
+                    + ", language: \"en\") { backdrops { backdropUrl } } } } }";
+            JSONObject content = new JSONObject(post("https://apis.justwatch.com/graphql", new JSONObject().put("query", q).toString()))
+                    .getJSONObject("data").getJSONObject("node").getJSONObject("content");
+            JSONArray b = content.optJSONArray("backdrops");
+            String u = b == null || b.length() == 0 ? "" : b.getJSONObject(0).optString("backdropUrl", "");
+            if (!u.isEmpty()) out = "https://images.justwatch.com" + u.replace("{profile}", "s1440").replace("{format}", "webp");
+        } catch (Exception e) {
+            Log.w(TAG, "backdrop failed: " + e);
+        }
+        wide.put(item[3], out);
+        return out;
+    }
+
+    /** The titles of a top list (`top_movies`, `top_series`) for the first country switched on; null when not fetched. */
+    static List<String[]> top(SharedPreferences p, String id) {
+        if (CATS == null) return null;
+        for (String[] cat : CATS) if (cat[0].equals(id)) return list(mainCountry(p), cat);
+        return null;
+    }
+
+    /** Details and Fire TV offers for one title. Network call: run it off the main thread. */
+    static Info info(String[] item) throws Exception {
+        String cc = item[4];
+        String q = "query { node(id: \"" + item[3] + "\") { ... on MovieOrShow { content(country: " + cc
+                + ", language: \"en\") { shortDescription runtime posterUrl ageCertification"
+                + " genres { shortName translation(language: \"en\") }"
+                + " scoring { imdbScore imdbVotes tmdbScore jwRating } credits { role name personId } }"
+                + " streamingCharts(country: " + cc + ") { edges { streamingChartInfo { rank daysInTop10 } } }"
+                + " offers(country: " + cc + ", platform: FIRE_TV) { monetizationType deeplinkURL(platform: FIRE_TV)"
+                + " package { clearName } } } } }";
+        JSONObject node = new JSONObject(post("https://apis.justwatch.com/graphql",
+                new JSONObject().put("query", q).toString())).getJSONObject("data").getJSONObject("node");
+        Info out = new Info();
+        JSONObject content = node.getJSONObject("content");
+        out.about = content.isNull("shortDescription") ? "" : content.optString("shortDescription");
+        out.minutes = content.optInt("runtime");
+        out.age = content.isNull("ageCertification") ? "" : content.optString("ageCertification");
+        if (!content.isNull("posterUrl")) {
+            out.poster = "https://images.justwatch.com" + content.optString("posterUrl").replace("{profile}", "s332").replace("{format}", "webp");
+        }
+        JSONObject sc = content.optJSONObject("scoring");
+        if (sc != null) {
+            if (!sc.isNull("imdbScore")) out.imdb = String.format(java.util.Locale.US, "%.1f", sc.optDouble("imdbScore"));
+            long votes = sc.optLong("imdbVotes");
+            if (votes > 0) out.imdbVotes = votes >= 1_000_000 ? String.format(java.util.Locale.US, "%.1fM", votes / 1e6)
+                    : votes >= 1000 ? votes / 1000 + "K" : String.valueOf(votes);
+            if (!sc.isNull("tmdbScore")) out.tmdb = String.format(java.util.Locale.US, "%.1f", sc.optDouble("tmdbScore"));
+            if (!sc.isNull("jwRating")) out.justWatch = Math.round(sc.optDouble("jwRating") * 100) + "%";
+        }
+        JSONObject charts = node.optJSONObject("streamingCharts");
+        JSONArray ce = charts == null ? null : charts.optJSONArray("edges");
+        if (ce != null && ce.length() > 0) {
+            JSONObject ci = ce.getJSONObject(0).optJSONObject("streamingChartInfo");
+            if (ci != null) {
+                out.chartRank = ci.optInt("rank");
+                out.daysInTop10 = ci.optInt("daysInTop10");
+            }
+        }
+        JSONArray gs = content.optJSONArray("genres");
+        for (int i = 0; gs != null && i < gs.length(); i++) {
+            out.genres += (i > 0 ? ", " : "") + gs.getJSONObject(i).optString("translation");
+            out.genreCodes += (i > 0 ? "," : "") + gs.getJSONObject(i).optString("shortName");
+        }
+        JSONArray credits = content.optJSONArray("credits");
+        for (String role : new String[]{"DIRECTOR", "ACTOR"}) {
+            for (int i = 0; credits != null && i < credits.length(); i++) {
+                JSONObject cr = credits.getJSONObject(i);
+                if (!role.equals(cr.optString("role")) || out.people.size() >= ("DIRECTOR".equals(role) ? 2 : 6)) continue;
+                out.people.add(new String[]{cr.optString("name"), "DIRECTOR".equals(role) ? "Director" : "Actor", "tp" + cr.optLong("personId")});
+            }
+        }
+        JSONArray offers = node.optJSONArray("offers");
+        List<String> seen = new ArrayList<>();
+        for (int i = 0; offers != null && i < offers.length(); i++) {
+            JSONObject o = offers.getJSONObject(i);
+            String type = o.optString("monetizationType"), link = o.isNull("deeplinkURL") ? "" : o.optString("deeplinkURL");
+            String kind = "RENT".equals(type) ? "RENT" : "BUY".equals(type) ? "BUY"
+                    : "FLATRATE".equals(type) || "FREE".equals(type) || "ADS".equals(type) ? "STREAM" : "";
+            String name = o.getJSONObject("package").optString("clearName");
+            // An offer without an app link is still listed (it tells where the title is), just not selectable.
+            if (kind.isEmpty() || seen.contains(kind + name)) continue;
+            seen.add(kind + name);
+            out.offers.add(new String[]{name, kind, link});
+        }
+        return out;
+    }
+
+    /**
+     * Titles like one: the same kind (film or series), on the viewer's services, sharing its genres. Ranked by
+     * how many genres they share, then by popularity. Off the main thread.
+     */
+    static List<String[]> like(SharedPreferences p, String[] item, String genreCodes) throws Exception {
+        int c = mainCountry(p);
+        String cc = COUNTRY_IDS[c];
+        StringBuilder gs = new StringBuilder();
+        final List<String> mine = new ArrayList<>();
+        for (String g : genreCodes.split(",")) {
+            if (g.isEmpty()) continue;
+            mine.add(g);
+            gs.append(gs.length() > 0 ? ", " : "").append('"').append(g).append('"');
+        }
+        if (mine.isEmpty()) return new ArrayList<>();
+        String[] asCat = {"like", "", "", "", "sortBy: POPULAR, filter: {%P genres: [" + gs + "], objectTypes: ["
+                + (item[3].startsWith("ts") ? "SHOW" : "MOVIE") + "], imdbScore: {min: 6}}", "1", ""};
+        String q = "query { l: popularTitles(country: " + cc + ", first: 60, " + args(p, c, asCat) + ")"
+                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title originalReleaseYear"
+                + " genres { shortName } scoring { tomatoMeter imdbScore } } } } } }";
+        JSONArray edges = new JSONObject(post("https://apis.justwatch.com/graphql",
+                new JSONObject().put("query", q).toString())).getJSONObject("data").getJSONObject("l").getJSONArray("edges");
+        List<String[]> found = parse(edges, cc);
+        final Map<String, Double> score = new HashMap<>();
+        for (int i = 0; i < found.size(); i++) {
+            double sc = -i * 0.05;
+            JSONArray g = edges.getJSONObject(i).getJSONObject("node").getJSONObject("content").optJSONArray("genres");
+            for (int k = 0; g != null && k < g.length(); k++) if (mine.contains(g.getJSONObject(k).optString("shortName"))) sc += 1;
+            score.put(found.get(i)[3], sc);
+        }
+        java.util.Collections.sort(found, (x, y) -> Double.compare(score.get(y[3]), score.get(x[3])));
+        List<String[]> out = new ArrayList<>();
+        for (String[] t : found) {
+            if (!t[3].equals(item[3]) && (Library.flags(p, t[3]) & (Library.WATCHED | Library.DISLIKED)) == 0 && out.size() < 16) out.add(t);
+        }
+        return out;
+    }
+
+    /**
+     * Who a person is: {full name, portrait address or "", year of birth or "", a short biography or ""}.
+     * Off the main thread.
+     */
+    static String[] person(SharedPreferences p, String personId) throws Exception {
+        String cc = COUNTRY_IDS[mainCountry(p)];
+        String q = "query { node(id: \"" + personId + "\") { ... on Person { content(country: " + cc
+                + ", language: \"en\") { fullName portraitUrl dateOfBirth shortDescription } } } }";
+        JSONObject c = new JSONObject(post("https://apis.justwatch.com/graphql",
+                new JSONObject().put("query", q).toString())).getJSONObject("data").getJSONObject("node").getJSONObject("content");
+        String portrait = c.isNull("portraitUrl") ? "" : c.optString("portraitUrl");
+        // The source offers the picture as AVIF, which this Android cannot read; the same picture exists as WebP.
+        if (!portrait.isEmpty()) portrait = portrait.replaceAll("/s\\d+/", "/s332/").replaceAll("\\.[a-z]+$", ".webp");
+        String born = c.isNull("dateOfBirth") ? "" : c.optString("dateOfBirth");
+        return new String[]{c.optString("fullName"), portrait, born.length() >= 4 ? born.substring(0, 4) : "",
+                c.isNull("shortDescription") ? "" : c.optString("shortDescription").replace('\u00A0', ' ').trim()};
+    }
+
+    private static final java.util.Map<String, String> portraits = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Portrait addresses for several people at once (one request), by person id; "" for someone with none.
+     * Kept for the run. Off the main thread.
+     */
+    static java.util.Map<String, String> portraits(SharedPreferences p, List<String> ids) {
+        java.util.Map<String, String> out = new java.util.HashMap<>();
+        StringBuilder q = new StringBuilder("query {");
+        List<String> ask = new ArrayList<>();
+        for (String id : ids) {
+            if (id == null || !id.startsWith("tp")) continue;
+            if (portraits.containsKey(id)) out.put(id, portraits.get(id));
+            else ask.add(id);
+        }
+        if (ask.isEmpty()) return out;
+        String cc = COUNTRY_IDS[mainCountry(p)];
+        for (int i = 0; i < ask.size(); i++)
+            q.append(" p").append(i).append(": node(id: \"").append(ask.get(i)).append("\") { ... on Person { content(country: ")
+                    .append(cc).append(", language: \"en\") { portraitUrl } } }");
+        q.append(" }");
+        try {
+            JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql", new JSONObject().put("query", q.toString()).toString()))
+                    .getJSONObject("data");
+            for (int i = 0; i < ask.size(); i++) {
+                JSONObject node = data.optJSONObject("p" + i);
+                JSONObject c = node == null ? null : node.optJSONObject("content");
+                String u = c == null || c.isNull("portraitUrl") ? "" : c.optString("portraitUrl");
+                // Offered as AVIF, which this Android cannot read; the same picture exists as WebP.
+                if (!u.isEmpty()) u = u.replaceAll("/s\\d+/", "/s166/").replaceAll("\\.[a-z]+$", ".webp");
+                if (!u.isEmpty() && !u.startsWith("http")) u = "https://images.justwatch.com" + u;
+                portraits.put(ask.get(i), u);
+                out.put(ask.get(i), u);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "portraits failed: " + e);
+        }
+        return out;
+    }
+
+    /** A person's titles, most popular first. Off the main thread. */
+    static List<String[]> byPerson(SharedPreferences p, String personId, int howMany) throws Exception {
+        String cc = COUNTRY_IDS[mainCountry(p)];
+        String q = "query { l: popularTitles(country: " + cc + ", first: " + howMany + ", sortBy: POPULAR, filter: {personId: \""
+                + personId + "\"})" + String.format(NODE, cc) + "}";
+        return parse(new JSONObject(post("https://apis.justwatch.com/graphql",
+                new JSONObject().put("query", q).toString())).getJSONObject("data").getJSONObject("l").getJSONArray("edges"), cc);
+    }
+
+    /** The people the viewer follows: {name, person id}. */
+    static List<String[]> followed(SharedPreferences p) {
+        List<String[]> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(p.getString("people", "[]"));
+            for (int i = 0; i < arr.length(); i++) out.add(new String[]{arr.getJSONArray(i).getString(0), arr.getJSONArray(i).getString(1)});
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    static boolean follows(SharedPreferences p, String personId) {
+        for (String[] f : followed(p)) if (f[1].equals(personId)) return true;
+        return false;
+    }
+
+    static void toggleFollow(SharedPreferences p, String name, String personId) {
+        List<String[]> all = followed(p);
+        boolean had = false;
+        for (java.util.Iterator<String[]> it = all.iterator(); it.hasNext(); ) {
+            if (it.next()[1].equals(personId)) {
+                it.remove();
+                had = true;
+            }
+        }
+        if (!had && all.size() < 12) all.add(new String[]{name, personId});
+        JSONArray arr = new JSONArray();
+        for (String[] f : all) arr.put(new JSONArray().put(f[0]).put(f[1]));
+        p.edit().putString("people", arr.toString()).apply();
+    }
+
+    /** The key under which titles from followed people sit in the cache. */
+    static final String PEOPLE = "people";
+
+    /** Titles from the people the viewer follows: a few from each, nothing already watched or disliked. */
+    private static void fromPeople(SharedPreferences p, Map<String, List<String[]>> out) throws Exception {
+        List<String[]> all = new ArrayList<>();
+        List<String> seen = new ArrayList<>();
+        for (String[] f : followed(p)) {
+            int taken = 0;
+            for (String[] t : byPerson(p, f[1], 8)) {
+                if (taken >= 3 || seen.contains(t[3]) || (Library.flags(p, t[3]) & (Library.WATCHED | Library.DISLIKED)) != 0) continue;
+                seen.add(t[3]);
+                all.add(t);
+                taken++;
+            }
+        }
+        out.put(PEOPLE, all.size() > PER_LIST ? all.subList(0, PER_LIST) : all);
+    }
+
+    /** Refetches the titles from followed people in the background (after following or unfollowing someone). */
+    static void refreshPeople(final MainActivity a) {
+        final SharedPreferences p = a.prefs();
+        Ui.work(() -> {
+            final Map<String, List<String[]>> got = new HashMap<>();
+            try {
+                fromPeople(p, got);
+            } catch (Exception e) {
+                Log.w(TAG, "people failed: " + e);
+            }
+            a.runOnUiThread(() -> {
+                cache.putAll(got);
+                save(p);
+                if (a.today != null) a.today.render();
+            });
+        });
+    }
+
+    /**
+     * Every title in the lists Watch Next is showing right now, each with the list it sits in: PICKS, PEOPLE,
+     * or a chart's own key. A copy, safe to read from another thread.
+     */
+    static List<Object[]> shown() {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                List<Object[]> out = new ArrayList<>();
+                for (Map.Entry<String, List<String[]>> e : new HashMap<>(cache).entrySet()) {
+                    if (e.getValue() == null) continue;
+                    for (String[] t : new ArrayList<>(e.getValue())) out.add(new Object[]{t, e.getKey()});
+                }
+                return out;
+            } catch (java.util.ConcurrentModificationException changing) {
+                // the lists were being refreshed at that instant: read them again
+            }
+        }
+        return new ArrayList<>();
+    }
+
+    /** Makes sure the saved lists (recommendations, titles from followed people) are in memory. */
+    static void load(SharedPreferences p) {
+        if (cache.isEmpty()) restore(p);
+    }
+
+    static List<String[]> cached(String key) {
+        return cache.get(key);
+    }
+
+    /** A series was opened in a streaming app from its page: remember when, for the pick-up reminder. */
+    static void started(SharedPreferences p, String[] item) {
+        if (!item[3].startsWith("ts")) return;
+        try {
+            JSONObject all = new JSONObject(p.getString("started", "{}"));
+            all.put(item[3], new JSONArray().put(item[0]).put(item[1]).put(item[2]).put(item[3]).put(item[4])
+                    .put(item.length > 5 ? item[5] : "").put(System.currentTimeMillis()).put(0));
+            p.edit().putString("started", all.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Series started from here two weeks ago or more and not marked watched. Each is offered for three days
+     * from the first time it is shown, then never again.
+     */
+    static List<String[]> unfinished(SharedPreferences p) {
+        List<String[]> out = new ArrayList<>();
+        try {
+            JSONObject all = new JSONObject(p.getString("started", "{}"));
+            long now = System.currentTimeMillis(), day = 24L * 3600_000;
+            boolean changed = false;
+            for (java.util.Iterator<String> it = all.keys(); it.hasNext(); ) {
+                JSONArray t = all.getJSONArray(it.next());
+                long opened = t.getLong(6), nudged = t.getLong(7);
+                if (now - opened < 14 * day || (nudged > 0 && now - nudged > 3 * day)) continue;
+                if ((Library.flags(p, t.getString(3)) & Library.WATCHED) != 0) continue;
+                if (nudged == 0) {
+                    t.put(7, now);
+                    changed = true;
+                }
+                out.add(new String[]{t.getString(0), t.getString(1), t.getString(2), t.getString(3), t.getString(4), t.getString(5)});
+            }
+            if (changed) p.edit().putString("started", all.toString()).apply();
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /** Ten titles for two viewers to vote on: from the top lists, not yet watched or disliked, shuffled. */
+    static List<String[]> matchSet(SharedPreferences p) {
+        List<String[]> pool = new ArrayList<>();
+        List<String> seen = new ArrayList<>();
+        int c = mainCountry(p);
+        for (String[] cat : CATS) {
+            if (!"top".equals(cat[2]) && !"hype".equals(cat[0]) && !"acclaimed".equals(cat[0])) continue;
+            List<String[]> l = list(c, cat);
+            if (l == null) continue;
+            for (String[] t : l) {
+                if (seen.contains(t[3]) || (Library.flags(p, t[3]) & (Library.WATCHED | Library.DISLIKED)) != 0) continue;
+                seen.add(t[3]);
+                pool.add(t);
+            }
+        }
+        java.util.Collections.shuffle(pool);
+        return pool.size() > 10 ? new ArrayList<>(pool.subList(0, 10)) : pool;
+    }
+
+    /** Titles matching a name, most popular first, from every service. Network call: off the main thread. */
+    static List<String[]> search(SharedPreferences p, String words) throws Exception {
+        String cc = COUNTRY_IDS[mainCountry(p)];
+        String q = "query { l: popularTitles(country: " + cc + ", first: 40, sortBy: POPULAR, filter: {searchQuery: "
+                + JSONObject.quote(words) + (kid ? ", ageCertifications: [\"TV-Y\", \"TV-G\", \"G\", \"TV-Y7\"]" : "") + "})"
+                + String.format(NODE, cc) + "}";
+        JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
+                new JSONObject().put("query", q).toString())).getJSONObject("data");
+        return parse(data.getJSONObject("l").getJSONArray("edges"), cc);
+    }
+
+    /**
+     * A handful of titles by name, each with its scores and its poster in one answer:
+     * {title, year, tomato, id, country, imdb, poster address}. Network call: off the main thread.
+     */
+    static List<String[]> lookup(SharedPreferences p, String words) throws Exception {
+        String cc = COUNTRY_IDS[mainCountry(p)];
+        String q = "query { l: popularTitles(country: " + cc + ", first: 8, sortBy: POPULAR, filter: {searchQuery: " + JSONObject.quote(words) + "})"
+                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title originalReleaseYear posterUrl scoring { tomatoMeter imdbScore } } } } } }";
+        JSONArray edges = new JSONObject(post("https://apis.justwatch.com/graphql", new JSONObject().put("query", q).toString()))
+                .getJSONObject("data").getJSONObject("l").getJSONArray("edges");
+        List<String[]> out = new ArrayList<>();
+        for (int i = 0; i < edges.length(); i++) {
+            JSONObject node = edges.getJSONObject(i).getJSONObject("node"), content = node.getJSONObject("content");
+            JSONObject scoring = content.optJSONObject("scoring");
+            out.add(new String[]{content.getString("title"),
+                    content.isNull("originalReleaseYear") ? "" : String.valueOf(content.optInt("originalReleaseYear")),
+                    scoring == null || scoring.isNull("tomatoMeter") ? "" : String.valueOf(scoring.optInt("tomatoMeter")),
+                    node.optString("id"), cc,
+                    scoring == null || scoring.isNull("imdbScore") ? "" : String.format(java.util.Locale.US, "%.1f", scoring.optDouble("imdbScore")),
+                    content.isNull("posterUrl") ? "" : "https://images.justwatch.com" + content.optString("posterUrl").replace("{profile}", "s332").replace("{format}", "webp")});
+        }
+        return out;
+    }
+
+    /** How many titles are fetched for each list on the page, and for a list's own "See all" page. */
+    static final int FULL = 30, SEE_ALL = 60;
+
+    /** The long version of one list in one country, for its "See all" page. Network call: off the main thread. */
+    static List<String[]> full(SharedPreferences p, int c, String[] cat) throws Exception {
+        String cc = COUNTRY_IDS[c];
+        String q = "query { l: popularTitles(country: " + cc + ", first: " + SEE_ALL + ", " + args(p, c, cat) + ")"
+                + String.format(NODE, cc) + "}";
+        JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
+                new JSONObject().put("query", q).toString())).getJSONObject("data");
+        return parse(data.getJSONObject("l").getJSONArray("edges"), cc);
+    }
+
+    private static String post(String address, String body) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+        try {
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(15000);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("User-Agent", "Mozilla/5.0");
+            try (OutputStream o = c.getOutputStream()) {
+                o.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+            try (InputStream in = c.getInputStream()) {
+                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                byte[] b = new byte[4096];
+                for (int n; (n = in.read(b)) > 0; ) buf.write(b, 0, n);
+                return buf.toString("UTF-8");
+            }
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static void save(SharedPreferences p) {
+        try {
+            JSONObject all = new JSONObject();
+            for (Map.Entry<String, List<String[]>> e : cache.entrySet()) {
+                JSONArray arr = new JSONArray();
+                for (String[] t : e.getValue()) arr.put(new JSONArray().put(t[0]).put(t[1]).put(t[2]).put(t[3]).put(t[4]).put(t.length > 5 ? t[5] : ""));
+                all.put(e.getKey(), arr);
+            }
+            p.edit().putString("charts_cache5", all.toString()).putLong("charts_at5", fetchedAt).apply();
+        } catch (Exception e) {
+            Log.w(TAG, "save failed: " + e);
+        }
+    }
+
+    private static void restore(SharedPreferences p) {
+        try {
+            p.edit().remove("charts_cache").remove("charts_at").remove("charts_cache2").remove("charts_at2")
+                    .remove("charts_cache3").remove("charts_at3")
+                    .remove("charts_cache4").remove("charts_at4").apply();   // older formats
+            fetchedAt = p.getLong("charts_at5", 0);
+            JSONObject all = new JSONObject(p.getString("charts_cache5", "{}"));
+            for (java.util.Iterator<String> it = all.keys(); it.hasNext(); ) {
+                String k = it.next();
+                JSONArray arr = all.getJSONArray(k);
+                List<String[]> titles = new ArrayList<>();
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONArray t = arr.getJSONArray(i);
+                    titles.add(new String[]{t.getString(0), t.getString(1), t.getString(2), t.getString(3), t.getString(4), t.optString(5)});
+                }
+                cache.put(k, titles);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "restore failed: " + e);
+        }
+    }
+}

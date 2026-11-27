@@ -1,0 +1,406 @@
+package com.gathin.tvhome;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/** Checks of the launcher's pure logic: they run on the computer, with no TV. `./gradlew testDebugUnitTest` */
+public class LogicTest {
+
+    private static String[] title(String name, String id) {
+        return new String[]{name, "2020", "90", id, "US", "7.5"};
+    }
+
+    @Test
+    public void watchlistCodeRoundTrips() {
+        List<String[]> list = Arrays.asList(title("A", "tm92641"), title("B", "ts20233"), title("C", "tm1"));
+        String code = Taste.code(list, 40);
+        assertTrue(code.startsWith("WN1-"));
+        assertEquals(Arrays.asList("tm92641", "ts20233", "tm1"), Taste.decode(code));
+    }
+
+    @Test
+    public void watchlistCodeForgivesTypingAndRejectsRubbish() {
+        String code = Taste.code(Arrays.asList(title("A", "tm92641"), title("B", "ts20233")), 40);
+        assertEquals(Taste.decode(code), Taste.decode("  " + code.toLowerCase().replace("-", " - ") + " . "));
+        assertTrue(Taste.decode("hello").isEmpty());
+        assertTrue(Taste.decode("").isEmpty());
+        assertTrue(Taste.decode("WN1-").isEmpty());
+    }
+
+    @Test
+    public void watchlistCodeCarriesAtMostForty() {
+        List<String[]> many = new ArrayList<>();
+        for (int i = 1; i <= 70; i++) many.add(title("T" + i, "tm" + (1000 + i)));
+        assertEquals(40, Taste.decode(Taste.code(many, 40)).size());
+    }
+
+    @Test
+    public void shareTextFitsACodeAPhoneCanRead() {
+        List<String[]> many = new ArrayList<>();
+        for (int i = 1; i <= 60; i++) many.add(title("A fairly long film title number " + i, "tm" + (5000 + i)));
+        String text = Taste.shareText("Someone", many);
+        assertTrue(text.getBytes(StandardCharsets.UTF_8).length <= 900);
+        assertTrue(text.contains("WN1-"));
+        Qr qr = Qr.encode(text.getBytes(StandardCharsets.UTF_8), -1);
+        assertNotNull(qr);
+        assertTrue("small enough to scan from a TV", qr.version <= 21);
+    }
+
+    @Test
+    public void joinReadsLikeASentence() {
+        assertEquals("Drama", Taste.join(Arrays.asList("Drama")));
+        assertEquals("Drama and Crime", Taste.join(Arrays.asList("Drama", "Crime")));
+        assertEquals("Drama, Crime and War", Taste.join(Arrays.asList("Drama", "Crime", "War")));
+    }
+
+    @Test
+    public void qrSizesAndStructure() {
+        assertEquals(17, Qr.capacity(1));
+        assertEquals(858, Qr.capacity(20));
+        assertEquals(2953, Qr.capacity(40));
+        assertNull(Qr.encode(new byte[2954], 0));
+        Qr q = Qr.encode("hello".getBytes(StandardCharsets.UTF_8), 0);
+        assertEquals(1, q.version);
+        assertEquals(21, q.size);
+        // The three finder patterns: a dark 3x3 core inside a light ring inside a dark ring.
+        int[][] corners = {{3, 3}, {q.size - 4, 3}, {3, q.size - 4}};
+        for (int[] c : corners) {
+            assertTrue(q.dark[c[1]][c[0]]);
+            assertTrue(!q.dark[c[1]][c[0] + 2] && !q.dark[c[1] + 2][c[0]]);
+            assertTrue(q.dark[c[1]][c[0] + 3] && q.dark[c[1] + 3][c[0]]);
+        }
+        // A known code: "hello", lowest correction, mask 0. The middle row, as the reference library draws it.
+        StringBuilder row = new StringBuilder();
+        for (boolean m : q.dark[10]) row.append(m ? '1' : '0');
+        assertEquals(REFERENCE_ROW_10, row.toString());
+    }
+
+    @Test
+    public void providerNamesAreCleaned() {
+        assertEquals("Alien: Romulus", Xtream.clean("Alien: Romulus (2024) (Tamil) (CAM)"));
+        assertEquals("2024", Xtream.yearIn("Alien: Romulus (2024) (Tamil) (CAM)"));
+        assertEquals("Mad Max: Fury Road", Xtream.clean("EN - Mad Max: Fury Road (2015) 4K"));
+        assertEquals("Inception", Xtream.clean("Inception (2010)"));
+        assertEquals("alienromulus", Xtream.plain("Alien: Romulus"));
+        assertEquals("Tamil  \u00B7  CAM", Xtream.notes("Alien: Romulus (2024) (Tamil) (CAM)"));
+        assertEquals("http://example.com:8080", Xtream.tidy(" example.com:8080/player_api.php?x=1 "));
+        assertEquals("https://example.com", Xtream.tidy("https://example.com/"));
+    }
+
+    @Test
+    public void qualityIsReadFromNames() {
+        assertEquals(3, Xtream.quality("ENGLISH | 4K"));
+        assertEquals(2, Xtream.quality("ENGLISH | FHD 2025"));
+        assertEquals(-1, Xtream.quality("Alien: Romulus (2024) (Tamil) (CAM)"));
+        assertEquals(-1, Xtream.quality("ENGLISH | 2026 CAM"));
+        assertEquals(0, Xtream.quality("Inception (2010)"));
+    }
+
+    @Test
+    public void languageIsReadFromTitlesAndCategories() {
+        assertEquals("tamil", Xtream.language("Alien: Romulus (2024) (Tamil) (CAM)", false));
+        assertEquals("kannada", Xtream.language("The Accountant (2025) (Kannada)", false));
+        assertEquals("", Xtream.language("English Vinglish (2012)", false));            // a word in the title is not a language note
+        assertEquals("", Xtream.language("Inception (2010)", false));
+        assertEquals("english", Xtream.language("ENGLISH | FHD 2025", true));
+        assertEquals("hindi", Xtream.language("ENGLISH | HINDI DUBBED", true));
+        assertEquals("hindi", Xtream.language("NETFLIX | HINDI MOVIES", true));
+        assertEquals("hindi", Xtream.language("INDIAN | FHD 2024", true));
+        assertEquals("bengali", Xtream.language("ZEE BANGLA", true));
+        assertEquals("bengali", Xtream.language("STAR JALSHA", true));
+        assertEquals("tamil", Xtream.language("SUN TAMIL", true));
+        assertEquals("malayalam", Xtream.language("ASIANET", true));
+        assertEquals("urdu", Xtream.language("PAKISTANI DRAMA", true));
+        assertEquals("english", Xtream.language("ENGLISH | NETFLIX", true));
+        assertEquals("", Xtream.language("BLOCKBUSTER", true));
+    }
+
+    static final String REFERENCE_ROW_10 = "011111101000100011111";
+
+    // ---- one name, six films: the Drishyam family as the catalogue lists it ---------------------------------
+
+    private static java.util.List<String[]> drishyam() {
+        java.util.List<String[]> hits = new java.util.ArrayList<>();
+        hits.add(new String[]{"Drishyam", "2015", "64", "tm218052", "US", "8.2", ""});
+        hits.add(new String[]{"Drishyam", "2013", "", "tm179003", "US", "8.4", ""});
+        hits.add(new String[]{"Drishyam: The Conclusion", "2026", "94", "tm3010283", "US", "7.6", ""});
+        hits.add(new String[]{"Drishyam 3", "2026", "60", "tm1940303", "US", "6.5", ""});
+        hits.add(new String[]{"Drishyam 2", "2022", "70", "tm1261499", "US", "8.2", ""});
+        hits.add(new String[]{"Drishyam 2", "2021", "88", "tm990374", "US", "8.4", ""});
+        return hits;
+    }
+
+    private static Xtream.Item film(String name, String year) {
+        Xtream.Item x = new Xtream.Item();
+        x.kind = Xtream.MOVIES;
+        x.clean = name;
+        x.year = year;
+        return x;
+    }
+
+    private static String picked(String name, String year) {
+        String[] h = IptvActivity.pick(film(name, year), name, drishyam());
+        return h == null ? null : h[3];
+    }
+
+    @org.junit.Test
+    public void aFilmAndItsRemakeAYearApartAreNotConfused() {
+        org.junit.Assert.assertEquals("tm990374", picked("Drishyam 2", "2021"));
+        org.junit.Assert.assertEquals("tm1261499", picked("Drishyam 2", "2022"));
+        org.junit.Assert.assertEquals("tm179003", picked("Drishyam", "2013"));
+        org.junit.Assert.assertEquals("tm218052", picked("Drishyam", "2015"));
+    }
+
+    @org.junit.Test
+    public void aYearOutIsAcceptedOnlyWhenNothingHasTheSameYear() {
+        org.junit.Assert.assertNull(picked("Drishyam", "2014"));                    // 2013 and 2015 are both a year away: no guessing
+        org.junit.Assert.assertEquals("tm1940303", picked("Drishyam 3", "2025"));
+        org.junit.Assert.assertNull(picked("Drishyam", "1999"));
+    }
+
+    @org.junit.Test
+    public void aSequelIsNeverTakenForTheFirstFilm() {
+        org.junit.Assert.assertEquals("tm1940303", picked("Drishyam 3", "2026"));
+        org.junit.Assert.assertEquals("tm3010283", picked("Drishyam: The Conclusion", "2026"));
+        // "Drishyam" alone in 2026 could be either 2026 film by subtitle; the numbered one is ruled out, one remains.
+        org.junit.Assert.assertEquals("tm3010283", picked("Drishyam", "2026"));
+        org.junit.Assert.assertNull(picked("Drishyam 2", "2026"));
+    }
+
+    @org.junit.Test
+    public void aLanguageAtTheEndOfANameIsSetAside() {
+        org.junit.Assert.assertEquals("Drishyam", IptvActivity.withoutLanguage("Drishyam Hindi"));
+        org.junit.Assert.assertNull(IptvActivity.withoutLanguage("Drishyam"));
+        org.junit.Assert.assertEquals("tm218052", picked("Drishyam Hindi", "2015"));   // the one 2015 film whose name it extends
+        String[] h = IptvActivity.pick(film("Drishyam Hindi", "2015"), "Drishyam", drishyam());
+        org.junit.Assert.assertEquals("tm218052", h[3]);
+    }
+
+    // ---- moving a setup between TVs: what is locked with a code opens only with that code --------------------
+
+    @org.junit.Test
+    public void aSetupOpensWithItsCodeAndNoOther() throws Exception {
+        byte[] plain = "{\"v\":1,\"test\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] sealed = Transfer.seal("12345678", plain);
+        org.junit.Assert.assertArrayEquals(plain, Transfer.open("12345678", sealed));
+        org.junit.Assert.assertNull(Transfer.open("12345679", sealed));
+        org.junit.Assert.assertNull(Transfer.open("12345678", new byte[10]));
+    }
+
+    @org.junit.Test
+    public void aSetupAlteredOnTheWayIsRefused() throws Exception {
+        byte[] sealed = Transfer.seal("00000042", "the owner's settings".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        sealed[sealed.length - 3] ^= 1;
+        org.junit.Assert.assertNull(Transfer.open("00000042", sealed));
+    }
+
+    @org.junit.Test
+    public void theSameSetupNeverLooksTheSameTwice() throws Exception {
+        byte[] plain = "same".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        org.junit.Assert.assertFalse(java.util.Arrays.equals(Transfer.seal("11112222", plain), Transfer.seal("11112222", plain)));
+        org.junit.Assert.assertEquals("1234 5678", Transfer.spaced("12345678"));
+        org.junit.Assert.assertEquals(8, Transfer.newCode().length());
+    }
+
+    // ---- names and years that are not what they seem ---------------------------------------------------------
+
+    @org.junit.Test
+    public void aTitleInAnotherScriptKeepsItsOwnIdentity() {
+        org.junit.Assert.assertEquals("", Xtream.plain("أبناء الشيطان"));
+        org.junit.Assert.assertFalse(Xtream.identity("أبناء الشيطان").isEmpty());
+        org.junit.Assert.assertNotEquals(Xtream.identity("أبناء الشيطان"), Xtream.identity("احترس من الخط"));
+        org.junit.Assert.assertEquals("drishyam2", Xtream.identity("Drishyam 2"));
+    }
+
+    @org.junit.Test
+    public void aNumberInANameIsNotAlwaysAYear() {
+        org.junit.Assert.assertTrue(Xtream.plausibleYear(1969, 2026));
+        org.junit.Assert.assertTrue(Xtream.plausibleYear(2027, 2026));
+        org.junit.Assert.assertFalse(Xtream.plausibleYear(2048, 2026));
+        org.junit.Assert.assertFalse(Xtream.plausibleYear(13, 2026));
+    }
+
+    // ---- moving apps on the home screen (edit mode) ----------------------------------------------------------
+
+    private static List<String> l(String... a) {
+        return new ArrayList<>(Arrays.asList(a));
+    }
+
+    private static void goes(int[] to, int dock, int index) {
+        assertNotNull(to);
+        assertEquals(dock, to[0]);
+        assertEquals(index, to[1]);
+    }
+
+    @Test
+    public void aTileAtAnEdgeStaysOrCrossesToTheNextRow() {
+        // dock of 4, grid of 14, six to a row
+        assertNull(Order.step(Order.LEFT, true, 0, 4, 14, 6));
+        assertNull(Order.step(Order.RIGHT, true, 3, 4, 14, 6));
+        assertNull(Order.step(Order.UP, true, 2, 4, 14, 6));
+        goes(Order.step(Order.RIGHT, true, 2, 4, 14, 6), 1, 3);
+        assertNull(Order.step(Order.LEFT, false, 0, 4, 14, 6));
+        assertNull(Order.step(Order.RIGHT, false, 13, 4, 14, 6));
+        goes(Order.step(Order.RIGHT, false, 5, 4, 14, 6), 0, 6);     // end of a row: on to the next
+        goes(Order.step(Order.LEFT, false, 6, 4, 14, 6), 0, 5);
+        goes(Order.step(Order.DOWN, false, 5, 4, 14, 6), 0, 11);
+        goes(Order.step(Order.DOWN, false, 11, 4, 14, 6), 0, 13);    // short last row: its end
+        assertNull(Order.step(Order.DOWN, false, 12, 4, 14, 6));
+        goes(Order.step(Order.UP, false, 8, 4, 14, 6), 0, 2);
+    }
+
+    @Test
+    public void aTileCrossesBetweenDockAndGrid() {
+        goes(Order.step(Order.UP, false, 5, 4, 14, 6), 1, 4);        // past the dock's end: its last place
+        goes(Order.step(Order.UP, false, 1, 4, 14, 6), 1, 1);
+        goes(Order.step(Order.DOWN, true, 3, 4, 14, 6), 0, 3);
+        goes(Order.step(Order.DOWN, true, 3, 4, 0, 6), 0, 0);        // an empty grid
+        List<String> pinned = l("a", "b", "c"), order = l();
+        assertTrue(Order.place(pinned, order, l("a", "b", "c"), l("x", "y"), "y", true, 1, 6));
+        assertEquals(l("a", "y", "b", "c"), pinned);
+        assertEquals(l("x"), order);
+        assertTrue(Order.place(pinned, order, l("a", "y", "b", "c"), l("x"), "a", false, 5, 6));
+        assertEquals(l("y", "b", "c"), pinned);
+        assertEquals(l("x", "a"), order);
+    }
+
+    @Test
+    public void aFullDockRefusesAndNothingChanges() {
+        List<String> pinned = l("a", "b"), order = l("x", "y");
+        org.junit.Assert.assertFalse(Order.place(pinned, order, l("a", "b"), l("x", "y"), "x", true, 0, 2));
+        org.junit.Assert.assertFalse(Order.place(pinned, order, l("a"), l("tvhome.folder1"), "tvhome.folder1", true, 0, 6));
+        org.junit.Assert.assertFalse(Order.place(pinned, order, l("a", "b"), l("x", "y"), "gone", false, 0, 6));
+        assertEquals(l("a", "b"), pinned);
+        assertEquals(l("x", "y"), order);
+        assertTrue(Order.place(pinned, order, l("a", "b"), l("x", "y"), "b", true, 0, 2));   // moving inside a full dock is fine
+        assertEquals(l("b", "a"), pinned);
+    }
+
+    @Test
+    public void appsThatAreNotOnScreenKeepTheirPlace() {
+        // "n" is pinned but hidden or not installed just now; "q" likewise in the grid
+        List<String> pinned = l("a", "n", "b", "c"), order = l("x", "q", "y");
+        assertTrue(Order.place(pinned, order, l("a", "b", "c"), l("x", "y", "z"), "c", true, 0, 6));
+        assertEquals(l("c", "a", "n", "b"), pinned);
+        assertEquals(l("x", "q", "y", "z"), order);
+        assertTrue(Order.place(pinned, order, l("c", "a", "b"), l("x", "y", "z"), "x", false, 2, 6));
+        assertEquals(l("y", "z", "x", "q"), order);          // "q" still follows "x"
+        assertEquals(l("c", "a", "n", "b"), pinned);
+    }
+
+    @Test
+    public void everyMoveKeepsEveryAppExactlyOnce() {
+        List<String> dock = l("a", "b", "c"), grid = l("d", "e", "f", "g", "h", "i", "j", "k");
+        List<String> pinned = l("a", "b", "c"), order = l();
+        java.util.Random r = new java.util.Random(7);
+        for (int n = 0; n < 2000; n++) {
+            boolean docked = !dock.isEmpty() && (grid.isEmpty() || r.nextBoolean());
+            int at = r.nextInt(docked ? dock.size() : grid.size());
+            String pkg = (docked ? dock : grid).get(at);
+            int[] to = Order.step(r.nextInt(4), docked, at, dock.size(), grid.size(), 3);
+            if (to == null) continue;
+            if (!Order.place(pinned, order, dock, grid, pkg, to[0] == 1, to[1], 4)) {
+                assertEquals(4, dock.size());
+                continue;
+            }
+            dock = new ArrayList<>(pinned);
+            grid = new ArrayList<>(order);
+            assertEquals(pkg, (to[0] == 1 ? dock : grid).get(to[1]));
+            assertTrue(dock.size() <= 4);
+            List<String> all = new ArrayList<>(dock);
+            all.addAll(grid);
+            java.util.Collections.sort(all);
+            assertEquals(l("a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"), all);
+        }
+    }
+
+    // ---- the selected look: dark words on white -----------------------------------------------------------------
+
+    @Test
+    public void everyColourUsedForWordsReadsOnWhiteOnceInked() {
+        int[] used = {0xFFFFFFFF, 0xE6FFFFFF, 0xC7FFFFFF, 0xB8FFFFFF, 0x99FFFFFF, 0x80FFFFFF, 0x40FFFFFF,
+                0xFFF5C518, 0xFFFF6B5E, 0xFF8FD16A, 0xFF4DA3FF, 0xFF30B158, 0xFFFF6961, 0xFFFFD60A, 0xFF64D2FF, 0xFFFF375F, 0xFF8E8E93};
+        for (int c : used) {
+            assertTrue(Integer.toHexString(c), Ui.readsOnWhite(Ui.inkOf(c)));
+            assertEquals(Ui.inkOf(c), Ui.inkOf(Ui.inkOf(c)));          // inking twice changes nothing
+        }
+        assertEquals(Ui.INK, Ui.inkOf(0xFFFFFFFF));
+        assertEquals(Ui.INK_SOFT, Ui.inkOf(0xB8FFFFFF));
+        org.junit.Assert.assertFalse(Ui.readsOnWhite(0xFFFFFFFF));
+        org.junit.Assert.assertFalse(Ui.readsOnWhite(0xFFF5C518));
+        assertTrue(Ui.readsOnWhite(Ui.INK));
+        // a coloured word keeps a shade of its own colour rather than going black
+        int amber = Ui.inkOf(0xFFF5C518);
+        assertTrue((amber >> 16 & 0xff) > (amber & 0xff) + 40);
+    }
+
+    // ---- the player ---------------------------------------------------------------------------------------------
+
+    @Test
+    public void aRememberedTrackIsFoundAgainByLanguageThenPlace() {
+        assertEquals(1, IptvStore.pickTrack(new String[]{"en", "hi", "ta"}, "hi", 1));
+        assertEquals(2, IptvStore.pickTrack(new String[]{"en", "ta", "hi"}, "hi", 1));     // moved: by language
+        assertEquals(2, IptvStore.pickTrack(new String[]{"hi", "en", "hi"}, "hi", 2));     // two in Hindi: the same place
+        assertEquals(-1, IptvStore.pickTrack(new String[]{"en", "ta"}, "hi", 1));          // gone: the stream's default
+        assertEquals(1, IptvStore.pickTrack(new String[]{"", ""}, "", 1));                 // unnamed tracks: by place
+        assertEquals(-1, IptvStore.pickTrack(new String[]{"en", "hi"}, "", 1));            // unnamed then, named now
+        assertEquals(-1, IptvStore.pickTrack(new String[]{}, "hi", 0));
+    }
+
+    @Test
+    public void aStreamThatFailsSaysWhyInPlainWords() {
+        assertTrue(IptvStore.failWords(2004, 403, false).contains("another screen"));
+        assertTrue(IptvStore.failWords(2004, 404, true).contains("no longer has this channel"));
+        assertTrue(IptvStore.failWords(2001, 0, false).contains("internet"));
+        assertTrue(IptvStore.failWords(4001, 0, false).contains("Version"));
+        org.junit.Assert.assertFalse(IptvStore.failWords(4001, 0, true).contains("Version"));
+        assertTrue(IptvStore.failWords(1000, 0, false).contains("not playing right now"));
+        for (int code : new int[]{1000, 2001, 2004, 3001, 4003}) assertTrue(IptvStore.failWords(code, 0, true).contains("Back: leave"));
+    }
+
+    @Test
+    public void copiesThatReadTheSameAreOfferedOnce() {
+        List<String> labels = Arrays.asList("Hindi · 4K", "Hindi · HD", "Hindi · 4K", "English · HD", "Hindi · HD");
+        assertEquals(Arrays.asList(0, 1, 3), IptvStore.once(labels, 0));
+        assertEquals(Arrays.asList(2, 1, 3), IptvStore.once(labels, 2));      // the copy that is open is the one shown
+        assertEquals(Arrays.asList(0, 4, 3), IptvStore.once(labels, 4));
+        assertEquals(Arrays.asList(0, 1, 3), IptvStore.once(labels, -1));
+        assertEquals(Arrays.asList(0), IptvStore.once(Arrays.asList("Standard", "Standard"), 0));
+    }
+
+    @Test
+    public void aTypedChannelNumberFindsItsChannel() {
+        assertEquals(2, IptvStore.channelAt(new int[]{2, 3, 104, 7}, 104));
+        assertEquals(-1, IptvStore.channelAt(new int[]{2, 3, 104, 7}, 10));
+        assertEquals(-1, IptvStore.channelAt(new int[]{0, 0}, 0));
+        assertEquals(-1, IptvStore.channelAt(new int[]{}, 5));
+    }
+
+    @Test
+    public void anEpisodeKeepsOnlyItsOwnName() {
+        assertEquals("Episode 1", IptvStore.episodeName("Black Doves (Hindi, English, Telugu) S01E01", "Black Doves", 1));
+        assertEquals("The Hunt", IptvStore.episodeName("Brothers - S01 E02 - The Hunt", "Brothers", 2));
+        assertEquals("Little Woody", IptvStore.episodeName("Little Woody", "Brothers", 3));
+        assertEquals("Episode 4", IptvStore.episodeName("", "Brothers", 4));
+        assertEquals("Pilot", IptvStore.episodeName("Lupin [4K] S1E1: Pilot", "Lupin", 1));
+    }
+
+    @Test
+    public void monogramStandsInForAMissingLogo() {
+        assertEquals("RB", IptvStore.monogram("IN: REPUBLIC BHARAT"));
+        assertEquals("ST", IptvStore.monogram("UHD | SPORT TV 1 [PT]"));
+        assertEquals("MU", IptvStore.monogram("MUTV HD"));
+        assertEquals("SS", IptvStore.monogram("Sky Sports Premier League HD"));
+        assertEquals("CN", IptvStore.monogram("US : CNBC HD"));
+        assertEquals("", IptvStore.monogram(""));
+    }
+}

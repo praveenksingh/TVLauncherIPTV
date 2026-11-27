@@ -6,6 +6,13 @@
         <item name="android:windowAnimationStyle">@null</item>
     </style>
 
+    <!-- The IPTV player's window before its first frame: the same near-black its welcome starts from, so the
+         start is one continuous darkness with the mark arriving in it, not black, then another black. -->
+    <style name="Theme.Iptv" parent="Theme.TvHome">
+        <item name="android:windowBackground">@color/iptv_start</item>
+        <item name="android:colorBackground">@color/iptv_start</item>
+    </style>
+
     <!-- Frosted pill, tvOS style. -->
     <!-- Round icon-only variant: 42dp circle, 22dp icon centred by equal padding. -->
     <style name="TopIconButton" parent="TopButton">

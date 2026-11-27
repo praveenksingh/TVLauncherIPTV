@@ -1,0 +1,3062 @@
+package com.gathin.tvhome;
+
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Typeface;
+import android.text.Html;
+import android.text.TextUtils;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The Today page: a full-screen page that lives off the left edge of the home screen. Left from the first app
+ * slides it in; Right or Back slides it out. It can be switched off in the Control Center.
+ *
+ * It is for a glance, not for reading: an hourly weather strip, then the news grouped by country, each country
+ * a set of topic blocks with three headlines. Text only (plus each outlet's small logo), nothing to click.
+ * Up and Down scroll, Play/Pause refreshes, OK or Menu opens Customize.
+ *
+ * Headlines come from each outlet's public RSS feed (titles only). They are fetched in the background, at most
+ * once an hour while the home screen is in use, and kept, so the page opens instantly from what it has.
+ */
+final class Today {
+
+    private static final String TAG = "Today";
+    private static final long MAX_AGE_MS = 60 * 60_000;
+    private static final int PER_BLOCK = 3;
+    /** Headlines kept from each feed: three show in its block, the rest on its own page. */
+    private static final int PER_FEED = 24;
+
+    static final String[] COUNTRIES = {"United States", "India", "United Kingdom", "Canada", "Australia"};
+    static final String[] COUNTRY_IDS = {"us", "in", "uk", "ca", "au"};
+    private static final boolean[] COUNTRY_DEFAULT = {true, true, false, false, false};
+    static final String[] TOPICS = {"Top stories", "World", "Business and markets", "Technology", "Sports",
+            "Entertainment", "Science"};
+    /** One colour per topic, from the system palette. */
+    private static final int[] TOPIC_COLORS = {Ui.RED, Ui.BLUE, Ui.GREEN, Ui.INDIGO, Ui.ORANGE, Ui.PINK, Ui.TEAL};
+    static final String[] TOPIC_IDS = {"top", "world", "business", "tech", "sports", "entertainment", "science"};
+
+    /** SOURCES[country][topic] = choices, each {outlet name, feed address, site (for its logo)}. First is default. */
+    static final String[][][][] SOURCES = {
+            {   // United States
+                    {{"NPR", "https://feeds.npr.org/1001/rss.xml", "npr.org"}, {"BBC News", "https://feeds.bbci.co.uk/news/rss.xml", "bbc.com"},
+                            {"The New York Times", "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml", "nytimes.com"},
+                            {"Financial Times", "https://www.ft.com/rss/home", "ft.com"}},
+                    {{"BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml", "bbc.com"},
+                            {"NYT World", "https://rss.nytimes.com/services/xml/rss/nyt/World.xml", "nytimes.com"},
+                            {"WSJ World", "https://feeds.content.dowjones.io/public/rss/RSSWorldNews", "wsj.com"},
+                            {"FT World", "https://www.ft.com/world?format=rss", "ft.com"}},
+                    {{"CNBC", "https://www.cnbc.com/id/10001147/device/rss/rss.html", "cnbc.com"},
+                            {"CNBC Markets", "https://www.cnbc.com/id/20409666/device/rss/rss.html", "cnbc.com"},
+                            {"WSJ Markets", "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain", "wsj.com"},
+                            {"FT Markets", "https://www.ft.com/markets?format=rss", "ft.com"},
+                            {"NYT Business", "https://rss.nytimes.com/services/xml/rss/nyt/Business.xml", "nytimes.com"}},
+                    {{"The Verge", "https://www.theverge.com/rss/index.xml", "theverge.com"},
+                            {"Ars Technica", "https://feeds.arstechnica.com/arstechnica/index", "arstechnica.com"},
+                            {"NYT Technology", "https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml", "nytimes.com"},
+                            {"WSJ Tech", "https://feeds.content.dowjones.io/public/rss/RSSWSJD", "wsj.com"},
+                            {"FT Technology", "https://www.ft.com/technology?format=rss", "ft.com"}},
+                    {{"ESPN", "https://www.espn.com/espn/rss/news", "espn.com"}},
+                    {{"Variety", "https://variety.com/feed/", "variety.com"}},
+                    {{"NPR Science", "https://feeds.npr.org/1007/rss.xml", "npr.org"},
+                            {"ScienceDaily", "https://www.sciencedaily.com/rss/top/science.xml", "sciencedaily.com"}}},
+            {   // India
+                    {{"The Hindu", "https://www.thehindu.com/news/national/feeder/default.rss", "thehindu.com"},
+                            {"Times of India", "https://timesofindia.indiatimes.com/rssfeedstopstories.cms", "timesofindia.indiatimes.com"},
+                            {"NDTV", "https://feeds.feedburner.com/ndtvnews-top-stories", "ndtv.com"}},
+                    {{"The Hindu", "https://www.thehindu.com/news/international/feeder/default.rss", "thehindu.com"}},
+                    {{"Economic Times Markets", "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms", "economictimes.indiatimes.com"},
+                            {"Economic Times", "https://economictimes.indiatimes.com/rssfeedstopstories.cms", "economictimes.indiatimes.com"}},
+                    {{"Gadgets 360", "https://feeds.feedburner.com/gadgets360-latest", "gadgets360.com"}},
+                    {{"ESPNcricinfo", "https://www.espncricinfo.com/rss/content/story/feeds/0.xml", "espncricinfo.com"},
+                            {"The Hindu", "https://www.thehindu.com/sport/feeder/default.rss", "thehindu.com"}},
+                    {{"Times of India", "https://timesofindia.indiatimes.com/rssfeeds/1081479906.cms", "timesofindia.indiatimes.com"}},
+                    {{"The Hindu", "https://www.thehindu.com/sci-tech/science/feeder/default.rss", "thehindu.com"}}},
+            {   // United Kingdom
+                    {{"BBC News", "https://feeds.bbci.co.uk/news/uk/rss.xml", "bbc.co.uk"}},
+                    {{"BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml", "bbc.co.uk"}},
+                    {{"BBC Business", "https://feeds.bbci.co.uk/news/business/rss.xml", "bbc.co.uk"}},
+                    {{"BBC Technology", "https://feeds.bbci.co.uk/news/technology/rss.xml", "bbc.co.uk"}},
+                    {{"BBC Sport", "https://feeds.bbci.co.uk/sport/rss.xml", "bbc.co.uk"}},
+                    {{"BBC Entertainment", "https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml", "bbc.co.uk"}},
+                    {{"BBC Science", "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml", "bbc.co.uk"}}},
+            {   // Canada
+                    {{"CBC News", "https://www.cbc.ca/webfeed/rss/rss-topstories", "cbc.ca"}},
+                    {{"CBC World", "https://www.cbc.ca/webfeed/rss/rss-world", "cbc.ca"}},
+                    {{"CBC Business", "https://www.cbc.ca/webfeed/rss/rss-business", "cbc.ca"}},
+                    {{"CBC Technology", "https://www.cbc.ca/webfeed/rss/rss-technology", "cbc.ca"}},
+                    {{"CBC Sports", "https://www.cbc.ca/webfeed/rss/rss-sports", "cbc.ca"}},
+                    {{"CBC Arts", "https://www.cbc.ca/webfeed/rss/rss-arts", "cbc.ca"}},
+                    {}},
+            {   // Australia
+                    {{"ABC News", "https://www.abc.net.au/news/feed/51120/rss.xml", "abc.net.au"}},
+                    {},
+                    {{"ABC Business", "https://www.abc.net.au/news/feed/51892/rss.xml", "abc.net.au"}},
+                    {{"ABC Technology", "https://www.abc.net.au/news/feed/2408/rss.xml", "abc.net.au"}},
+                    {{"ABC Sport", "https://www.abc.net.au/news/feed/45924/rss.xml", "abc.net.au"}},
+                    {{"ABC Arts", "https://www.abc.net.au/news/feed/472/rss.xml", "abc.net.au"}},
+                    {}},
+    };
+
+    private static final class Headline {
+        final String title, image;   // image: the story's picture address, or ""
+        final long when;      // 0 when the feed gave no readable date
+
+        Headline(String title, long when, String image) {
+            this.title = title;
+            this.when = when;
+            this.image = image == null ? "" : image;
+        }
+    }
+
+    /** Headlines by feed address. Loaded from disk at start, refreshed in the background, shown from here. */
+    private static final Map<String, List<Headline>> cache = new HashMap<>();
+    private static final Map<String, Bitmap> logos = new HashMap<>();
+    private static long fetchedAt;
+    private static boolean fetching, restored;
+
+    private final MainActivity a;
+    private final float d;
+    private View page;
+    /** A title's page: its wide picture behind the page, and the page's own header (hidden there). */
+    private FrameLayout stage;
+    private Art stagePoster, stageWide;
+    private View stageDim, topBar;
+    private String stageFor = "";
+    /** The IPTV copies of the title on its page, looked up once per title. */
+    private String mineFor = "";
+    private List<Xtream.Item> mineList = new ArrayList<>();
+    private ScrollView scroll;
+    private LinearLayout body;
+    /** Set when a trailer is opened, so the page is still here on the way back. Cleared when it is seen again. */
+    boolean stayOpen;
+    private TextView status;
+    /** The list whose "See all" page is showing ({country, index in Charts.CATS}), or null. */
+    private int[] detail;
+    /** Its long list once fetched (empty when the fetch failed). */
+    private List<String[]> detailList;
+    /** A longer list of headlines being shown: {heading, colour, rows of {Headline, outlet name}}; or null. */
+    private Object[] newsOpen;
+    /** Counts renders, so sections still queued from an older render know to stop. */
+    private int renderGen;
+    /** The title whose page is showing (a list item), or null; and its details once fetched. */
+    private String[] open;
+    private Charts.Info info;
+    private boolean infoFailed;
+    /** {focus index, scroll} of each page underneath the one showing, to return to on Back. */
+    /** The pages under the one showing, oldest first: each is everything needed to show it again (see push). */
+    private final List<Object[]> backs = new ArrayList<>();
+    /** Set for the next render: where to put focus and scroll ({-1, 0} for a page just opened). */
+    private int[] place;
+    /** While set, list rows are built without rank numbers (the viewer's own lists). */
+    private boolean plain;
+    /** True while rendering a page that has just opened (nothing to restore), so it may be built in steps. */
+    private boolean fresh;
+    /** The film and series rows, in page order: the things that can take focus. */
+    private final List<View> items = new ArrayList<>();
+
+    Today(MainActivity activity) {
+        a = activity;
+        d = activity.density;
+    }
+
+    boolean isOpen() {
+        return page != null;
+    }
+
+    /** The two pages this class shows, side by side to the left of the apps: home, then Movies, then News. */
+    static final int MOVIES = 0, NEWS = 1;
+    /** What the two pages are called, on the pages themselves and in the Control Center. */
+    static final String NAME_MOVIES = "Watch Next", NAME_NEWS = "Daily Brief";
+    private int mode = MOVIES;
+
+    /** Lite mode: forgets every saved headline, logo and poster, in memory and on disk. */
+    static void purge(MainActivity a) {
+        cache.clear();
+        logos.clear();
+        posters.clear();
+        fetchedAt = 0;
+        a.prefs().edit().remove("news_cache3").remove("news_at3").apply();
+        File[] files = a.getFilesDir().listFiles();
+        if (files == null) return;
+        for (File f : files) if (f.getName().startsWith("logo_")) f.delete();
+    }
+
+    /** Another profile is now active: its saved headlines are read afresh. */
+    static void reset() {
+        cache.clear();
+        fetchedAt = 0;
+        restored = false;
+    }
+
+    /** The News page is switched on (and Lite mode is off). */
+    static boolean enabled(SharedPreferences p) {
+        return p.getBoolean("today_on", true) && !MainActivity.lite(p);
+    }
+
+    /** The Movies and Series page is switched on (and Lite mode is off). */
+    static boolean moviesOn(SharedPreferences p) {
+        return p.getBoolean("movies_on", true) && !MainActivity.lite(p);
+    }
+
+    /** Opens the page nearest the apps that is switched on; does nothing when both are off. */
+    void show() {
+        SharedPreferences p = a.prefs();
+        if (moviesOn(p)) show(MOVIES, false);
+        else if (enabled(p)) show(NEWS, false);
+    }
+
+    /** Slides from one page to the other. */
+    private void switchTo(int next) {
+        if (page == null) return;
+        // The page being left slides off one side while the other slides in from the opposite side, together.
+        final View old = page;
+        page = null;
+        old.animate().cancel();
+        old.animate().translationX(next == MOVIES ? -a.root.getWidth() : a.root.getWidth())
+                .setDuration(Ui.SLIDE_IN_MS + 80).setInterpolator(new DecelerateInterpolator(2.2f)).withLayer()
+                .withEndAction(() -> ((ViewGroup) a.findViewById(android.R.id.content)).removeView(old)).start();
+        show(next, next == MOVIES);
+    }
+
+    static boolean countryOn(SharedPreferences p, int c) {
+        return p.getBoolean("country_" + COUNTRY_IDS[c], COUNTRY_DEFAULT[c]);
+    }
+
+    static String[] source(SharedPreferences p, int country, int topic) {
+        String[][] choices = SOURCES[country][topic];
+        if (choices.length == 0) return null;
+        return choices[Math.min(p.getInt("src_" + COUNTRY_IDS[country] + "_" + TOPIC_IDS[topic], 0), choices.length - 1)];
+    }
+
+    /** The small logo of an outlet's site, if it has been fetched. */
+    static Bitmap logo(String site) {
+        return logos.get(site);
+    }
+
+    void refresh() {
+        if (page != null) page.invalidate();
+    }
+
+    void show(int which, boolean fromRight) {
+        if (page != null) return;
+        mode = which;
+        detail = null;
+        open = null;
+        newsOpen = null;
+        backs.clear();
+        place = null;
+        FrameLayout root = new FrameLayout(a);
+        page = root;
+        root.setBackground(Frost.page(root));
+
+        // Behind everything: a title's own wide picture, shown only on a title's page (as on the Apple TV app).
+        stage = new FrameLayout(a);
+        stage.setVisibility(View.GONE);
+        stagePoster = new Art(a);
+        stageWide = new Art(a);
+        for (Art v : new Art[]{stagePoster, stageWide}) {
+            v.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            v.setAlpha(0f);
+            stage.addView(v, new FrameLayout.LayoutParams(-1, -1));
+        }
+        View fromLeft = new View(a);
+        fromLeft.setBackground(new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xF2060609, 0xB3060609, 0x00060609}));
+        stage.addView(fromLeft, new FrameLayout.LayoutParams(px(680), -1));
+        View fromBottom = new View(a);
+        fromBottom.setBackground(new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{0xFF060609, 0x99060609, 0x00060609}));
+        stage.addView(fromBottom, new FrameLayout.LayoutParams(-1, px(320), Gravity.BOTTOM));
+        stageDim = new View(a);
+        stageDim.setBackgroundColor(0xEB08080B);
+        stageDim.setAlpha(0f);
+        stage.addView(stageDim, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(stage, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout column = new LinearLayout(a);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(px(60), px(30), px(60), 0);
+        root.addView(column, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout header = new LinearLayout(a);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text(mode == MOVIES ? NAME_MOVIES : NAME_NEWS, 30, 0xFFFFFFFF);
+        title.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        header.addView(title);
+        TextView date = text(new SimpleDateFormat("EEEE d MMMM", Locale.US).format(new Date()).toUpperCase(Locale.US), 11, 0xB3FFFFFF);
+        date.setLetterSpacing(0.16f);
+        date.setPadding(px(16), px(8), 0, 0);
+        date.setSingleLine(true);
+        date.setText("");            // the key hints need the room; the date is on the home screen
+        header.addView(date, new LinearLayout.LayoutParams(0, -2, 1f));
+        status = text("", 11, 0x99FFFFFF);
+        status.setPadding(0, 0, px(10), 0);
+        header.addView(status);
+        header.addView(keyHint(Glyph.KEY_PLAY_PAUSE, "Refresh"));
+        SharedPreferences sp = a.prefs();
+        header.addView(keyHint(Glyph.KEY_OK, "Open"));
+        header.addView(keyHint(Glyph.KEY_MENU, "Customize"));
+        // Which way the neighbouring pages lie.
+        header.addView(keyHint(Glyph.KEY_DPAD, mode == MOVIES ? (enabled(sp) ? "Left: " + NAME_NEWS + "  \u00B7  Right: Apps" : "Right: Apps")
+                : (moviesOn(sp) ? "Right: " + NAME_MOVIES : "Right: Apps")));
+        column.addView(header);
+        topBar = header;
+
+        scroll = new ScrollView(a);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setFocusable(false);
+        scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            if (stage != null && stage.getVisibility() == View.VISIBLE) stageDim.setAlpha(Math.min(1f, y / (float) px(300)));
+            View f = page == null ? null : page.findFocus();
+            if (f != null) f.invalidate();           // lit glass shows what is behind it: redraw it as it moves
+        });
+        // No fading edge: it makes the whole list be drawn into a second surface on every frame, which halved
+        // the scrolling speed on this stick (measured: 32 ms a frame with it).
+        body = new LinearLayout(a);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, px(16), 0, px(48));
+        scroll.addView(body);
+        column.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        // For the screen checker: a page over the home screen, whose rows and buttons light up without growing.
+        root.setTag(R.id.label, UiAudit.PANE_NO_GROW);
+        ((ViewGroup) a.findViewById(android.R.id.content)).addView(root, new FrameLayout.LayoutParams(-1, -1));
+        if (a.nightVeil != null) a.nightVeil.bringToFront();
+        a.setHomeHidden(true, 56);
+        render();
+        update(a, false);          // shows what it has at once; fetches only if that is over an hour old
+        root.setTranslationX(fromRight ? a.root.getWidth() : -a.root.getWidth());
+        // Drawn once into a layer and slid as one piece, like the Control Center: no redraw per frame.
+        root.animate().translationX(0f).setDuration(Ui.SLIDE_IN_MS + 80).setInterpolator(new DecelerateInterpolator(2.2f))
+                .withLayer().start();
+    }
+
+    void close() {
+        if (page == null) return;
+        final View p = page;
+        p.animate().translationX(-a.root.getWidth()).setDuration(Ui.SLIDE_OUT_MS + 40)
+                .setInterpolator(new AccelerateInterpolator(1.3f)).withLayer().withEndAction(() -> {
+                    ((ViewGroup) a.findViewById(android.R.id.content)).removeView(p);
+                    page = null;
+                    a.setHomeHidden(false, 0);
+                }).start();
+    }
+
+    /** Removes the page at once (the launcher is leaving the screen). */
+    void dismissNow() {
+        if (page == null) return;
+        page.animate().cancel();
+        ((ViewGroup) a.findViewById(android.R.id.content)).removeView(page);
+        page = null;
+        a.setHomeHidden(false, 0);
+    }
+
+    /** Called after Customize closes: the choices may have changed, so redraw and fetch anything new. */
+    void reload() {
+        if (page == null) return;
+        render();
+        update(a, true);
+    }
+
+    /** Every key while the page is open. */
+    boolean onKey(KeyEvent e) {
+        if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+        switch (e.getKeyCode()) {
+            // Directions walk the titles while one is on screen; past the last one they scroll the page.
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (!step(View.FOCUS_DOWN)) scroll.smoothScrollBy(0, px(250));
+                break;
+            case KeyEvent.KEYCODE_DPAD_UP:
+                if (!step(View.FOCUS_UP)) scroll.smoothScrollBy(0, -px(250));
+                break;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                // Past the left-most title on the Movies page lies the News page.
+                if (!step(View.FOCUS_LEFT) && e.getRepeatCount() == 0 && mode == MOVIES && detail == null && open == null && newsOpen == null
+                        && enabled(a.prefs())) switchTo(NEWS);
+                break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                if (!step(View.FOCUS_RIGHT) && e.getRepeatCount() == 0 && detail == null && open == null && newsOpen == null) {
+                    if (mode == NEWS && moviesOn(a.prefs())) switchTo(MOVIES);
+                    else close();
+                }
+                break;
+            case KeyEvent.KEYCODE_BACK:
+                if (e.getRepeatCount() > 0) break;
+                if (open != null || detail != null || newsOpen != null) {      // one page back, to where it was
+                    open = null;
+                    newsOpen = null;
+                    detail = null;
+                    place = null;
+                    if (!backs.isEmpty()) pop();
+                    render();
+                } else {
+                    close();
+                }
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+                if (e.getRepeatCount() == 0) {
+                    a.weather.refresh(true);
+                    update(a, true);
+                }
+                break;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+                if (e.getRepeatCount() == 0 && focusedTitle() != null) {
+                    Object tag = focusedTitle().getTag();
+                    if (tag instanceof int[]) openDetail((int[]) tag);
+                    else if (tag instanceof Runnable) ((Runnable) tag).run();
+                    else openTitle((String[]) tag);
+                    break;
+                }
+                if (e.getRepeatCount() > 0) break;
+                // no title in view: OK opens Customize, as Menu does
+            case KeyEvent.KEYCODE_MENU:
+                if (e.getRepeatCount() == 0) a.sheet.show(() -> a.sheet.settingsPage(a.sheet::close), this::reload);
+                break;
+            default:
+                break;
+        }
+        return true;
+    }
+
+    // ---- content ---------------------------------------------------------------------------------
+
+    /** Builds the page from what is known now. */
+    void render() {
+        if (page == null) return;
+        int y = scroll.getScrollY(), focusAt = items.indexOf(page.findFocus());
+        if (place != null) {
+            focusAt = place[0];
+            y = place[1];
+            place = null;
+        }
+        items.clear();
+        body.removeAllViews();
+        renderGen++;
+        fresh = focusAt < 0 && y == 0;
+        if (stage != null) {
+            stage.setVisibility(open != null ? View.VISIBLE : View.GONE);
+            topBar.setVisibility(open != null ? View.GONE : View.VISIBLE);
+            if (open == null) {
+                stageFor = "";
+                stagePoster.setImageDrawable(null);
+                stageWide.setImageDrawable(null);
+                stagePoster.setAlpha(0f);
+                stageWide.setAlpha(0f);
+            }
+            stageDim.setAlpha(0f);
+        }
+        if (open != null) renderTitle();
+        else if (newsOpen != null) renderNews();
+        else if (detail != null) renderDetail();
+        else renderMain();
+        // Focus stays where it was; on a page just opened it starts on the first title (or the first button).
+        if (!items.isEmpty()) {
+            int at = Math.min(items.size() - 1, focusAt);
+            for (int i = 0; at < 0 && i < items.size(); i++) if (items.get(i).getTag() instanceof String[]) at = i;
+            items.get(Math.max(0, at)).requestFocus();
+        }
+        final int toY = y;
+        scroll.scrollTo(0, toY);
+        scroll.post(() -> scroll.scrollTo(0, toY));
+        showStatus();
+    }
+
+    /** The Today page itself: the viewer's lists, the charts, the weather, the news. */
+    private void renderMain() {
+        SharedPreferences p = a.prefs();
+        boolean any = false;
+        if (mode == MOVIES) {
+            // The page is a list of sections. On a page just opened, the first few are built at once and the
+            // rest a frame later, so the slide-in starts without waiting for two hundred rows.
+            final List<Runnable> sections = new ArrayList<>();
+            final java.util.Set<String> seen = new java.util.HashSet<>();     // titles already shown higher up
+
+            // The viewer's own lists and the recommendations drawn from them.
+            final List<String[]> saved = Library.list(p, Library.WATCHLIST), liked = Library.list(p, Library.LIKED),
+                    picks = Charts.picks();
+            final boolean hasPicks = picks != null && !picks.isEmpty();
+            sections.add(() -> {
+                // Search first, then the viewer's own lists, each one press away.
+                LinearLayout top = new LinearLayout(a);
+                top.setPadding(px(2), px(4), 0, 0);
+                TextView find = (TextView) pill("\u2315   Search Watch Next", (Runnable) () -> a.search.show(null, true));
+                find.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                find.setMinWidth(px(250));
+                find.setPadding(px(16), px(7), px(16), px(7));
+                top.setGravity(Gravity.CENTER_VERTICAL);
+                top.addView(find);
+                int[][] lists = {{Library.WATCHLIST}, {Library.LIKED}, {Library.WATCHED}, {Library.DISLIKED}};
+                for (int[] l : lists) {
+                    int count = Library.list(p, l[0]).size();
+                    top.addView(pill(listName(l[0]) + "  " + count, new int[]{-1, l[0]}));
+                }
+                if (Extras.on(p, "x_match") && !Charts.kid) top.addView(pill("Match for two", (Runnable) this::startMatch));
+                body.addView(top);
+                boolean taste = Extras.on(p, "x_taste"), year = Extras.on(p, "x_year"), badges = Extras.on(p, "x_badges"),
+                        share = Extras.on(p, "x_share");
+                if ((taste || year || badges || share) && !Charts.kid) {
+                    // The viewer's own pages (extras): what their marks add up to, and their watchlist to share.
+                    LinearLayout you = new LinearLayout(a);
+                    you.setGravity(Gravity.CENTER_VERTICAL);
+                    you.setPadding(px(2), px(10), 0, 0);
+                    TextView l = text("YOURS", 11, 0xB3FFFFFF);
+                    l.setLetterSpacing(0.14f);
+                    l.setPadding(0, 0, px(12), 0);
+                    you.addView(l);
+                    if (taste) you.addView(pill("Taste profile", new int[]{-7, 0}));
+                    if (year) you.addView(pill(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) + " in review", new int[]{-8, 0}));
+                    if (badges) {
+                        int got = 0;
+                        List<String[]> all = Taste.badges(p);
+                        for (String[] b : all) if (b[3].equals(b[4])) got++;
+                        you.addView(pill("Badges  " + got + " of " + all.size(), new int[]{-7, 1}));
+                    }
+                    if (share) you.addView(pill("Share watchlist", new int[]{-9, 0}));
+                    body.addView(you);
+                }
+                if (Extras.on(p, "x_moods") && !Charts.kid) {
+                    // Mood buttons (an extra): five picks for how the evening feels, new ones on every press.
+                    LinearLayout moods = new LinearLayout(a);
+                    moods.setGravity(Gravity.CENTER_VERTICAL);
+                    moods.setPadding(px(2), px(10), 0, 0);
+                    TextView l = text("IN THE MOOD FOR", 11, 0xB3FFFFFF);
+                    l.setLetterSpacing(0.14f);
+                    l.setPadding(0, 0, px(12), 0);
+                    moods.addView(l);
+                    for (int i = 0; i < Charts.MOODS.length; i++) moods.addView(pill(Charts.MOODS[i][0], new int[]{-3, i}));
+                    body.addView(moods);
+                }
+            });
+            any = true;
+            final List<String[]> newOnes = Extras.on(p, "x_episodes") ? Charts.newEpisodes(p) : new ArrayList<String[]>();
+            final List<String[]> theirs = Extras.on(p, "x_people") ? Charts.cached(Charts.PEOPLE) : null;
+            if (theirs != null && !theirs.isEmpty()) {
+                sections.add(() -> {
+                    heading("FROM PEOPLE YOU FOLLOW", Charts.followed(p).size() + " followed", null);
+                    wide(theirs, 4);
+                });
+            }
+            final List<String[]> left = Extras.on(p, "x_unfinished") ? Charts.unfinished(p) : new ArrayList<String[]>();
+            if (!left.isEmpty()) {
+                sections.add(() -> {
+                    heading("PICK UP AGAIN", "Started a while ago", null);
+                    plain = true;
+                    wide(left, 4);
+                    plain = false;
+                });
+            }
+            if (!newOnes.isEmpty()) {
+                sections.add(() -> {
+                    heading("NEW EPISODES", "Series you follow", null);
+                    plain = true;
+                    wide(newOnes, 4);
+                    plain = false;
+                });
+            }
+            if (!saved.isEmpty() || !liked.isEmpty() || hasPicks) {
+                sections.add(() -> {
+                    List<View> mine = new ArrayList<>();
+                    plain = true;
+                    if (hasPicks) mine.add(listBlock("RECOMMENDED", "Because you like " + p.getString("picks_why", "these"), picks));
+                    mine.add(saved.isEmpty()
+                            ? note("WATCHLIST", "Nothing saved yet. Open a title and choose Watchlist to keep it here.")
+                            : listBlock("WATCHLIST", saved.size() + (saved.size() == 1 ? " title" : " titles"), saved));
+                    if (!liked.isEmpty()) mine.add(listBlock("LIKED", "Your recommendations are drawn from these", liked));
+                    plain = false;
+                    heading("FOR YOU", "Your lists", null);
+                    plain = true;
+                    grid(mine);
+                    plain = false;
+                });
+                any = true;
+            }
+            for (int c0 = 0; c0 < Charts.COUNTRIES.length; c0++) {
+                if (!Charts.countryOn(p, c0)) continue;
+                final int c = c0;
+                seen.clear();
+                // The two long lists first, then the smart picks, then the genres. A title appears once: in the
+                // first list it belongs to.
+                for (int i = 0; i < Charts.CATS.length; i++) {
+                    final String[] cat = Charts.CATS[i];
+                    final int at = i;
+                    if (!"top".equals(cat[2]) || !Charts.shows(p, c, cat)) continue;
+                    any = true;
+                    final List<String[]> shown = pick(Charts.list(c, cat), seen, Charts.TOP_SHOWN);
+                    sections.add(() -> {
+                        heading(cat[1].toUpperCase(Locale.US), Charts.COUNTRIES[c], new int[]{c, at});
+                        wide(shown, 4);
+                    });
+                }
+                for (final String group : new String[]{"kid", "smart", "genre"}) {
+                    final List<Object[]> blocks = new ArrayList<>();
+                    for (int i = 0; i < Charts.CATS.length; i++) {
+                        String[] cat = Charts.CATS[i];
+                        if (!group.equals(cat[2]) || !Charts.shows(p, c, cat)) continue;
+                        blocks.add(new Object[]{cat, i, pick(Charts.list(c, cat), seen, Charts.PER_LIST)});
+                    }
+                    if (blocks.isEmpty()) continue;
+                    any = true;
+                    sections.add(() -> heading("kid".equals(group) ? "FOR " + Profiles.current(a)[1].toUpperCase(Locale.US)
+                            : "smart".equals(group) ? "SMART PICKS" : "GENRES", Charts.COUNTRIES[c], null));
+                    // Two blocks to a section, so each step of the build stays small.
+                    for (int i = 0; i < blocks.size(); i += 2) {
+                        final List<Object[]> pair = blocks.subList(i, Math.min(i + 2, blocks.size()));
+                        final boolean last = i + 2 >= blocks.size();
+                        sections.add(() -> {
+                            List<View> views = new ArrayList<>();
+                            for (Object[] b : pair) views.add(catBlock(c, (String[]) b[0], (Integer) b[1], (List<String[]>) b[2]));
+                            grid(views);
+                            if (!last) body.addView(rule(0x26FFFFFF, 8));
+                        });
+                    }
+                }
+            }
+            if (any) {
+                sections.add(() -> {
+                    TextView credit = text("Lists, scores and where-to-watch links from JustWatch, limited to your services. Yellow: IMDb. "
+                            + "Red or green: Rotten Tomatoes. A title appears once, in the first list it fits.", 9, 0x80FFFFFF);
+                    credit.setPadding(px(2), px(14), 0, px(22));
+                    body.addView(credit);
+                });
+            }
+            int now = fresh ? Math.min(3, sections.size()) : sections.size();
+            for (int i = 0; i < now; i++) sections.get(i).run();
+            if (now < sections.size()) {
+                final int gen = renderGen, from = now;
+                body.postDelayed(new Runnable() {
+                    int at = from;
+
+                    @Override
+                    public void run() {
+                        if (gen != renderGen || page == null) return;        // the page was redrawn or closed meanwhile
+                        for (int n = 0; n < 3 && at < sections.size(); n++) sections.get(at++).run();
+                        if (at < sections.size()) body.post(this);
+                    }
+                }, Ui.SLIDE_IN_MS + 100);
+            }
+        } else {
+            body.addView(weatherStrip());
+            trendingRow(p);
+            keywordRow(p);
+            for (int c = 0; c < COUNTRIES.length; c++) {
+                if (!countryOn(p, c)) continue;
+                List<View> blocks = new ArrayList<>();
+                for (int t = 0; t < TOPICS.length; t++) {
+                    String[] src = source(p, c, t);
+                    if (src == null || !p.getBoolean("topic_" + TOPIC_IDS[t], true)) continue;
+                    blocks.add(block(TOPICS[t], TOPIC_COLORS[t], src));
+                }
+                if (blocks.isEmpty()) continue;
+                any = true;
+                heading("NEWS", COUNTRIES[c]);
+                grid(blocks);
+            }
+            any = true;                          // the weather strip alone is still a page
+        }
+        if (!any) {
+            TextView none = text("Nothing is switched on. Press Menu to choose countries and services.", 14, 0xD9FFFFFF);
+            none.setPadding(px(2), px(28), 0, 0);
+            body.addView(none);
+        }
+    }
+
+    /** A section heading ("NEWS  ·  INDIA": the kind in white, the country quieter) with a rule under it. */
+    private void heading(String kind, String country) {
+        heading(kind, country, null);
+    }
+
+    /** As above, with a "See all" button at the right when `seeAll` ({country, list}) is given. */
+    private void heading(String kind, String country, int[] seeAll) {
+        LinearLayout h = new LinearLayout(a);
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        h.setPadding(px(2), px(26), 0, px(6));
+        // The words sit in their own capsule-sized group: when the heading can be selected, the highlight is
+        // the size of the words, not a band across the page.
+        LinearLayout words = new LinearLayout(a);
+        words.setGravity(Gravity.CENTER_VERTICAL);
+        TextView k = text(kind, 15, 0xFFFFFFFF);
+        k.setLetterSpacing(0.18f);
+        words.addView(k);
+        TextView c = text("  \u00B7  " + country.toUpperCase(Locale.US), 15, 0xA6FFFFFF);
+        c.setLetterSpacing(0.18f);
+        words.addView(c);
+        if (seeAll != null) header(words, seeAll);
+        h.addView(words, new LinearLayout.LayoutParams(-2, -2));
+        body.addView(h);
+        body.addView(rule(0x59FFFFFF, 0));
+    }
+
+    /**
+     * Up to `n` titles of a list that have not been shown higher up the page and are not disliked; the ones
+     * taken are added to `seen`.
+     */
+    private List<String[]> pick(List<String[]> all, java.util.Set<String> seen, int n) {
+        if (all == null) return null;
+        List<String[]> out = new ArrayList<>();
+        SharedPreferences p = a.prefs();
+        for (String[] t : all) {
+            if (out.size() >= n) break;
+            if (seen.contains(t[3]) || (Library.flags(p, t[3]) & Library.DISLIKED) != 0) continue;
+            seen.add(t[3]);
+            out.add(t);
+        }
+        return out;
+    }
+
+    /** A list across the full width, in `columns` equal columns, ranked down each column in turn. */
+    private void wide(List<String[]> titles, int columns) {
+        if (titles == null) {
+            TextView wait = text("Loading\u2026", 13, 0x80FFFFFF);
+            wait.setPadding(px(6), px(12), 0, 0);
+            body.addView(wait);
+            return;
+        }
+        LinearLayout cols = new LinearLayout(a);
+        cols.setPadding(0, px(4), 0, 0);
+        int n = titles.size(), per = (n + columns - 1) / columns;
+        for (int k = 0; k < columns; k++) {
+            cols.addView(ranked("", titles, Math.min(n, k * per), Math.min(n, (k + 1) * per)), new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        body.addView(cols);
+    }
+
+    private static String listName(int flag) {
+        return flag == Library.WATCHLIST ? "Watchlist" : flag == Library.LIKED ? "Liked" : flag == Library.WATCHED ? "Watched" : "Disliked";
+    }
+
+    /** An empty-state block: a name and a line saying how to fill it. */
+    private View note(String name, String what) {
+        LinearLayout c = new LinearLayout(a);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(px(2), px(14), 0, px(6));
+        TextView tn = text(name, 11, 0xF2FFFFFF);
+        tn.setLetterSpacing(0.14f);
+        tn.setPadding(px(6), 0, 0, px(10));
+        c.addView(tn);
+        TextView t = text(what, 13, 0xB3FFFFFF);
+        t.setLineSpacing(0f, 1.3f);
+        t.setPadding(px(6), 0, px(20), 0);
+        c.addView(t);
+        return c;
+    }
+
+    /** One smart or genre list: its name, what it holds, "See all", then its titles in two columns. */
+    private View catBlock(int country, String[] cat, int index, List<String[]> titles) {
+        LinearLayout c = new LinearLayout(a);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(px(2), px(14), 0, px(6));
+        LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tn = text(cat[1].toUpperCase(Locale.US), 11, 0xF2FFFFFF);
+        tn.setLetterSpacing(0.14f);
+        tn.setPadding(0, 0, px(10), 0);
+        head.addView(tn);
+        tn.setSingleLine(true);
+        TextView nt = text(cat[3], 11, 0x99FFFFFF);
+        nt.setSingleLine(true);
+        nt.setEllipsize(TextUtils.TruncateAt.END);
+        nt.setMaxWidth(px(170));          // a long note is cut short, so the heading never crowds out "See all"
+        head.addView(nt);
+        header(head, new int[]{country, index});
+        c.addView(head, new LinearLayout.LayoutParams(-2, -2));
+        if (titles == null) {
+            TextView wait = text("Loading\u2026", 13, 0x80FFFFFF);
+            wait.setPadding(px(6), px(8), 0, 0);
+            c.addView(wait);
+            return c;
+        }
+        int n = titles.size(), half = (n + 1) / 2;
+        LinearLayout cols = new LinearLayout(a);
+        cols.addView(ranked("", titles, 0, half), new LinearLayout.LayoutParams(0, -2, 1f));
+        cols.addView(ranked("", titles, half, n), new LinearLayout.LayoutParams(0, -2, 1f));
+        c.addView(cols);
+        return c;
+    }
+
+    /** Blocks two to a row, a faint rule between rows and between the two columns. */
+    private void grid(List<View> blocks) {
+        for (int i = 0; i < blocks.size(); i += 2) {
+            LinearLayout row = new LinearLayout(a);
+            row.addView(blocks.get(i), new LinearLayout.LayoutParams(0, -2, 1f));
+            View divider = new View(a);
+            divider.setBackgroundColor(0x26FFFFFF);
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(px(1), -1);
+            dl.setMargins(px(24), px(14), px(24), px(6));
+            row.addView(divider, dl);
+            if (i + 1 < blocks.size()) row.addView(blocks.get(i + 1), new LinearLayout.LayoutParams(0, -2, 1f));
+            else if (blocks.size() > 1) row.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
+            else row.removeView(divider);              // a single block takes the full width
+            body.addView(row);
+            if (i + 2 < blocks.size()) body.addView(rule(0x26FFFFFF, 8));
+        }
+    }
+
+    /**
+     * A small label, then titles `from`..`to` of a list: rank, title, Tomatometer. Each row takes focus; OK on
+     * it plays the title's trailer.
+     */
+    private View ranked(String label, List<String[]> titles, int from, int to) {
+        LinearLayout col = new LinearLayout(a);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(0, px(8), px(10), 0);
+        TextView l = text(label, 11, 0x99FFFFFF);
+        l.setLetterSpacing(0.16f);
+        l.setPadding(px(6), 0, 0, px(2));
+        col.addView(l);
+        int n = titles == null ? 0 : Math.min(to, titles.size());
+        for (int i = from; i < n; i++) {
+            final String[] item = titles.get(i);
+            final LinearLayout line = new LinearLayout(a);
+            line.setPadding(px(6), px(3), px(8), px(3));
+            line.setFocusable(true);
+            line.setTag(item);
+            if (!plain) line.addView(text(String.valueOf(i + 1), 13, 0x80FFFFFF), new LinearLayout.LayoutParams(px(22), -2));
+            // Marks from the viewer's lists: watched titles go quiet with a tick; liked and saved ones are flagged.
+            int flags = Library.flags(a.prefs(), item[3]);
+            // (Not in the viewer's own lists, where every row would carry the same mark.) The heart is forced to
+            // its plain text form, so it is drawn in the text colour and not as a red emoji.
+            String marks = plain ? "" : ((flags & Library.WATCHED) != 0 ? "  \u2713" : "")
+                    + ((flags & Library.LIKED) != 0 ? "  \u2665\uFE0E" : "") + ((flags & Library.WATCHLIST) != 0 ? "  +" : "");
+            TextView t = text(item[0] + marks, 13, (flags & Library.WATCHED) != 0 && !plain ? 0x99FFFFFF : 0xFFFFFFFF);
+            t.setMaxLines(2);                     // long titles wrap onto a second line
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            line.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+            if (item.length > 5 && !item[5].isEmpty()) {
+                TextView imdb = text(item[5], 12, 0xFFF5C518);        // IMDb, in its yellow
+                imdb.setPadding(px(8), 0, 0, 0);
+                line.addView(imdb);
+            }
+            if (!item[2].isEmpty()) {
+                // Rotten Tomatoes: red for fresh (60% and up), green for rotten.
+                TextView score = text(item[2] + "%", 12, Integer.parseInt(item[2]) >= 60 ? 0xFFFF7A6B : 0xFFA5D86E);
+                score.setGravity(Gravity.END);
+                score.setMinWidth(px(40));
+                score.setPadding(px(6), 0, 0, 0);
+                line.addView(score);
+            }
+            // Never "no background": going between none and a drawable asks for a layout of the whole page.
+            line.setBackground(clear());
+            line.setOnFocusChangeListener((v, f) -> line.setBackground(f ? lit(line, px(10), Ui.FOCUS) : clear()));
+            items.add(line);
+            col.addView(line);
+        }
+        if (n <= from && from == 0 && !label.isEmpty()) {
+            TextView none = text("Nothing listed", 12, 0x80FFFFFF);
+            none.setPadding(px(6), px(5), 0, 0);
+            col.addView(none);
+        }
+        return col;
+    }
+
+    /**
+     * Makes a list's heading row selectable: OK on it opens the full list. A quiet "See all" at its right end
+     * says so, and the row lights up when focused like a title does.
+     */
+    private void header(final LinearLayout row, Object seeAll) {
+        final TextView more = text("See all  \u203A", 11, 0x99FFFFFF);
+        more.setLetterSpacing(0.06f);
+        more.setPadding(px(12), 0, 0, 0);
+        more.setSingleLine(true);
+        row.addView(more, new LinearLayout.LayoutParams(-2, -2));
+        row.setPadding(px(10), px(6), px(12), px(6));
+        row.setFocusable(true);
+        row.setTag(seeAll);
+        row.setOnFocusChangeListener((v, f) -> {
+            more.setTextColor(f ? 0xFFFFFFFF : 0x99FFFFFF);
+            row.setBackground(f ? lit(row, -1, Ui.FOCUS) : clear());
+        });
+        row.setBackground(clear());
+        items.add(row);
+    }
+
+    /**
+     * The focused look on these pages: lit glass, as in the Control Center. The piece shows the picture behind
+     * it through a lens, with light in `glow` pooled inside and a soft rim. `radiusPx` below zero is a capsule.
+     */
+    private android.graphics.drawable.Drawable lit(View v, float radiusPx, int glow) {
+        return Frost.glass(v, radiusPx, true, glow);
+    }
+
+    /** A small focusable capsule in a block's heading. Its tag says what OK does. */
+    private View pill(String label, Object tag) {
+        final TextView t = text(label, 11, 0xD9FFFFFF);
+        t.setLetterSpacing(0.04f);
+        t.setSingleLine(true);
+        t.setPadding(px(12), px(5), px(12), px(5));
+        t.setFocusable(true);
+        t.setTag(tag);
+        final Runnable paint = () -> {
+            if (t.isFocused()) {
+                t.setBackground(lit(t, -1, Ui.FOCUS));
+                return;
+            }
+            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+            g.setCornerRadius(px(12));
+            g.setColor(0x1FFFFFFF);
+            g.setStroke(px(1), 0x33FFFFFF);
+            t.setBackground(g);
+        };
+        t.setOnFocusChangeListener((v, f) -> paint.run());
+        paint.run();
+        items.add(t);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMarginEnd(px(10));
+        t.setLayoutParams(lp);
+        return t;
+    }
+
+    /** Remembers where this page is, and starts the next one at its top. */
+    private void push() {
+        backs.add(new Object[]{new int[]{items.indexOf(page.findFocus()), scroll.getScrollY()}, open, info, infoFailed,
+                detail, detailList, newsOpen, listTitle, listNote, personName, personId, personRole, personInfo, searched});
+        place = new int[]{-1, 0};
+        // The next page starts clean: a list opened from a title's page is shown instead of that title.
+        open = null;
+        info = null;
+    }
+
+    /** Back: the page underneath returns exactly as it was left. */
+    @SuppressWarnings("unchecked")
+    private void pop() {
+        Object[] s = backs.remove(backs.size() - 1);
+        place = (int[]) s[0];
+        open = (String[]) s[1];
+        info = (Charts.Info) s[2];
+        infoFailed = (Boolean) s[3];
+        detail = (int[]) s[4];
+        detailList = (List<String[]>) s[5];
+        newsOpen = (Object[]) s[6];
+        listTitle = (String) s[7];
+        listNote = (String) s[8];
+        personName = (String) s[9];
+        personId = (String) s[10];
+        personRole = (String) s[11];
+        personInfo = (String[]) s[12];
+        searched = (String) s[13];
+    }
+
+    /** One of the viewer's own lists as a block: a name, a note, then the titles. */
+    private View listBlock(String name, String note, List<String[]> titles) {
+        LinearLayout c = new LinearLayout(a);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(px(2), px(14), 0, px(6));
+        LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tn = text(name, 11, 0xF2FFFFFF);
+        tn.setLetterSpacing(0.14f);
+        tn.setPadding(px(6), 0, px(10), 0);
+        head.addView(tn);
+        TextView nt = text(note, 11, 0x99FFFFFF);
+        nt.setSingleLine(true);
+        nt.setEllipsize(TextUtils.TruncateAt.END);
+        head.addView(nt);
+        c.addView(head);
+        int n = Math.min(titles.size(), Charts.PER_LIST), half = (n + 1) / 2;
+        LinearLayout cols = new LinearLayout(a);
+        cols.addView(ranked("", titles, 0, half), new LinearLayout.LayoutParams(0, -2, 1f));
+        cols.addView(ranked("", titles, half, n), new LinearLayout.LayoutParams(0, -2, 1f));
+        c.addView(cols);
+        return c;
+    }
+
+    /** Opens a title's own page: what it is, the trailer, the viewer's marks, and where to watch it. */
+    /** Opens a title's page straight from the home screen (the Tonight button). */
+    void openTitleNow(String[] item) {
+        if (page == null) show(MOVIES, false);
+        if (page != null) openTitle(item);
+    }
+
+    private void openTitle(final String[] item) {
+        Charts.seenEpisodes(a.prefs(), item[3]);
+        push();
+        open = item;
+        info = null;
+        infoFailed = false;
+        render();
+        Ui.work(() -> {
+            Charts.Info got = null;
+            try {
+                got = Charts.info(item);
+            } catch (Exception e) {
+                Log.w(TAG, "title info failed: " + e);
+            }
+            final Charts.Info result = got;
+            a.runOnUiThread(() -> {
+                if (page == null || open != item) return;
+                info = result;
+                infoFailed = result == null;
+                render();
+            });
+        });
+    }
+
+    /** Switches one of the viewer's marks on a title, redraws, and refreshes the recommendations. */
+    private void mark(int flag) {
+        String people = "";
+        if (info != null) for (String[] who : info.people) people += (people.isEmpty() ? "" : "|") + who[0];
+        Library.toggle(a.prefs(), open, info == null ? "" : info.genreCodes, flag, people, info == null ? 0 : info.minutes);
+        Charts.refreshPicks(a);          // drops the title from the recommendations now, then fetches a fresh list
+        if (Extras.on(a.prefs(), "x_badges") && !Charts.kid) {
+            String earned = Taste.newBadges(a.prefs());
+            if (earned != null) a.notice("Badge earned   \u00B7   " + earned);
+        }
+        render();
+    }
+
+    /** Posters already fetched this session, by address (a handful at most). */
+    private static final Map<String, Bitmap> posters = new HashMap<>();
+
+    /**
+     * Shows a picture in `into` once it has been fetched, decoded no larger than about twice `targetPx` wide so
+     * a large news photo costs no more memory than a thumbnail. Kept for the session (a couple of dozen at most).
+     */
+    private void loadImage(final String address, final ImageView into, final int targetPx) {
+        Bitmap have = posters.get(address);
+        if (have != null) {
+            into.setImageBitmap(have);
+            return;
+        }
+        into.setTag(address);
+        Ui.work(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(10000);
+                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV) tvhome");
+                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                try (InputStream in = c.getInputStream()) {
+                    byte[] chunk = new byte[8192];
+                    for (int n; (n = in.read(chunk)) > 0 && buf.size() < 3_000_000; ) buf.write(chunk, 0, n);
+                } finally {
+                    c.disconnect();
+                }
+                byte[] data = buf.toByteArray();
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                o.inSampleSize = 1;
+                while (o.outWidth / (o.inSampleSize * 2) >= targetPx) o.inSampleSize *= 2;
+                o.inJustDecodeBounds = false;
+                o.inPreferredConfig = Bitmap.Config.RGB_565;
+                final Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                if (b == null) return;
+                a.runOnUiThread(() -> {
+                    if (posters.size() >= 24) posters.clear();
+                    posters.put(address, b);
+                    if (address.equals(into.getTag())) into.setImageBitmap(b);
+                });
+            } catch (Exception e) {
+                Log.w(TAG, "picture failed: " + e);
+            }
+        });
+    }
+
+    /** One score on a title's page: a quiet label and a coloured value. */
+    private void score(LinearLayout row, String label, String value, int color) {
+        if (value == null || value.isEmpty()) return;
+        LinearLayout cell = new LinearLayout(a);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setPadding(0, 0, px(26), 0);
+        TextView l = text(label, 11, 0x99FFFFFF);
+        l.setLetterSpacing(0.14f);
+        cell.addView(l);
+        cell.addView(text(value, 17, color));
+        row.addView(cell);
+    }
+
+    /**
+     * A title's page: its poster, what it is, how it scores, the viewer's buttons, then where to watch it.
+     * The buttons keep their places while the rest loads.
+     */
+    private void renderTitle() {
+        final String[] item = open;
+        final SharedPreferences p = a.prefs();
+        final int flags = Library.flags(p, item[3]);
+        final boolean series = item[3].startsWith("ts");
+
+        // The picture: the catalogue's wide one, the poster (dim) until it comes. Asked for once per title.
+        if (!stageFor.equals(item[3])) {
+            stageFor = item[3];
+            stagePoster.setAlpha(0f);
+            stageWide.setAlpha(0f);
+            stagePoster.setImageDrawable(null);
+            stageWide.setImageDrawable(null);
+            stagePoster.shown = () -> stagePoster.post(() -> stagePoster.animate().alpha(stageWide.getDrawable() == null ? 0.45f : 0f).setDuration(Ui.REVEAL_MS).start());
+            stageWide.shown = () -> stageWide.post(() -> {
+                stageWide.animate().alpha(1f).setDuration(Ui.REVEAL_MS).start();
+                stagePoster.animate().alpha(0f).setDuration(Ui.REVEAL_MS).start();
+            });
+            final String forItem = item[3];
+            Ui.work(() -> {
+                final String wide = Charts.backdrop(item);
+                a.runOnUiThread(() -> {
+                    if (page != null && forItem.equals(stageFor) && !wide.isEmpty()) loadImage(wide, stageWide, px(480));
+                });
+            });
+        }
+        if (info != null && !info.poster.isEmpty() && stagePoster.getDrawable() == null) loadImage(info.poster, stagePoster, px(200));
+
+        // Everything about it at the lower left of the picture, the rest of the page below.
+        LinearLayout hero = new LinearLayout(a);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setGravity(Gravity.BOTTOM);
+        hero.setClipChildren(false);
+        hero.setClipToPadding(false);
+        body.addView(hero, new LinearLayout.LayoutParams(-1, px(430)));
+        TextView name = text(item[0], 34, 0xFFFFFFFF);
+        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setShadowLayer(12f, 0f, 2f, 0x80000000);
+        hero.addView(name, new LinearLayout.LayoutParams(px(620), -2));
+        LinearLayout line1 = new LinearLayout(a);
+        line1.setGravity(Gravity.CENTER_VERTICAL);
+        line1.setPadding(0, px(8), 0, 0);
+        TextView kind = text((series ? "Series" : "Film") + (info != null && !info.genres.isEmpty() ? "   ·   " + info.genres : ""), 13, 0xD9FFFFFF);
+        kind.setSingleLine(true);
+        kind.setEllipsize(TextUtils.TruncateAt.END);
+        line1.addView(kind);
+        if (info != null && !info.age.isEmpty()) line1.addView(Kit.badge(a, info.age));
+        hero.addView(line1, new LinearLayout.LayoutParams(px(640), -2));
+        TextView about = text(info != null && !info.about.isEmpty() ? info.about : info == null && !infoFailed ? "Looking up the story…" : " ", 14, 0xC7FFFFFF);
+        about.setLineSpacing(0f, 1.25f);
+        about.setLines(3);
+        about.setEllipsize(TextUtils.TruncateAt.END);
+        about.setPadding(0, px(10), 0, 0);
+        hero.addView(about, new LinearLayout.LayoutParams(px(580), -2));
+        // Year and length, then the scores in their colours, then how it is doing in the charts.
+        LinearLayout line2 = new LinearLayout(a);
+        line2.setGravity(Gravity.CENTER_VERTICAL);
+        line2.setPadding(0, px(10), 0, 0);
+        TextView facts = text(item[1] + (info != null && info.minutes > 0 ? "   ·   " + info.minutes + " min" : ""), 13, 0xD9FFFFFF);
+        facts.setSingleLine(true);
+        line2.addView(facts);
+        String imdb = info != null && !info.imdb.isEmpty() ? info.imdb : item.length > 5 ? item[5] : "";
+        if (!imdb.isEmpty()) {
+            TextView i = text("IMDb " + imdb, 13, 0xFFF5C518);
+            i.setPadding(px(14), 0, 0, 0);
+            line2.addView(i);
+        }
+        if (!item[2].isEmpty()) {
+            TextView rt = text("RT " + item[2] + "%", 13, Integer.parseInt(item[2]) >= 60 ? 0xFFFF6B5E : 0xFF8FD16A);
+            rt.setPadding(px(12), 0, 0, 0);
+            line2.addView(rt);
+        }
+        if (info != null && info.chartRank > 0) line2.addView(Kit.badge(a, "#" + info.chartRank + " in the charts"));
+        hero.addView(line2, new LinearLayout.LayoutParams(px(660), -2));
+
+        // One wide Play, then round buttons whose names show under the row.
+        LinearLayout acts = new LinearLayout(a);
+        acts.setGravity(Gravity.TOP);
+        acts.setClipChildren(false);
+        acts.setClipToPadding(false);
+        acts.setPadding(px(8), px(20), 0, 0);
+        hero.addView(acts);
+        final TextView hint = null;
+        // Play: on IPTV when the account has it, else the first streaming service installed here, else the trailer.
+        // Asked of the catalogue once per title, not on every redraw (a mark pressed redraws the page).
+        if (!item[3].equals(mineFor)) {
+            mineFor = item[3];
+            mineList = Xtream.matches(a, item[0], item[1], series);
+        }
+        final List<Xtream.Item> mine = mineList;
+        android.content.Intent service = null;
+        String serviceName = "";
+        if (mine.isEmpty() && info != null) {
+            for (String[] offer : info.offers) {
+                if (!"STREAM".equals(offer[1]) || offer[2].isEmpty()) continue;
+                android.content.Intent i = offerIntent(offer[2]);
+                if (opens(i)) {
+                    service = i;
+                    serviceName = offer[0];
+                    break;
+                }
+            }
+        }
+        final android.content.Intent watch = service;
+        final String watchName = serviceName;
+        String playWords = !mine.isEmpty() ? (mine.size() == 1 ? "Play on IPTV" : "On IPTV   ·   " + mine.size() + " versions")
+                : watch != null ? "Watch on " + watchName : "Play trailer";
+        acts.addView(playWide(playWords, () -> {
+            if (!mine.isEmpty()) {
+                stayOpen = true;
+                a.startActivity(new android.content.Intent(a, IptvActivity.class).putExtra("item", mine.get(0).key()));
+            } else if (watch != null) {
+                stayOpen = true;
+                Charts.started(a.prefs(), item);
+                a.vpnGate(a.packageOf(watch), watchName, () -> {
+                    try {
+                        a.startActivity(watch);
+                    } catch (Exception e) {
+                        a.notice("Could not open " + watchName);
+                    }
+                });
+            } else playTrailer(item);
+        }));
+        if (!mine.isEmpty() || watch != null) acts.addView(round(Glyph.TRAILER, "Trailer", hint, () -> playTrailer(item)));
+        boolean on = (flags & Library.WATCHLIST) != 0;
+        acts.addView(round(on ? Glyph.CHECK : Glyph.PLUS, on ? "On watchlist" : "Watchlist", hint, () -> mark(Library.WATCHLIST)));
+        on = (flags & Library.LIKED) != 0;
+        acts.addView(round(on ? Glyph.HEART_FULL : Glyph.HEART, on ? "Liked" : "Like", hint, () -> mark(Library.LIKED)));
+        on = (flags & Library.DISLIKED) != 0;
+        acts.addView(round(on ? Glyph.DONE : Glyph.CROSS, on ? "Disliked" : "Dislike", hint, () -> mark(Library.DISLIKED)));
+        on = (flags & Library.WATCHED) != 0;
+        acts.addView(round(on ? Glyph.DONE : Glyph.EYE, on ? "Watched" : "Mark watched", hint, () -> mark(Library.WATCHED)));
+        if (Extras.on(p, "x_similar") && !Charts.kid) acts.addView(round(Glyph.STACK, "More like this", hint, () -> openFetched(-6, "More like " + item[0],
+                "same kind, sharing its genres, on your services", item, info == null ? "" : info.genreCodes)));
+
+        if (info == null) {
+            TextView wait = text(infoFailed ? "Could not load the details. Press Back and try again." : " ", 13, 0x99FFFFFF);
+            wait.setPadding(0, px(24), 0, 0);
+            body.addView(wait);
+            return;
+        }
+
+        // Where to watch: each service as a card; the ones whose app is not on this stick are listed, quiet.
+        List<String[]> ordered = new ArrayList<>();
+        for (String kindOf : new String[]{"STREAM", "RENT", "BUY"}) {
+            for (int pass = 0; pass < 2; pass++) {
+                for (String[] offer : info.offers) {
+                    if (!offer[1].equals(kindOf)) continue;
+                    boolean here = opens(offer[2].isEmpty() ? null : offerIntent(offer[2]));
+                    if (here == (pass == 0)) ordered.add(offer);
+                }
+            }
+        }
+        rowHeading("Where to Watch");
+        LinearLayout offers = sideways();
+        if (ordered.isEmpty()) {
+            TextView none = text("Not on any service here yet.", 13, 0x99FFFFFF);
+            none.setPadding(0, px(4), 0, px(8));
+            offers.addView(none);
+        }
+        for (final String[] offer : ordered) {
+            final android.content.Intent i = offer[2].isEmpty() ? null : offerIntent(offer[2]);
+            offers.addView(offerCard(offer[0], "STREAM".equals(offer[1]) ? "Included" : "RENT".equals(offer[1]) ? "Rent" : "Buy",
+                    opens(i) ? () -> {
+                        stayOpen = true;
+                        Charts.started(a.prefs(), item);
+                        a.vpnGate(a.packageOf(i), offer[0], () -> {
+                            try {
+                                a.startActivity(i);
+                            } catch (Exception e) {
+                                a.notice("Could not open " + offer[0]);
+                            }
+                        });
+                    } : null));
+        }
+
+        // The people in it, as round faces; their portraits come in one request.
+        if (!Charts.kid && !info.people.isEmpty()) {
+            rowHeading("Cast & Crew");
+            final LinearLayout faces = sideways();
+            final List<String> ids = new ArrayList<>();
+            int n = 0;
+            for (final String[] who : info.people) {
+                if (n++ >= 10) break;
+                boolean follows = Charts.follows(p, who[2]);
+                faces.addView(face(who[0], ("Director".equals(who[1]) ? "Director" : "") + (follows ? ("Director".equals(who[1]) ? "  ·  " : "") + "Following" : ""),
+                        () -> openPerson(who)));
+                ids.add(who.length > 2 ? who[2] : "");
+            }
+            final int mineGen = renderGen;
+            Ui.work(() -> {
+                final Map<String, String> got = Charts.portraits(a.prefs(), ids);
+                a.runOnUiThread(() -> {
+                    if (page == null || mineGen != renderGen) return;
+                    for (int k = 0; k < faces.getChildCount() && k < ids.size(); k++) {
+                        String u = got.get(ids.get(k));
+                        Object ph = faces.getChildAt(k).getTag(R.id.icon);
+                        if (u != null && !u.isEmpty() && ph instanceof Art) loadImage(u, (Art) ph, px(80));
+                    }
+                });
+            });
+        }
+
+        // About: the whole story, and the numbers that did not fit above.
+        rowHeading("About");
+        LinearLayout cards = sideways();
+        List<String> plain = new ArrayList<>();
+        if (!info.age.isEmpty()) plain.add("Rated " + info.age);
+        if (info.minutes > 0) plain.add(info.minutes + " minutes");
+        if (!item[1].isEmpty()) plain.add("Released " + item[1]);
+        if (!info.imdbVotes.isEmpty()) plain.add("IMDb " + imdb + " from " + info.imdbVotes + " votes");
+        if (!info.tmdb.isEmpty()) plain.add("TMDB " + info.tmdb);
+        if (!info.justWatch.isEmpty()) plain.add("JustWatch " + info.justWatch);
+        if (info.daysInTop10 > 0) plain.add(info.daysInTop10 + " days in the top 10");
+        cards.addView(card(item[0], info.about.isEmpty() ? "No story was found for this title." : info.about, px(520)));
+        if (!plain.isEmpty()) cards.addView(card("Details", TextUtils.join("\n", plain), px(260)));
+    }
+
+    // ---- pieces of a title's page --------------------------------------------------------------------
+
+    /** A row heading on a title's page. */
+    private void rowHeading(String words) {
+        TextView h = text(words, 17, 0xD9FFFFFF);
+        h.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        h.setPadding(px(2), px(24), 0, px(8));
+        body.addView(h);
+    }
+
+    /** A row that scrolls sideways inside the page; returns the row to put things in. */
+    private LinearLayout sideways() {
+        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(a);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.setClipChildren(false);
+        hs.setClipToPadding(false);
+        LinearLayout row = new LinearLayout(a);
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
+        row.setPadding(px(2), px(4), px(30), px(8));
+        hs.addView(row);
+        body.addView(hs);
+        return row;
+    }
+
+    /** Quiet glass at rest: a capsule (`radiusPx` < 0) or a card. */
+    private android.graphics.drawable.GradientDrawable rest(float radiusPx) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x30FFFFFF, 0x1CFFFFFF});
+        g.setCornerRadius(radiusPx < 0 ? px(200) : radiusPx);
+        g.setStroke(Math.max(1, px(0.75f)), 0x3DFFFFFF);
+        return g;
+    }
+
+    /** The wide Play of a title's page: a play mark and a few words. */
+    private View playWide(String words, final Runnable press) {
+        final LinearLayout b = new LinearLayout(a);
+        b.setGravity(Gravity.CENTER_VERTICAL);
+        b.setPadding(px(22), 0, px(26), 0);
+        b.setFocusable(true);
+        b.setTag(press);
+        b.setBackground(rest(-1));
+        ImageView mark = new ImageView(a);
+        mark.setImageDrawable(new Glyph(Glyph.PLAY, 0xFFFFFFFF));
+        b.addView(mark, new LinearLayout.LayoutParams(px(18), px(18)));
+        TextView t = text(words, 15, 0xFFFFFFFF);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setSingleLine(true);
+        t.setPadding(px(10), 0, 0, 0);
+        b.addView(t);
+        b.setOnFocusChangeListener((v, f) -> {
+            b.setBackground(f ? lit(b, -1, Ui.FOCUS) : rest(-1));
+            b.animate().scaleX(f ? 1.05f : 1f).scaleY(f ? 1.05f : 1f).setDuration(Ui.FOCUS_MS).start();
+        });
+        items.add(b);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, px(46));
+        lp.setMarginEnd(px(14));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    /**
+     * A round button with a drawn mark and its name always written under it (so Like, Dislike and Watched are
+     * seen and used). The circle is what is selected; it turns white and grows.
+     */
+    private View round(int glyph, final String name, final TextView hint, final Runnable press) {
+        final LinearLayout col = new LinearLayout(a);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.setClipChildren(false);
+        final FrameLayout b = new FrameLayout(a);
+        b.setFocusable(true);
+        b.setTag(press);
+        b.setContentDescription(name);
+        b.setBackground(rest(-1));
+        ImageView im = new ImageView(a);
+        im.setImageDrawable(new Glyph(glyph, 0xFFFFFFFF));
+        b.addView(im, new FrameLayout.LayoutParams(px(20), px(20), Gravity.CENTER));
+        col.addView(b, new LinearLayout.LayoutParams(px(46), px(46)));
+        final TextView caption = text(name, 11, 0x99FFFFFF);
+        caption.setGravity(Gravity.CENTER_HORIZONTAL);
+        caption.setMaxLines(2);
+        caption.setPadding(0, px(7), 0, 0);
+        col.addView(caption, new LinearLayout.LayoutParams(px(70), -2));
+        b.setOnFocusChangeListener((v, f) -> {
+            b.setBackground(f ? lit(b, -1, Ui.FOCUS) : rest(-1));
+            b.animate().scaleX(f ? 1.1f : 1f).scaleY(f ? 1.1f : 1f).setDuration(Ui.FOCUS_MS).start();
+            caption.setTextColor(f ? 0xFFFFFFFF : 0x99FFFFFF);
+        });
+        items.add(b);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMarginEnd(px(4));
+        col.setLayoutParams(lp);
+        return col;
+    }
+
+    /** A service under Where to Watch: its name and how (included, rent, buy). Quiet and not selectable when its app is missing. */
+    private View offerCard(String name, String how, final Runnable press) {
+        final LinearLayout c = new LinearLayout(a);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(px(18), px(12), px(18), px(12));
+        c.setBackground(rest(px(14)));
+        TextView n = text(name, 14, press != null ? 0xFFFFFFFF : 0x80FFFFFF);
+        n.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        n.setSingleLine(true);
+        c.addView(n);
+        TextView h = text(press != null ? how : how + "   ·   app not on this TV", 12, press != null ? 0xA6FFFFFF : 0x73FFFFFF);
+        h.setSingleLine(true);
+        h.setPadding(0, px(2), 0, 0);
+        c.addView(h);
+        if (press != null) {
+            c.setFocusable(true);
+            c.setTag(press);
+            c.setOnFocusChangeListener((v, f) -> {
+                c.setBackground(f ? lit(c, px(14), Ui.FOCUS) : rest(px(14)));
+                c.animate().scaleX(f ? 1.05f : 1f).scaleY(f ? 1.05f : 1f).setDuration(Ui.FOCUS_MS).start();
+            });
+            items.add(c);
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMarginEnd(px(12));
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    /** A person as a round face (initials until the portrait comes), with their name and a second line under it. */
+    private View face(String who, String line, final Runnable press) {
+        final LinearLayout v = Kit.face(a, who, line);
+        final View ring = v.getChildAt(0);
+        v.setFocusable(true);
+        v.setTag(press);
+        v.setOnFocusChangeListener((x, f) -> {
+            ring.setBackground(f ? lit(ring, -1, Ui.FOCUS) : null);       // a white ring round the face
+            ring.animate().scaleX(f ? 1.1f : 1f).scaleY(f ? 1.1f : 1f).setDuration(Ui.FOCUS_MS).start();
+        });
+        items.add(v);
+        return v;
+    }
+
+    /** A card of words under About: a heading and the text. Selectable, so the page can be read to its end. */
+    private View card(String heading, String words, int widthPx) {
+        final LinearLayout c = new LinearLayout(a);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(px(18), px(14), px(18), px(16));
+        c.setFocusable(true);
+        c.setTag((Runnable) () -> { });
+        c.setBackground(rest(px(16)));
+        TextView h = text(heading, 15, 0xFFFFFFFF);
+        h.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        h.setSingleLine(true);
+        h.setEllipsize(TextUtils.TruncateAt.END);
+        c.addView(h);
+        TextView t = text(words, 13, 0xC7FFFFFF);
+        t.setLineSpacing(0f, 1.25f);
+        t.setMaxLines(7);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setPadding(0, px(6), 0, 0);
+        c.addView(t);
+        c.setOnFocusChangeListener((v, f) -> c.setBackground(f ? lit(c, px(16), Ui.FOCUS) : rest(px(16))));
+        items.add(c);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(widthPx, -2);
+        lp.setMarginEnd(px(14));
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    /**
+     * True when a where-to-watch link would open in that service's own app on this stick. A plain web link that
+     * only the browser or Amazon's link helper would take does not count: the app is not installed.
+     */
+    private boolean opens(android.content.Intent i) {
+        if (i == null) return false;
+        android.content.pm.ResolveInfo r = a.getPackageManager().resolveActivity(i, 0);
+        if (r == null || r.activityInfo == null) return false;
+        String pkg = r.activityInfo.packageName;
+        return !"android".equals(pkg) && !"com.amazon.cloud9".equals(pkg) && !"com.amazon.tv.intentsupport".equals(pkg);
+    }
+
+    /** The intent a where-to-watch link stands for, limited to an ordinary activity start; null if unreadable. */
+    private android.content.Intent offerIntent(String link) {
+        try {
+            android.content.Intent i = android.content.Intent.parseUri(link, android.content.Intent.URI_INTENT_SCHEME);
+            i.setComponent(null);
+            i.setSelector(null);
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            return i;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** A capsule button on a title's page. `on` tints it green: the mark it stands for is set. */
+    private View button(String label, final boolean on, Runnable press) {
+        final TextView t = text(label, 13, 0xFFFFFFFF);
+        t.setSingleLine(true);
+        t.setPadding(px(16), px(8), px(16), px(8));
+        t.setFocusable(true);
+        t.setTag(press);
+        final Runnable paint = () -> {
+            if (t.isFocused()) {
+                t.setBackground(lit(t, -1, on ? Ui.GREEN : Ui.FOCUS));
+                return;
+            }
+            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+            g.setCornerRadius(px(20));
+            int tint = Ui.GREEN & 0x00FFFFFF;
+            g.setColor(on ? 0x33000000 | tint : 0x1FFFFFFF);
+            g.setStroke(px(1), on ? 0x80000000 | tint : 0x33FFFFFF);
+            t.setBackground(g);
+        };
+        t.setOnFocusChangeListener((v, f) -> paint.run());
+        paint.run();
+        items.add(t);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMarginEnd(px(10));
+        t.setLayoutParams(lp);
+        return t;
+    }
+
+    /** From the IPTV player: a director's or actor's page, opened on Watch Next. `who` is {name, role, id}. */
+    void openPersonFromOutside(String[] who) {
+        if (who == null || who.length < 3) return;
+        if (page == null) show(MOVIES, false);
+        if (page != null) openPerson(who);
+    }
+
+    /** Opens one of the viewer's own lists (the watchlist, liked, watched) as a page, from anywhere. */
+    void openList(int which) {
+        if (page == null) show(MOVIES, false);
+        if (page != null) openDetail(new int[]{-1, which});
+    }
+
+    /** For checking from a computer: opens one of the viewer's own pages (-7 taste, -8 year, -9 share). */
+    void showOwn(int which, int part) {
+        if (page == null) show(MOVIES, false);
+        if (page != null) openDetail(new int[]{which, part});
+    }
+
+    /** The line at the top of a page: its name in white, a quieter note, and what Back does at the right. */
+    private void pageHead(String kind, String note, String hint) {
+        LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(px(2), px(8), 0, px(10));
+        TextView k = text(kind, 15, 0xFFFFFFFF);
+        k.setLetterSpacing(0.18f);
+        head.addView(k);
+        head.addView(text("  ·  " + note, 13, 0xA6FFFFFF), new LinearLayout.LayoutParams(0, -2, 1f));
+        head.addView(text(hint, 11, 0x99FFFFFF));
+        body.addView(head);
+        body.addView(rule(0x59FFFFFF, 0));
+    }
+
+    /** A small heading inside a page: quiet capitals. */
+    private TextView caption(String s) {
+        TextView l = text(s, 11, 0xB3FFFFFF);
+        l.setLetterSpacing(0.14f);
+        return l;
+    }
+
+    /** A plain sheet of glass behind a group of numbers. */
+    private android.graphics.drawable.Drawable card() {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setCornerRadius(px(14));
+        g.setColor(0x1AFFFFFF);
+        g.setStroke(px(1), 0x2EFFFFFF);
+        return g;
+    }
+
+    /** One number with what it counts under it. */
+    private View stat(String number, String what, int color) {
+        LinearLayout c = new LinearLayout(a);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(px(18), px(12), px(18), px(14));
+        c.setBackground(card());
+        TextView n = text(number, 34, color);
+        n.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        c.addView(n);
+        c.addView(caption(what));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+        lp.setMarginEnd(px(12));
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    /** Genres as bars, longest first: name, a bar in the genre's colour, the count. */
+    private View genreBars(final Map<String, Integer> counts, int most) {
+        LinearLayout col = new LinearLayout(a);
+        col.setOrientation(LinearLayout.VERTICAL);
+        List<String> top = new ArrayList<>();
+        for (String g : Taste.top(counts, 99)) if (!Taste.genreName(g).isEmpty() && top.size() < most) top.add(g);
+        int max = top.isEmpty() ? 1 : Math.max(1, counts.get(top.get(0)));
+        for (String g : top) {
+            LinearLayout row = new LinearLayout(a);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, px(5), 0, px(5));
+            TextView name = text(Taste.genreName(g), 12, 0xE6FFFFFF);
+            row.addView(name, new LinearLayout.LayoutParams(px(96), -2));
+            LinearLayout track = new LinearLayout(a);
+            track.setWeightSum(max);
+            View fill = new View(a);
+            android.graphics.drawable.GradientDrawable bar = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{(Taste.genreColor(g) & 0x00FFFFFF) | 0x80000000, Taste.genreColor(g)});
+            bar.setCornerRadius(px(5));
+            fill.setBackground(bar);
+            track.addView(fill, new LinearLayout.LayoutParams(0, px(10), counts.get(g)));
+            row.addView(track, new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView n = text(String.valueOf(counts.get(g)), 12, 0xCCFFFFFF);
+            n.setGravity(Gravity.END);
+            row.addView(n, new LinearLayout.LayoutParams(px(34), -2));
+            col.addView(row);
+        }
+        return col;
+    }
+
+    /**
+     * The taste profile: a wheel of the genres the viewer favours, a sentence saying the same in words, how
+     * their watching splits, a way out of the habit ("Surprise me"), and the badges earned so far.
+     */
+    private void renderTaste() {
+        final SharedPreferences p = a.prefs();
+        final boolean badgesFirst = detail[1] == 1 && Extras.on(p, "x_badges");
+        pageHead(badgesFirst ? "BADGES" : "TASTE PROFILE", Profiles.current(a)[1], "Back returns");
+        Taste.Stats s = Taste.stats(p, 0);
+        final Map<String, Integer> tastes = Library.tastes(p);
+        List<String> fav = new ArrayList<>(), avoid = new ArrayList<>();
+        for (String g : Taste.top(tastes, 99)) {
+            if (Taste.genreName(g).isEmpty()) continue;
+            if (tastes.get(g) > 0 && fav.size() < 8) fav.add(g);
+            else if (tastes.get(g) < 0) avoid.add(Taste.genreName(g));
+        }
+        if (badgesFirst) renderBadges(p);
+        if (fav.isEmpty()) {
+            TextView none = text("Mark a few titles as liked or watched and your taste takes shape here.", 14, 0xD9FFFFFF);
+            none.setPadding(px(2), px(24), 0, 0);
+            body.addView(none);
+        } else {
+            LinearLayout row = new LinearLayout(a);
+            row.setPadding(0, px(14), 0, 0);
+            String[] names = new String[fav.size()];
+            float[] values = new float[fav.size()];
+            int[] colors = new int[fav.size()];
+            for (int i = 0; i < fav.size(); i++) {
+                names[i] = Taste.genreName(fav.get(i));
+                values[i] = tastes.get(fav.get(i)) / (float) tastes.get(fav.get(0));
+                colors[i] = Taste.genreColor(fav.get(i));
+            }
+            LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(px(430), px(318));
+            wl.setMarginEnd(px(26));
+            row.addView(new Taste.Wheel(a, names, values, colors, fresh), wl);
+            LinearLayout col = new LinearLayout(a);
+            col.setOrientation(LinearLayout.VERTICAL);
+            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+            body.addView(row);
+
+            // The same in words.
+            List<String> lead = new ArrayList<>(Arrays.asList(names).subList(0, Math.min(2, names.length)));
+            String words = "Mostly " + Taste.join(lead) + (names.length > 2 ? ", with a streak of " + names[2] : "") + ".";
+            TextView say = text(words, 24, 0xFFFFFFFF);
+            say.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+            say.setPadding(0, px(8), px(20), 0);
+            col.addView(say);
+            String more = "From " + s.marked + (s.marked == 1 ? " title" : " titles") + " you marked"
+                    + (avoid.isEmpty() ? "" : "   ·   steers clear of " + Taste.join(avoid.subList(0, Math.min(2, avoid.size()))))
+                    + (s.scored > 0 ? "   ·   your likes average " + s.scoreSum / s.scored + "% with critics" : "");
+            TextView sub = text(more, 12, 0xB3FFFFFF);
+            sub.setPadding(0, px(6), px(20), 0);
+            col.addView(sub);
+
+            if (s.watched > 0) {
+                // Films against series, as one bar in two colours.
+                TextView cap = caption("FILMS  " + s.films + "      SERIES  " + s.series);
+                cap.setPadding(0, px(20), 0, px(6));
+                col.addView(cap);
+                LinearLayout split = new LinearLayout(a);
+                for (int i = 0; i < 2; i++) {
+                    int n = i == 0 ? s.films : s.series;
+                    if (n == 0) continue;
+                    View part = new View(a);
+                    android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+                    g.setCornerRadius(px(5));
+                    g.setColor(i == 0 ? Ui.FOCUS : Ui.MINT);
+                    part.setBackground(g);
+                    LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(0, px(10), n);
+                    pl.setMarginEnd(px(4));
+                    split.addView(part, pl);
+                }
+                col.addView(split, new LinearLayout.LayoutParams(px(380), -2));
+            }
+            if (s.decades.size() > 0) {
+                TextView cap = caption("WHEN THEY WERE MADE");
+                cap.setPadding(0, px(18), 0, 0);
+                col.addView(cap);
+                int[] counts = new int[s.decades.size()];
+                String[] labels = new String[counts.length];
+                int i = 0;
+                for (Map.Entry<Integer, Integer> e : s.decades.entrySet()) {
+                    counts[i] = e.getValue();
+                    labels[i++] = e.getKey() + "s";
+                }
+                col.addView(new Taste.Columns(a, counts, labels, Ui.FOCUS), new LinearLayout.LayoutParams(px(Math.min(400, 64 * counts.length)), px(104)));
+            }
+            LinearLayout acts = new LinearLayout(a);
+            acts.setGravity(Gravity.CENTER_VERTICAL);
+            acts.setPadding(0, px(16), 0, 0);
+            acts.addView(button("Surprise me", false, () -> openFetched(-6, "Outside your usual",
+                    "five well-rated titles from genres you rarely pick", null, null)));
+            acts.addView(text("Five good titles from outside your usual genres", 11, 0x99FFFFFF));
+            col.addView(acts);
+        }
+        if (!badgesFirst && Extras.on(p, "x_badges")) renderBadges(p);
+    }
+
+    /** The badges, eight to a row: earned ones lit, the rest showing how far along they are. OK says what it takes. */
+    private void renderBadges(SharedPreferences p) {
+        List<String[]> all = Taste.badges(p);
+        int got = 0;
+        for (String[] b : all) if (b[3].equals(b[4])) got++;
+        if (detail[1] != 1) heading("BADGES", got + " of " + all.size() + " earned", null);
+        int[] tints = {Ui.YELLOW, Ui.ORANGE, Ui.PINK, Ui.PURPLE, Ui.INDIGO, Ui.BLUE, Ui.TEAL, Ui.GREEN};
+        LinearLayout row = null;
+        for (int i = 0; i < all.size(); i++) {
+            final String[] b = all.get(i);
+            if (i % 8 == 0) {
+                row = new LinearLayout(a);
+                row.setPadding(0, px(i == 0 ? 14 : 6), 0, 0);
+                body.addView(row);
+            }
+            final boolean earned = b[3].equals(b[4]);
+            final LinearLayout cell = new LinearLayout(a);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.setPadding(px(4), px(10), px(4), px(10));
+            cell.addView(new Taste.Medal(a, b[2], Integer.parseInt(b[3]) / (float) Integer.parseInt(b[4]), tints[i % tints.length]),
+                    new LinearLayout.LayoutParams(px(62), px(62)));
+            TextView name = text(b[0], 11, earned ? 0xFFFFFFFF : 0xB3FFFFFF);
+            name.setPadding(0, px(7), 0, 0);
+            name.setSingleLine(true);
+            name.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.addView(name);
+            TextView far = text(earned ? "Earned" : b[3] + " of " + b[4], 10, earned ? 0xCCFFFFFF : 0x80FFFFFF);
+            far.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.addView(far);
+            cell.setFocusable(true);
+            cell.setTag((Runnable) () -> a.notice(b[1] + (earned ? "   ·   earned" : "   ·   " + b[3] + " of " + b[4])));
+            cell.setBackground(clear());
+            cell.setOnFocusChangeListener((v, f) -> cell.setBackground(f ? lit(cell, px(14), Ui.FOCUS) : clear()));
+            items.add(cell);
+            row.addView(cell, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        TextView hint = text("Press OK on a badge to see what it takes.", 11, 0x80FFFFFF);
+        hint.setPadding(px(2), px(10), 0, 0);
+        body.addView(hint);
+    }
+
+    /**
+     * The year in review: what was watched this year in numbers, month by month, by genre, with whom, and the
+     * best of it. `detail[1]` is how many years back (0 this year).
+     */
+    private void renderYear() {
+        final SharedPreferences p = a.prefs();
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        final int thisYear = now.get(java.util.Calendar.YEAR), year = thisYear - detail[1];
+        if (p.getLong("marks_since", 0) == 0) p.edit().putLong("marks_since", System.currentTimeMillis()).apply();
+        pageHead(year + " IN REVIEW", Profiles.current(a)[1], "Back returns");
+        Taste.Stats s = Taste.stats(p, year);
+
+        LinearLayout hero = new LinearLayout(a);
+        hero.setGravity(Gravity.BOTTOM);
+        hero.setPadding(px(2), px(6), 0, 0);
+        TextView big = text(String.valueOf(year), 64, 0xFFFFFFFF);
+        big.setTypeface(Typeface.create("sans-serif-thin", Typeface.NORMAL));
+        hero.addView(big);
+        String line = s.watched == 0 ? "Nothing marked as watched " + (detail[1] == 0 ? "yet" : "that year")
+                : (detail[1] == 0 && now.get(java.util.Calendar.MONTH) < java.util.Calendar.DECEMBER ? "so far:  " : "")
+                + s.watched + (s.watched == 1 ? " title" : " titles") + " watched";
+        TextView say = text(line, 18, 0xD9FFFFFF);
+        say.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        say.setPadding(px(18), 0, 0, px(15));
+        hero.addView(say, new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout acts = new LinearLayout(a);
+        acts.setPadding(0, 0, 0, px(12));
+        acts.addView(button(detail[1] == 0 ? "See " + (thisYear - 1) : "See " + thisYear, false, () -> {
+            detail = new int[]{-8, detail[1] == 0 ? 1 : 0};
+            place = new int[]{0, 0};
+            render();
+        }));
+        hero.addView(acts);
+        body.addView(hero);
+        if (s.watched == 0) {
+            TextView none = text("Mark titles as watched and this page fills in: numbers, months, genres, the people in them.", 14, 0xB3FFFFFF);
+            none.setPadding(px(2), px(10), 0, 0);
+            body.addView(none);
+            return;
+        }
+
+        LinearLayout tiles = new LinearLayout(a);
+        tiles.setPadding(0, px(4), 0, 0);
+        tiles.addView(stat(String.valueOf(s.films), s.films == 1 ? "FILM" : "FILMS", 0xFFFFFFFF));
+        tiles.addView(stat(String.valueOf(s.series), "SERIES", 0xFFFFFFFF));
+        if (s.minutes >= 60) tiles.addView(stat(String.valueOf(Math.round(s.minutes / 60f)), "HOURS OF FILM", 0xFFFFFFFF));
+        tiles.addView(stat(String.valueOf(s.liked), "LIKED", Ui.GREEN));
+        tiles.addView(stat(String.valueOf(s.genres.size()), s.genres.size() == 1 ? "GENRE" : "GENRES", 0xFFFFFFFF));
+        body.addView(tiles);
+
+        LinearLayout charts = new LinearLayout(a);
+        charts.setPadding(0, px(14), px(12), 0);
+        LinearLayout left = new LinearLayout(a), right = new LinearLayout(a);
+        for (LinearLayout side : new LinearLayout[]{left, right}) {
+            side.setOrientation(LinearLayout.VERTICAL);
+            side.setPadding(px(18), px(14), px(18), px(12));
+            side.setBackground(card());
+        }
+        left.addView(caption("MONTH BY MONTH"));
+        left.addView(new Taste.Columns(a, s.months, new String[]{"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"}, Ui.FOCUS),
+                new LinearLayout.LayoutParams(-1, px(128)));
+        right.addView(caption("TOP GENRES"));
+        View bars = genreBars(s.genres, 5);
+        bars.setPadding(0, px(8), 0, 0);
+        right.addView(bars);
+        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(0, -1, 1.15f);
+        ll.setMarginEnd(px(12));
+        charts.addView(left, ll);
+        charts.addView(right, new LinearLayout.LayoutParams(0, -1, 1f));
+        body.addView(charts);
+
+        final List<String> who = Taste.top(s.people, 6);
+        if (!who.isEmpty() || !s.first.isEmpty()) {
+            LinearLayout facts = new LinearLayout(a);
+            facts.setOrientation(LinearLayout.VERTICAL);
+            facts.setPadding(px(18), px(14), px(18), px(14));
+            facts.setBackground(card());
+            if (!who.isEmpty()) {
+                facts.addView(caption("THE PEOPLE IN WHAT YOU WATCHED"));
+                StringBuilder names = new StringBuilder();
+                for (String w : who) names.append(names.length() == 0 ? "" : "      ").append(w).append(s.people.get(w) > 1 ? "  ×" + s.people.get(w) : "");
+                TextView people = text(names.toString(), 14, 0xF2FFFFFF);
+                people.setPadding(0, px(6), 0, s.first.isEmpty() ? 0 : px(12));
+                facts.addView(people);
+            }
+            if (!s.first.isEmpty()) {
+                facts.addView(caption("FIRST OF THE YEAR"));
+                TextView first = text(s.first, 14, 0xF2FFFFFF);
+                first.setPadding(0, px(6), 0, 0);
+                facts.addView(first);
+            }
+            LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(-1, -2);
+            fl.topMargin = px(12);
+            fl.setMarginEnd(px(12));
+            body.addView(facts, fl);
+        }
+        heading("THE BEST YOU WATCHED", "by IMDb score", null);
+        plain = true;
+        wide(s.best.size() > 8 ? s.best.subList(0, 8) : s.best, 4);
+        plain = false;
+        TextView since = text("Marks are dated from " + new SimpleDateFormat("d MMMM yyyy", Locale.US).format(new Date(p.getLong("marks_since", 0)))
+                + ". Anything marked before then counts from that day. People and film length are recorded when you mark a title from its own page.", 9, 0x80FFFFFF);
+        since.setPadding(px(2), px(16), px(40), 0);
+        body.addView(since);
+    }
+
+    /** The share page's code, kept while the watchlist is unchanged. */
+    private String shareText = "";
+    private Qr shareQr;
+
+    /**
+     * Share watchlist: a code on screen that a phone's camera reads as plain text (the titles, then a short
+     * code), and a way to bring another TV's list in by entering its code.
+     */
+    private void renderShare() {
+        final SharedPreferences p = a.prefs();
+        final List<String[]> mine = Library.list(p, Library.WATCHLIST);
+        pageHead("SHARE WATCHLIST", mine.size() + (mine.size() == 1 ? " title" : " titles"), "Back returns");
+        final View importer = button("Import a code", false, () -> a.sheet.show(() -> a.sheet.askText("Import a watchlist",
+                "The code, starting WN1", a.sheet::close, code -> {
+                    a.sheet.dismissNow();
+                    importCode(code);
+                }), null));
+        LinearLayout row = new LinearLayout(a);
+        row.setPadding(px(2), px(18), 0, 0);
+        LinearLayout col = new LinearLayout(a);
+        col.setOrientation(LinearLayout.VERTICAL);
+        if (!mine.isEmpty()) {
+            String textNow = Taste.shareText(Profiles.current(a)[1], mine);
+            if (!textNow.equals(shareText)) {
+                shareText = textNow;
+                shareQr = Qr.encode(textNow.getBytes(java.nio.charset.StandardCharsets.UTF_8), -1);
+            }
+            LinearLayout.LayoutParams ql = new LinearLayout.LayoutParams(px(300), px(300));
+            ql.setMarginEnd(px(34));
+            row.addView(new Taste.Code(a, shareQr), ql);
+        }
+        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+        body.addView(row);
+        TextView say = text(mine.isEmpty() ? "Your watchlist is empty" : "Point a phone's camera at the code", 24, 0xFFFFFFFF);
+        say.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        col.addView(say);
+        TextView how = text(mine.isEmpty() ? "Save a few titles and a code appears here for a phone to read. You can still bring in someone else's list: choose Import and enter their code."
+                : "The phone shows your watchlist as plain text, ready to send to anyone. Its last line is a short code: on another TV with this home screen, choose Import and enter it to add the same titles.", 13, 0xD9FFFFFF);
+        how.setLineSpacing(0f, 1.3f);
+        how.setPadding(0, px(10), px(60), 0);
+        col.addView(how);
+        if (!mine.isEmpty()) {
+            TextView cap = caption("THE CODE" + (mine.size() > 40 ? "   ·   YOUR NEWEST 40" : ""));
+            cap.setPadding(0, px(18), 0, px(6));
+            col.addView(cap);
+            TextView code = text(Taste.code(mine, 40), 12, 0xF2FFFFFF);
+            code.setTypeface(Typeface.MONOSPACE);
+            code.setPadding(px(14), px(10), px(14), px(10));
+            code.setBackground(card());
+            LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, -2);
+            cl.setMarginEnd(px(60));
+            col.addView(code, cl);
+        }
+        LinearLayout acts = new LinearLayout(a);
+        acts.setPadding(0, px(18), 0, 0);
+        acts.addView(importer);
+        col.addView(acts);
+        TextView note = text("Nothing leaves this TV until a phone reads the screen. To enter a long code, the Fire TV phone app's keyboard lets you paste it.", 11, 0x80FFFFFF);
+        note.setPadding(0, px(12), px(60), 0);
+        col.addView(note);
+    }
+
+    /** Adds the titles in a watchlist code to this watchlist, leaving out any already watched or saved. */
+    private void importCode(String code) {
+        final List<String> ids = Taste.decode(code);
+        if (ids.isEmpty()) {
+            a.notice("That is not a watchlist code. It starts with WN1.");
+            return;
+        }
+        a.notice("Looking up " + ids.size() + (ids.size() == 1 ? " title…" : " titles…"));
+        Ui.work(() -> {
+            List<String[]> got = null;
+            try {
+                got = Charts.byIds(a.prefs(), ids);
+            } catch (Exception e) {
+                Log.w(TAG, "import failed: " + e);
+            }
+            final List<String[]> found = got;
+            a.runOnUiThread(() -> {
+                if (found == null) {
+                    a.notice("Could not look the titles up. Check the connection and try again.");
+                    return;
+                }
+                SharedPreferences p = a.prefs();
+                int added = 0;
+                for (String[] t : found) {
+                    if ((Library.flags(p, t[3]) & (Library.WATCHLIST | Library.WATCHED)) != 0) continue;
+                    Library.toggle(p, t, t[6], Library.WATCHLIST);
+                    added++;
+                }
+                a.notice(added == 0 ? "Nothing new: those titles are already saved or watched"
+                        : "Added " + added + (added == 1 ? " title" : " titles") + " to your watchlist");
+                if (added > 0) Charts.refreshPicks(a);
+                if (page != null && open == null) render();
+            });
+        });
+    }
+
+    /** For checking from a computer: opens the page of the open title's first listed person. */
+    void showFirstPerson() {
+        if (page == null || open == null || info == null || info.people.isEmpty()) return;
+        String[] who = info.people.get(0);
+        openPerson(who);
+    }
+
+    /** For checking from a computer: starts a two-person match. */
+    void showMatch() {
+        if (page != null) startMatch();
+    }
+
+    /** For checking from a computer: opens a mood's five picks. */
+    void showMood(int which) {
+        if (page != null) openDetail(new int[]{-3, which});
+    }
+
+    /** For checking from a computer: opens the first title's page. */
+    void showFirstTitle() {
+        if (page == null) return;
+        for (View v : items) {
+            if (v.getTag() instanceof String[]) {
+                openTitle((String[]) v.getTag());
+                return;
+            }
+        }
+    }
+
+    /** For checking from a computer: opens the first service's "See all" page. */
+    void showFirstDetail() {
+        if (page != null) openDetail(new int[]{Charts.mainCountry(a.prefs()), 0});
+    }
+
+    private String searched = "";
+    /** A fetched list page (more like this, or a person's titles): its heading, note, and the person if any. */
+    private String listTitle = "", listNote = "", personName = "", personId = "", personRole = "";
+    /** The person whose page is showing: {name, portrait, year of birth, biography}; null until fetched. */
+    private String[] personInfo;
+    /** Two-person match: the ten titles, each viewer's votes, whose turn, where they are, and the stage. */
+    private List<String[]> matchSet = new ArrayList<>();
+    private boolean[][] matchVotes = new boolean[2][10];
+    private int matchWho, matchAt, matchStage;
+
+    /** Opens a list that is fetched now: titles like one (`mode` -6) or a person's titles (-5). */
+    /** Opens a person's own page; `who` is {name, role, id at the source}. */
+    private void openPerson(String[] who) {
+        push();
+        personName = who[0];
+        personId = who[2];
+        personRole = who[1];
+        openFetched(-5, who[0], who[1], null, null, false);
+    }
+
+    private void openFetched(int mode, String heading, String note, String[] like, String likeGenres) {
+        openFetched(mode, heading, note, like, likeGenres, true);
+    }
+
+    private void openFetched(final int mode, String heading, String note, final String[] like, final String likeGenres, boolean push) {
+        if (push) push();
+        final int[] asked = {mode, 0};
+        detail = asked;
+        detailList = null;
+        listTitle = heading;
+        listNote = note;
+        final String person = personId;
+        personInfo = null;
+        render();
+        Ui.work(() -> {
+            List<String[]> got = null;
+            String[] who = null;
+            try {
+                got = mode != -6 ? Charts.byPerson(a.prefs(), person, 60) : like == null ? Charts.surprise(a.prefs())
+                        : Charts.like(a.prefs(), like, likeGenres);
+            } catch (Exception e) {
+                Log.w(TAG, "list failed: " + e);
+            }
+            try {
+                if (mode == -5) who = Charts.person(a.prefs(), person);
+            } catch (Exception e) {
+                Log.w(TAG, "person failed: " + e);
+            }
+            final List<String[]> list = got == null ? new ArrayList<String[]>() : got;
+            final String[] whoIs = who;
+            a.runOnUiThread(() -> {
+                if (page == null || detail != asked) return;
+                personInfo = whoIs;
+                detailList = list;
+                if (open == null) render();
+            });
+        });
+    }
+
+    /**
+     * A person's own page: portrait, name, what they do and when they were born, a short biography, a Follow
+     * button, then their films and their series as separate lists, most popular first.
+     */
+    private void renderPerson() {
+        final SharedPreferences p = a.prefs();
+        LinearLayout top = new LinearLayout(a);
+        top.setPadding(px(2), px(6), 0, 0);
+        ImageView face = new Art(a);
+        face.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        face.setBackgroundColor(0x1FFFFFFF);
+        face.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, android.graphics.Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(10));
+            }
+        });
+        face.setClipToOutline(true);
+        LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(px(132), px(176));
+        fl.setMarginEnd(px(28));
+        top.addView(face, fl);
+        if (personInfo != null && !personInfo[1].isEmpty()) loadImage(personInfo[1], face, px(132));
+        LinearLayout col = new LinearLayout(a);
+        col.setOrientation(LinearLayout.VERTICAL);
+        top.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+        body.addView(top);
+
+        TextView name = text(personInfo != null && !personInfo[0].isEmpty() ? personInfo[0] : personName, 28, 0xFFFFFFFF);
+        name.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        col.addView(name);
+        int films = 0, shows = 0;
+        if (detailList != null) for (String[] t : detailList) if (t[3].startsWith("ts")) shows++; else films++;
+        String facts = personRole + (personInfo != null && !personInfo[2].isEmpty() ? "   \u00B7   born " + personInfo[2] : "")
+                + (detailList == null ? "" : "   \u00B7   " + films + (films == 1 ? " film" : " films") + ", " + shows + " series");
+        TextView meta = text(facts, 13, 0xCCFFFFFF);
+        meta.setPadding(0, px(4), 0, 0);
+        col.addView(meta);
+        // Following a person puts a few of their titles in For You.
+        final boolean on = Charts.follows(p, personId);
+        LinearLayout acts = new LinearLayout(a);
+        acts.setPadding(0, px(14), 0, 0);
+        acts.addView(button(on ? "\u2713  Following" : "+  Follow", on, () -> {
+            Charts.toggleFollow(p, personName, personId);
+            Charts.refreshPeople(a);
+            render();
+        }));
+        col.addView(acts);
+        if (personInfo != null && !personInfo[3].isEmpty()) {
+            TextView about = text(personInfo[3], 13, 0xE6FFFFFF);
+            about.setLineSpacing(0f, 1.3f);
+            about.setMaxLines(4);
+            about.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(px(640), -2);
+            al.topMargin = px(14);
+            col.addView(about, al);
+        }
+        if (detailList == null || detailList.isEmpty()) {
+            TextView wait = text(detailList == null ? "Loading\u2026" : "No titles found here.", 14, 0xB3FFFFFF);
+            wait.setPadding(px(2), px(24), 0, 0);
+            body.addView(wait);
+            return;
+        }
+        for (boolean series : new boolean[]{false, true}) {
+            List<String[]> part = new ArrayList<>();
+            for (String[] t : detailList) if (t[3].startsWith("ts") == series) part.add(t);
+            if (part.isEmpty()) continue;
+            heading(series ? "SERIES" : "FILMS", part.size() + (part.size() == 1 ? " title" : " titles"), null);
+            wide(part, 4);
+        }
+    }
+
+    /** Two-person match: ten titles; each viewer says yes or no; the page then shows what both chose. */
+    private void startMatch() {
+        matchSet = Charts.matchSet(a.prefs());
+        matchVotes = new boolean[2][Math.max(1, matchSet.size())];
+        matchWho = 0;
+        matchAt = 0;
+        matchStage = matchSet.isEmpty() ? 2 : 0;
+        push();
+        detail = new int[]{-4, 0};
+        detailList = null;
+        render();
+    }
+
+    private void vote(boolean yes) {
+        matchVotes[matchWho][matchAt] = yes;
+        if (++matchAt >= matchSet.size()) {
+            matchAt = 0;
+            matchStage = matchWho == 0 ? 1 : 2;          // hand over, or show the result
+            if (matchStage == 2) a.prefs().edit().putInt("match_done", a.prefs().getInt("match_done", 0) + 1).apply();
+        }
+        place = new int[]{0, 0};                          // focus back on Yes for the next title
+        render();
+    }
+
+    private void renderMatch() {
+        LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(px(2), px(8), 0, px(10));
+        TextView k = text("MATCH", 15, 0xFFFFFFFF);
+        k.setLetterSpacing(0.18f);
+        head.addView(k);
+        String where = matchStage == 2 ? "what you both chose" : matchStage == 1 ? "hand over the remote"
+                : (matchWho == 0 ? "first viewer" : "second viewer") + "  \u00B7  " + (matchAt + 1) + " of " + matchSet.size();
+        head.addView(text("  \u00B7  " + where, 13, 0xA6FFFFFF), new LinearLayout.LayoutParams(0, -2, 1f));
+        head.addView(text("Back leaves", 11, 0x99FFFFFF));
+        body.addView(head);
+        body.addView(rule(0x59FFFFFF, 0));
+        LinearLayout acts = new LinearLayout(a);
+        acts.setPadding(px(2), px(22), 0, 0);
+        if (matchStage == 0) {
+            String[] t = matchSet.get(matchAt);
+            TextView name = text(t[0], 30, 0xFFFFFFFF);
+            name.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+            name.setPadding(px(2), px(26), 0, 0);
+            body.addView(name);
+            String facts = t[1] + (t.length > 5 && !t[5].isEmpty() ? "   \u00B7   IMDb " + t[5] : "")
+                    + (t[2].isEmpty() ? "" : "   \u00B7   Rotten Tomatoes " + t[2] + "%") + "   \u00B7   " + (t[3].startsWith("ts") ? "Series" : "Film");
+            TextView meta = text(facts, 14, 0xCCFFFFFF);
+            meta.setPadding(px(2), px(6), 0, 0);
+            body.addView(meta);
+            acts.addView(button("Yes, I'd watch it", false, () -> vote(true)));
+            acts.addView(button("No", false, () -> vote(false)));
+        } else if (matchStage == 1) {
+            TextView msg = text("Now pass the remote. The second viewer votes on the same " + matchSet.size() + " titles, without seeing your answers.", 16, 0xE6FFFFFF);
+            msg.setPadding(px(2), px(26), px(200), 0);
+            body.addView(msg);
+            acts.addView(button("Start", false, () -> {
+                matchWho = 1;
+                matchStage = 0;
+                place = new int[]{0, 0};
+                render();
+            }));
+        } else {
+            List<String[]> both = new ArrayList<>();
+            for (int i = 0; i < matchSet.size(); i++) if (matchVotes[0][i] && matchVotes[1][i]) both.add(matchSet.get(i));
+            acts.addView(button("Ten more", false, () -> {
+                matchSet = Charts.matchSet(a.prefs());
+                matchVotes = new boolean[2][Math.max(1, matchSet.size())];
+                matchWho = 0;
+                matchAt = 0;
+                matchStage = matchSet.isEmpty() ? 2 : 0;
+                place = new int[]{0, 0};
+                render();
+            }));
+            if (both.isEmpty()) {
+                TextView none = text(matchSet.isEmpty() ? "Nothing to vote on yet: the lists are still loading." : "No title got a yes from both of you this time.", 16, 0xE6FFFFFF);
+                none.setPadding(px(2), px(26), 0, 0);
+                body.addView(none);
+            } else {
+                body.addView(acts);
+                acts = null;
+                TextView l = text("BOTH SAID YES", 11, 0xF2FFFFFF);
+                l.setLetterSpacing(0.14f);
+                l.setPadding(px(6), px(22), 0, px(4));
+                body.addView(l);
+                plain = true;
+                wide(both, 2);
+                plain = false;
+            }
+        }
+        if (acts != null) body.addView(acts);
+    }
+
+    /** Opens the "See all" page for a list: its sixty most popular titles, fetched now. */
+    private void openDetail(int[] which) {
+        push();
+        detail = which;
+        detailList = null;
+        if (which[0] == -3) {                    // a mood: five picks, fetched now
+            render();
+            final int[] asked = which;
+            Ui.work(() -> {
+                List<String[]> got = null;
+                try {
+                    got = Charts.mood(a.prefs(), asked[1]);
+                } catch (Exception e) {
+                    Log.w(TAG, "mood failed: " + e);
+                }
+                final List<String[]> list = got == null ? new ArrayList<String[]>() : got;
+                a.runOnUiThread(() -> {
+                    if (page == null || detail != asked) return;
+                    detailList = list;
+                    if (open == null) render();
+                });
+            });
+            return;
+        }
+        if (which[0] < 0) {                      // one of the viewer's own lists: already on the stick
+            detailList = Library.list(a.prefs(), which[1]);
+            render();
+            return;
+        }
+        render();
+        final int[] asked = which;
+        Ui.work(() -> {
+            List<String[]> got = null;
+            try {
+                got = Charts.full(a.prefs(), asked[0], Charts.CATS[asked[1]]);
+            } catch (Exception e) {
+                Log.w(TAG, "full list failed: " + e);
+            }
+            final List<String[]> list = got == null ? new ArrayList<String[]>() : got;
+            a.runOnUiThread(() -> {
+                if (page == null || detail != asked) return;
+                detailList = list;
+                if (open == null) render();
+            });
+        });
+    }
+
+    /** The "See all" page: one list in one country, in four columns. Disliked titles are left out. */
+    private void renderDetail() {
+        if (detail[0] == -4) {
+            renderMatch();
+            return;
+        }
+        if (detail[0] == -5) {
+            renderPerson();
+            return;
+        }
+        if (detail[0] == -7) {
+            renderTaste();
+            return;
+        }
+        if (detail[0] == -8) {
+            renderYear();
+            return;
+        }
+        if (detail[0] == -9) {
+            renderShare();
+            return;
+        }
+        if (detail[0] == -6) {
+            LinearLayout head = new LinearLayout(a);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.setPadding(px(2), px(8), 0, px(10));
+            TextView k = text(listTitle.toUpperCase(Locale.US), 15, 0xFFFFFFFF);
+            k.setLetterSpacing(0.18f);
+            head.addView(k);
+            head.addView(text("  \u00B7  " + listNote, 13, 0xA6FFFFFF), new LinearLayout.LayoutParams(0, -2, 1f));
+            head.addView(text("Back returns", 11, 0x99FFFFFF));
+            body.addView(head);
+            body.addView(rule(0x59FFFFFF, 0));
+            if (detail[0] == -5) {
+                // Following a person puts a few of their titles in For You.
+                final boolean on = Charts.follows(a.prefs(), personId);
+                LinearLayout acts = new LinearLayout(a);
+                acts.setPadding(px(2), px(14), 0, px(4));
+                acts.addView(button(on ? "\u2713  Following" : "+  Follow", on, () -> {
+                    Charts.toggleFollow(a.prefs(), personName, personId);
+                    Charts.refreshPeople(a);
+                    render();
+                }));
+                body.addView(acts);
+            }
+            if (detailList == null || detailList.isEmpty()) {
+                TextView wait = text(detailList == null ? "Loading\u2026" : "Nothing found.", 14, 0xB3FFFFFF);
+                wait.setPadding(px(2), px(20), 0, 0);
+                body.addView(wait);
+                return;
+            }
+            wide(detailList, 4);
+            return;
+        }
+        if (detail[0] == -3) {
+            LinearLayout head = new LinearLayout(a);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.setPadding(px(2), px(8), 0, px(10));
+            TextView k = text(Charts.MOODS[detail[1]][0].toUpperCase(Locale.US), 15, 0xFFFFFFFF);
+            k.setLetterSpacing(0.18f);
+            head.addView(k);
+            head.addView(text("  \u00B7  five picks", 13, 0xA6FFFFFF), new LinearLayout.LayoutParams(0, -2, 1f));
+            head.addView(text("Back, then the button again, for five more", 11, 0x99FFFFFF));
+            body.addView(head);
+            body.addView(rule(0x59FFFFFF, 0));
+            if (detailList == null || detailList.isEmpty()) {
+                TextView wait = text(detailList == null ? "Choosing\u2026" : "Nothing to suggest right now. Press Back and try another mood.", 14, 0xB3FFFFFF);
+                wait.setPadding(px(2), px(20), 0, 0);
+                body.addView(wait);
+                return;
+            }
+            plain = true;
+            wide(detailList, 1);
+            plain = false;
+            return;
+        }
+        if (detail[0] == -2) {
+            // Search results.
+            LinearLayout head = new LinearLayout(a);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.setPadding(px(2), px(8), 0, px(10));
+            TextView k = text("RESULTS", 15, 0xFFFFFFFF);
+            k.setLetterSpacing(0.18f);
+            head.addView(k);
+            head.addView(text("  \u00B7  " + searched, 13, 0xA6FFFFFF), new LinearLayout.LayoutParams(0, -2, 1f));
+            head.addView(text("Back returns", 11, 0x99FFFFFF));
+            body.addView(head);
+            body.addView(rule(0x59FFFFFF, 0));
+            if (detailList == null || detailList.isEmpty()) {
+                TextView wait = text(detailList == null ? "Searching\u2026" : "Nothing found for that. Press Back and try other words.", 14, 0xB3FFFFFF);
+                wait.setPadding(px(2), px(20), 0, 0);
+                body.addView(wait);
+                return;
+            }
+            wide(detailList, 4);
+            return;
+        }
+        if (detail[0] < 0) {
+            // The viewer's own list, newest first, without rank numbers.
+            List<String[]> mine = Library.list(a.prefs(), detail[1]);
+            LinearLayout head = new LinearLayout(a);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.setPadding(px(2), px(8), 0, px(10));
+            TextView k = text(listName(detail[1]).toUpperCase(Locale.US), 15, 0xFFFFFFFF);
+            k.setLetterSpacing(0.18f);
+            head.addView(k);
+            TextView c = text("  \u00B7  " + mine.size() + (mine.size() == 1 ? " title" : " titles"), 13, 0xA6FFFFFF);
+            head.addView(c, new LinearLayout.LayoutParams(0, -2, 1f));
+            head.addView(text("Back returns", 11, 0x99FFFFFF));
+            body.addView(head);
+            body.addView(rule(0x59FFFFFF, 0));
+            if (mine.isEmpty()) {
+                TextView none = text("Nothing here yet. Open a title and use its buttons to add it.", 14, 0xB3FFFFFF);
+                none.setPadding(px(2), px(20), 0, 0);
+                body.addView(none);
+                return;
+            }
+            plain = true;
+            wide(mine, 4);
+            plain = false;
+            return;
+        }
+        String[] cat = Charts.CATS[detail[1]];
+        LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(px(2), px(8), 0, px(10));
+        TextView k = text(cat[1].toUpperCase(Locale.US), 15, 0xFFFFFFFF);
+        k.setLetterSpacing(0.18f);
+        head.addView(k);
+        TextView c = text("  \u00B7  " + Charts.COUNTRIES[detail[0]].toUpperCase(Locale.US) + (cat[3].isEmpty() ? "" : "  \u00B7  " + cat[3]),
+                13, 0xA6FFFFFF);
+        c.setLetterSpacing(0.08f);
+        head.addView(c, new LinearLayout.LayoutParams(0, -2, 1f));
+        head.addView(text("Back returns", 11, 0x99FFFFFF));
+        body.addView(head);
+        body.addView(rule(0x59FFFFFF, 0));
+        if (detailList == null || detailList.isEmpty()) {
+            TextView wait = text(detailList == null ? "Loading\u2026" : "Could not load the list. Press Back and try again.", 14, 0xB3FFFFFF);
+            wait.setPadding(px(2), px(20), 0, 0);
+            body.addView(wait);
+            return;
+        }
+        wide(pick(detailList, new java.util.HashSet<String>(), Charts.SEE_ALL), 4);
+    }
+
+    /** Finds the focused title's trailer and plays it in the YouTube app. */
+    private void playTrailer(final String[] item) {
+        playVideo(item[0] + " " + item[1] + " official trailer", "the trailer for " + item[0]);
+    }
+
+    /** Finds the first video for `words` and plays it in the YouTube app; `what` names it while it is looked up. */
+    private void playVideo(final String words, String what) {
+        if (status != null) status.setText("Finding " + what + "\u2026");
+        Ui.work(() -> {
+            final String address = Charts.youtube(words);
+            a.runOnUiThread(() -> {
+                showStatus();
+                if (page == null) return;
+                stayOpen = true;                     // come back to this list after the trailer
+                if (!Charts.openYouTube(a, address) && status != null) status.setText("YouTube is not installed");
+            });
+        });
+    }
+
+    /** The title that has focus, if it is on screen (not scrolled away). */
+    private View focusedTitle() {
+        View f = page == null ? null : page.findFocus();
+        if (f == null || f.getTag() == null) return null;
+        return f.getLocalVisibleRect(new android.graphics.Rect()) ? f : null;
+    }
+
+    /** Moves focus to the next title in a direction; false when there is none that way. */
+    private boolean step(int direction) {
+        View f = focusedTitle();
+        if (f == null) return false;
+        View next = f.focusSearch(direction);
+        if (next == null || next.getTag() == null) return false;
+        next.requestFocus();
+        return true;
+    }
+
+    private View rule(int color, int topDp) {
+        View v = new View(a);
+        v.setBackgroundColor(color);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, px(1));
+        lp.topMargin = px(topDp);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    /** One topic from one outlet: logo, topic and outlet name, then three headlines with how long ago. */
+    private View block(final String topic, final int color, final String[] src) {
+        LinearLayout c = new LinearLayout(a);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(px(2), px(14), 0, px(6));
+        LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        // Each topic has its own colour: a bar in front of its name, so the eye finds a topic by colour.
+        View bar = new View(a);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(px(2));
+        bar.setBackground(bg);
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(px(4), px(18));
+        bl.setMarginEnd(px(8));
+        head.addView(bar, bl);
+        head.addView(logoView(src[2], src[0], 18));
+        TextView tn = text(topic.toUpperCase(Locale.US), 11, color | 0x00404040);      // the colour, lightened
+        tn.setLetterSpacing(0.14f);
+        tn.setPadding(px(8), 0, px(10), 0);
+        head.addView(tn);
+        head.addView(text(src[0], 11, 0x99FFFFFF));
+        LinearLayout top = new LinearLayout(a);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(head, new LinearLayout.LayoutParams(-2, -2));
+        c.addView(top);
+        final List<Headline> items = cache.get(src[1]);
+        if (items != null && items.size() > PER_BLOCK) {
+            // The heading is selectable: OK opens everything this outlet has on the topic.
+            final List<Object[]> rows = new ArrayList<>();
+            for (Headline h : items) rows.add(new Object[]{h, src[0]});
+            header(head, (Runnable) () -> openNews(topic + "  \u00B7  " + src[0], color, rows));
+        }
+        // The outlet on YouTube: its live or latest broadcast on this topic.
+        View tube = pill("\u25B6  YouTube", (Runnable) () -> playVideo(src[0] + " " + topic + " news live", src[0] + " on YouTube"));
+        ((LinearLayout.LayoutParams) tube.getLayoutParams()).setMarginStart(px(10));
+        top.addView(tube);
+        if (items == null) {
+            TextView wait = text("Loading\u2026", 13, 0x80FFFFFF);
+            wait.setPadding(0, px(8), 0, 0);
+            c.addView(wait);
+            return c;
+        }
+        for (int i = 0; i < Math.min(PER_BLOCK, items.size()); i++) {
+            Headline h = items.get(i);
+            LinearLayout line = new LinearLayout(a);
+            line.setPadding(0, px(i == 0 ? 10 : 8), 0, 0);
+            // The lead story is larger and carries its picture when the feed has one.
+            if (i == 0 && !h.image.isEmpty()) {
+                ImageView pic = new Art(a);
+                pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                pic.setBackgroundColor(0x1FFFFFFF);
+                pic.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override
+                    public void getOutline(View v, android.graphics.Outline o) {
+                        o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(8));
+                    }
+                });
+                pic.setClipToOutline(true);
+                LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(px(118), px(74));
+                pl.setMarginEnd(px(14));
+                line.addView(pic, pl);
+                loadImage(h.image, pic, px(118));
+            }
+            TextView t = text(h.title, i == 0 ? 16 : 13, i == 0 ? 0xFFFFFFFF : 0xE6FFFFFF);
+            t.setMaxLines(i == 0 ? 3 : 2);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            t.setLineSpacing(0f, 1.15f);
+            line.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView ago = text(ago(h.when), 11, 0x99FFFFFF);
+            ago.setPadding(px(10), px(3), 0, 0);
+            line.addView(ago);
+            c.addView(line);
+        }
+        if (items.isEmpty()) {
+            TextView none = text("Could not load", 12, 0x80FFFFFF);
+            none.setPadding(0, px(8), 0, 0);
+            c.addView(none);
+        }
+        return c;
+    }
+
+    private static final java.util.Set<String> COMMON = new java.util.HashSet<>(java.util.Arrays.asList((
+            "this that with from what when where which will says said news live watch here more your they their have "
+            + "into about could would should first year years week today after before over under than then them these those "
+            + "back down some most best just like make made still also amid dies dead killed plan plans deal talks house "
+            + "white north south east west world state states united city national president government court police "
+            + "monday tuesday wednesday thursday friday saturday sunday january february march april june july august "
+            + "september october november december review reviews video photos opinion analysis update updates report").split(" ")));
+
+    /**
+     * What the outlets are all covering right now: names that appear in headlines from at least two different
+     * feeds and three different stories. Nothing is configured; it follows the news. Each is a button that
+     * opens every headline mentioning it.
+     */
+    private void trendingRow(SharedPreferences p) {
+        Map<String, List<Object[]>> hits = new HashMap<>();
+        Map<String, java.util.Set<String>> feeds = new HashMap<>();
+        java.util.Set<String> lower = new java.util.HashSet<>(), seenTitles = new java.util.HashSet<>();
+        Pattern word = Pattern.compile("[A-Za-z][A-Za-z\\u2019']{3,}");
+        for (int c = 0; c < COUNTRIES.length; c++) {
+            if (!countryOn(p, c)) continue;
+            for (int t = 0; t < TOPICS.length; t++) {
+                String[] src = source(p, c, t);
+                List<Headline> items = src == null || !p.getBoolean("topic_" + TOPIC_IDS[t], true) ? null : cache.get(src[1]);
+                if (items == null) continue;
+                for (Headline h : items) {
+                    if (!seenTitles.add(h.title)) continue;
+                    java.util.Set<String> inThis = new java.util.HashSet<>();
+                    Matcher m = word.matcher(h.title);
+                    while (m.find()) {
+                        String w = m.group().replace("\u2019s", "").replace("'s", "");
+                        if (Character.isLowerCase(w.charAt(0))) {
+                            lower.add(w.toLowerCase(Locale.US));         // seen in lower case somewhere: an ordinary word
+                            continue;
+                        }
+                        if (w.length() < 4 || COMMON.contains(w.toLowerCase(Locale.US)) || !inThis.add(w)) continue;
+                        if (!hits.containsKey(w)) {
+                            hits.put(w, new ArrayList<Object[]>());
+                            feeds.put(w, new java.util.HashSet<String>());
+                        }
+                        hits.get(w).add(new Object[]{h, src[0]});
+                        feeds.get(w).add(src[1]);
+                    }
+                }
+            }
+        }
+        List<String> names = new ArrayList<>();
+        for (String w : hits.keySet()) {
+            if (hits.get(w).size() >= 3 && feeds.get(w).size() >= 2 && !lower.contains(w.toLowerCase(Locale.US))) names.add(w);
+        }
+        if (names.isEmpty()) return;
+        final Map<String, List<Object[]>> found = hits;
+        java.util.Collections.sort(names, (x, y) -> found.get(y).size() - found.get(x).size());
+        LinearLayout row = new LinearLayout(a);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(px(2), px(22), 0, 0);
+        TextView l = text("IN THE NEWS NOW", 11, 0xF2FFFFFF);
+        l.setLetterSpacing(0.14f);
+        l.setPadding(0, 0, px(14), 0);
+        row.addView(l);
+        for (int i = 0; i < Math.min(7, names.size()); i++) {
+            final String name = names.get(i);
+            final List<Object[]> rows = found.get(name);
+            row.addView(pill(name + "  " + rows.size(), (Runnable) () -> openNews("In the news: " + name, Ui.CYAN, rows)));
+        }
+        body.addView(row);
+    }
+
+    /** The n-th headline across the feeds switched on, as {headline, outlet}; null when there are none yet. */
+    static String[] headline(SharedPreferences p, int n) {
+        List<String[]> all = new ArrayList<>();
+        for (int c = 0; c < COUNTRIES.length; c++) {
+            if (!countryOn(p, c)) continue;
+            for (int t = 0; t < TOPICS.length; t++) {
+                String[] src = source(p, c, t);
+                List<Headline> items = src == null || !p.getBoolean("topic_" + TOPIC_IDS[t], true) ? null : cache.get(src[1]);
+                if (items != null && !items.isEmpty()) all.add(new String[]{items.get(0).title, src[0]});
+            }
+        }
+        return all.isEmpty() ? null : all.get(Math.abs(n) % all.size());
+    }
+
+    /** The subjects the viewer follows (Customize, "My keywords"). */
+    static List<String> keywords(SharedPreferences p) {
+        List<String> out = new ArrayList<>();
+        for (String w : p.getString("news_keywords", "").split(",")) if (!w.trim().isEmpty()) out.add(w.trim());
+        return out;
+    }
+
+    /** One button per keyword the viewer follows, with how many headlines mention it now. */
+    private void keywordRow(SharedPreferences p) {
+        List<String> words = keywords(p);
+        if (words.isEmpty()) return;
+        LinearLayout row = new LinearLayout(a);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(px(2), px(12), 0, 0);
+        TextView l = text("MY TOPICS", 11, 0xF2FFFFFF);
+        l.setLetterSpacing(0.14f);
+        l.setPadding(0, 0, px(14), 0);
+        row.addView(l);
+        java.util.Set<String> seenTitles = new java.util.HashSet<>();
+        final List<Object[]> all = new ArrayList<>();
+        for (int c = 0; c < COUNTRIES.length; c++) {
+            if (!countryOn(p, c)) continue;
+            for (int t = 0; t < TOPICS.length; t++) {
+                String[] src = source(p, c, t);
+                List<Headline> items = src == null || !p.getBoolean("topic_" + TOPIC_IDS[t], true) ? null : cache.get(src[1]);
+                if (items == null) continue;
+                for (Headline h : items) if (seenTitles.add(h.title)) all.add(new Object[]{h, src[0]});
+            }
+        }
+        for (final String w : words) {
+            final List<Object[]> rows = new ArrayList<>();
+            // Whole words only, any case: "AI" must not match "said".
+            Pattern find = Pattern.compile("(?i)(?<![A-Za-z])" + Pattern.quote(w) + "(?![A-Za-z])");
+            for (Object[] r : all) if (find.matcher(((Headline) r[0]).title).find()) rows.add(r);
+            if (rows.isEmpty()) {
+                TextView none = text(w + "  0", 11, 0x80FFFFFF);
+                none.setPadding(px(12), px(5), px(12), px(5));
+                row.addView(none);
+            } else {
+                row.addView(pill(w + "  " + rows.size(), (Runnable) () -> openNews("My topic: " + w, Ui.GREEN, rows)));
+            }
+        }
+        body.addView(row);
+    }
+
+    /** Opens a longer list of headlines: an outlet's whole feed on a topic, or every story on a subject. */
+    private void openNews(String heading, int color, List<Object[]> rows) {
+        push();
+        newsOpen = new Object[]{heading, color, rows};
+        render();
+    }
+
+    /** A longer list of headlines in two columns: picture when there is one, headline, outlet and age. */
+    private void renderNews() {
+        int color = (Integer) newsOpen[1];
+        List<Object[]> rows = (List<Object[]>) newsOpen[2];
+        LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(px(2), px(8), 0, px(10));
+        View bar = new View(a);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(px(2));
+        bar.setBackground(bg);
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(px(4), px(20));
+        bl.setMarginEnd(px(10));
+        head.addView(bar, bl);
+        TextView k = text(((String) newsOpen[0]).toUpperCase(Locale.US), 15, 0xFFFFFFFF);
+        k.setLetterSpacing(0.16f);
+        head.addView(k, new LinearLayout.LayoutParams(0, -2, 1f));
+        head.addView(text(rows.size() + " headlines  \u00B7  Back returns", 11, 0x99FFFFFF));
+        body.addView(head);
+        body.addView(rule(0x59FFFFFF, 0));
+        LinearLayout cols = new LinearLayout(a);
+        LinearLayout[] col = {new LinearLayout(a), new LinearLayout(a)};
+        for (int i = 0; i < 2; i++) {
+            col[i].setOrientation(LinearLayout.VERTICAL);
+            col[i].setPadding(i == 0 ? 0 : px(24), 0, i == 0 ? px(24) : 0, 0);
+            cols.addView(col[i], new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        int half = (rows.size() + 1) / 2;
+        for (int i = 0; i < rows.size(); i++) {
+            Headline h = (Headline) rows.get(i)[0];
+            LinearLayout line = new LinearLayout(a);
+            line.setPadding(px(2), px(14), 0, 0);
+            if (!h.image.isEmpty() && i % half < 6) {            // pictures for the first few of each column
+                ImageView pic = new Art(a);
+                pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                pic.setBackgroundColor(0x1FFFFFFF);
+                LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(px(84), px(54));
+                pl.setMarginEnd(px(12));
+                line.addView(pic, pl);
+                loadImage(h.image, pic, px(84));
+            }
+            LinearLayout words = new LinearLayout(a);
+            words.setOrientation(LinearLayout.VERTICAL);
+            TextView t = text(h.title, 14, 0xFFFFFFFF);
+            t.setMaxLines(3);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            t.setLineSpacing(0f, 1.15f);
+            words.addView(t);
+            String when = ago(h.when);
+            TextView by = text(rows.get(i)[1] + (when.isEmpty() ? "" : "  \u00B7  " + when), 11, 0x99FFFFFF);
+            by.setPadding(0, px(3), 0, 0);
+            words.addView(by);
+            line.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
+            col[i < half ? 0 : 1].addView(line);
+        }
+        body.addView(cols);
+    }
+
+    /** An outlet's logo in a small rounded square; its initial on glass until the logo has been fetched. */
+    View logoView(String site, String name, int sizeDp) {
+        return logoView(a, d, site, name, sizeDp);
+    }
+
+    static View logoView(android.content.Context ctx, float d, String site, String name, int sizeDp) {
+        Bitmap b = logos.get(site);
+        int size = (int) (sizeDp * d);
+        final float radius = size * 0.24f;
+        if (b != null) {
+            ImageView v = new ImageView(ctx);
+            v.setImageBitmap(b);
+            v.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            v.setBackgroundColor(0xFFFFFFFF);
+            v.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, android.graphics.Outline o) {
+                    o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+                }
+            });
+            v.setClipToOutline(true);
+            v.setLayoutParams(new LinearLayout.LayoutParams(size, size));
+            return v;
+        }
+        TextView v = new TextView(ctx);
+        v.setText(name.substring(0, 1));
+        v.setGravity(Gravity.CENTER);
+        v.setTextColor(0xFFFFFFFF);
+        v.setTextSize(TypedValue.COMPLEX_UNIT_PX, size * 0.56f);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0x40FFFFFF);
+        bg.setCornerRadius(radius);
+        v.setBackground(bg);
+        v.setLayoutParams(new LinearLayout.LayoutParams(size, size));
+        return v;
+    }
+
+    /** Hourly weather in evenly spaced columns, with the day's high and low and the place at the left. */
+    private View weatherStrip() {
+        Weather w = a.weather;
+        LinearLayout card = new LinearLayout(a);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(px(26), px(16), px(26), px(16));
+        card.setBackground(Frost.glass(card, Ui.MODULE * d, false, Ui.CYAN));
+        TextView where = text(w.hasData() ? w.place() + "\nHigh " + w.high() + "°    Low " + w.low() + "°"
+                : "Weather loads when online", 13, 0xF2FFFFFF);
+        where.setLineSpacing(0f, 1.35f);
+        card.addView(where, new LinearLayout.LayoutParams(px(190), -2));
+        List<Weather.Slot> hs = w.hours();
+        for (int i = 0; i < Math.min(8, hs.size()); i++) {
+            Weather.Slot s = hs.get(i);
+            card.addView(slot(s.label.replace(" ", ""), s.kind, s.hi + "°"), new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        String warn = w.warning();
+        if (warn.isEmpty()) return card;
+        LinearLayout both = new LinearLayout(a);
+        both.setOrientation(LinearLayout.VERTICAL);
+        both.addView(card);
+        TextView t = text(warn, 12, 0xFFFFC857);
+        t.setPadding(px(6), px(8), 0, 0);
+        both.addView(t);
+        return both;
+    }
+
+    private View slot(String label, int kind, String value) {
+        LinearLayout cell = new LinearLayout(a);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView l = text(label, 11, 0xB3FFFFFF);
+        l.setLetterSpacing(0.06f);
+        l.setSingleLine(true);
+        cell.addView(l);
+        ImageView i = new ImageView(a);
+        i.setImageDrawable(new WeatherIcon(kind));
+        LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(px(22), px(22));
+        il.topMargin = px(5);
+        il.bottomMargin = px(3);
+        cell.addView(i, il);
+        TextView val = text(value, 13, 0xFFFFFFFF);
+        val.setSingleLine(true);
+        cell.addView(val);
+        return cell;
+    }
+
+    private View keyHint(int glyph, String what) {
+        LinearLayout h = new LinearLayout(a);
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        h.setPadding(px(12), px(6), px(14), px(6));
+        h.setBackground(Frost.glass(h, -1, false, Ui.FOCUS));
+        ImageView k = new ImageView(a);
+        k.setImageDrawable(new Glyph(glyph, 0xFFFFFFFF));
+        h.addView(k, new LinearLayout.LayoutParams(px(18), px(18)));
+        TextView t = text(what, 11, 0xF2FFFFFF);
+        t.setPadding(px(6), 0, 0, 0);
+        h.addView(t);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMarginStart(px(8));
+        h.setLayoutParams(lp);
+        return h;
+    }
+
+    private void showStatus() {
+        if (status == null) return;
+        status.setText(fetching ? "Updating…" : fetchedAt == 0 ? ""
+                : "Updated " + new SimpleDateFormat("h:mm a", Locale.US).format(new Date(fetchedAt)));
+    }
+
+    // ---- loading ---------------------------------------------------------------------------------
+
+    /**
+     * Keeps the headlines fresh in the background. Called when the home screen comes to the front, every minute
+     * while it is showing, and when the page opens. Fetches only when the last fetch is over an hour old, or
+     * when `force` is set (Play/Pause, or after Customize).
+     */
+    static void update(MainActivity a, boolean force) {
+        SharedPreferences p = a.prefs();
+        if (!restored) {
+            restored = true;
+            restore(a);
+        }
+        Charts.update(a, force);                 // checks for itself that the Movies page is on
+        if (fetching || !enabled(p)) return;
+        if (!force && System.currentTimeMillis() - fetchedAt < MAX_AGE_MS) return;
+        final List<String[]> feeds = new ArrayList<>();
+        for (int c = 0; c < COUNTRIES.length; c++) {
+            if (!countryOn(p, c)) continue;
+            for (int t = 0; t < TOPICS.length; t++) {
+                String[] src = source(p, c, t);
+                if (src == null || !p.getBoolean("topic_" + TOPIC_IDS[t], true)) continue;
+                boolean dup = false;
+                for (String[] f : feeds) if (f[1].equals(src[1])) dup = true;
+                if (!dup) feeds.add(src);
+            }
+        }
+        if (feeds.isEmpty()) return;
+        fetching = true;
+        if (a.today != null) a.today.showStatus();
+        final int[] left = {feeds.size()};
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        for (String[] src : feeds) {
+            pool.execute(() -> {
+                List<Headline> items = null;
+                try {
+                    items = parse(Weather.get(src[1]));
+                } catch (Exception ex) {
+                    Log.w(TAG, "feed failed: " + src[1] + " " + ex);
+                }
+                fetchLogo(a, src[2]);
+                final List<Headline> got = items;
+                a.runOnUiThread(() -> {
+                    if (got != null) cache.put(src[1], got);
+                    else if (!cache.containsKey(src[1])) cache.put(src[1], new ArrayList<>());
+                    if (--left[0] > 0) return;
+                    fetching = false;
+                    fetchedAt = System.currentTimeMillis();
+                    save(a);
+                    if (a.today != null) a.today.render();
+                });
+            });
+        }
+        pool.shutdown();
+    }
+
+    /** Fetches an outlet's logo once (its site icon, through Google's icon service) and keeps it on disk. */
+    static void fetchLogo(MainActivity a, String site) {
+        if (logos.containsKey(site)) return;
+        File f = new File(a.getFilesDir(), "logo_" + site + ".png");
+        try {
+            if (!f.exists()) {
+                HttpURLConnection c = (HttpURLConnection) new URL("https://www.google.com/s2/favicons?sz=128&domain=" + site).openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(8000);
+                try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(f)) {
+                    byte[] buf = new byte[4096];
+                    for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                } finally {
+                    c.disconnect();
+                }
+            }
+            Bitmap b = BitmapFactory.decodeFile(f.getPath());
+            if (b != null) {
+                synchronized (logos) {
+                    logos.put(site, b);
+                }
+            } else {
+                f.delete();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "logo failed: " + site + " " + e);
+        }
+    }
+
+    /** Keeps the last headlines (and when they were fetched) on disk, so a restart does not start empty. */
+    private static void save(MainActivity a) {
+        try {
+            JSONObject all = new JSONObject();
+            for (Map.Entry<String, List<Headline>> e : cache.entrySet()) {
+                JSONArray arr = new JSONArray();
+                for (Headline h : e.getValue()) arr.put(new JSONArray().put(h.title).put(h.when).put(h.image));
+                all.put(e.getKey(), arr);
+            }
+            a.prefs().edit().putString("news_cache3", all.toString()).putLong("news_at3", fetchedAt).apply();
+        } catch (Exception e) {
+            Log.w(TAG, "save failed: " + e);
+        }
+    }
+
+    private static void restore(MainActivity a) {
+        try {
+            SharedPreferences p = a.prefs();
+            fetchedAt = p.getLong("news_at3", 0);
+            JSONObject all = new JSONObject(p.getString("news_cache3", "{}"));
+            for (java.util.Iterator<String> it = all.keys(); it.hasNext(); ) {
+                String url = it.next();
+                JSONArray arr = all.getJSONArray(url);
+                List<Headline> items = new ArrayList<>();
+                for (int i = 0; i < arr.length(); i++) items.add(new Headline(arr.getJSONArray(i).getString(0), arr.getJSONArray(i).getLong(1), arr.getJSONArray(i).optString(2)));
+                cache.put(url, items);
+            }
+            // Logos already on disk.
+            File[] files = a.getFilesDir().listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    String n = f.getName();
+                    if (!n.startsWith("logo_") || !n.endsWith(".png")) continue;
+                    Bitmap b = BitmapFactory.decodeFile(f.getPath());
+                    if (b != null) logos.put(n.substring(5, n.length() - 4), b);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "restore failed: " + e);
+        }
+    }
+
+    private static final Pattern ITEM = Pattern.compile("<(item|entry)[ >].*?</\\1>", Pattern.DOTALL);
+    private static final Pattern TITLE = Pattern.compile("<title[^>]*>(.*?)</title>", Pattern.DOTALL);
+    /** A story's picture: a media thumbnail or content element, an image enclosure, or the first image in its text. */
+    private static final Pattern IMAGE = Pattern.compile(
+            "<(?:media:thumbnail|media:content|enclosure)[^>]*?url=\"([^\"]+?\\.(?:jpe?g|png|webp)[^\"]*)\"|<(?:media:thumbnail|media:content)[^>]*?url=\"([^\"]+)\"",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern WHEN = Pattern.compile("<(pubDate|updated|published|dc:date)[^>]*>(.*?)</\\1>", Pattern.DOTALL);
+
+    /** Titles and times of the first few items of an RSS or Atom feed. */
+    private static List<Headline> parse(String xml) {
+        List<Headline> out = new ArrayList<>();
+        Matcher m = ITEM.matcher(xml);
+        while (m.find() && out.size() < PER_FEED) {
+            String item = m.group();
+            Matcher t = TITLE.matcher(item);
+            if (!t.find()) continue;
+            String title = t.group(1).replace("<![CDATA[", "").replace("]]>", "").trim();
+            title = Html.fromHtml(title).toString().replace('\n', ' ').trim();
+            if (title.isEmpty()) continue;
+            Matcher w = WHEN.matcher(item);
+            Matcher im = IMAGE.matcher(item);
+            String image = im.find() ? Html.fromHtml(im.group(1) != null ? im.group(1) : im.group(2)).toString() : "";
+            out.add(new Headline(title, w.find() ? millis(w.group(2).trim()) : 0, image.startsWith("http") ? image : ""));
+        }
+        return out;
+    }
+
+    private static final String[] DATE_FORMATS = {"EEE, dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm:ss zzz",
+            "yyyy-MM-dd'T'HH:mm:ssZ", "yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss.SSSZ", "EEE, dd MMM yyyy HH:mm Z"};
+
+    private static long millis(String when) {
+        String s = when.replaceAll("([+-]\\d\\d):(\\d\\d)$", "$1$2");
+        for (String f : DATE_FORMATS) {
+            try {
+                SimpleDateFormat df = new SimpleDateFormat(f, Locale.US);
+                if (f.endsWith("'Z'")) df.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+                return df.parse(s).getTime();
+            } catch (Exception ignored) {
+            }
+        }
+        return 0;
+    }
+
+    /** "12m", "3h", "2d" since the given time; empty when unknown. */
+    private static String ago(long when) {
+        if (when == 0) return "";
+        long mins = (System.currentTimeMillis() - when) / 60000;
+        if (mins < 0) return "";
+        if (mins < 60) return Math.max(1, mins) + "m";
+        if (mins < 60 * 36) return mins / 60 + "h";
+        return mins / 1440 + "d";
+    }
+
+    // ---- plumbing --------------------------------------------------------------------------------
+
+    private int px(float dpv) {
+        return (int) (dpv * d);
+    }
+
+    private TextView text(String s, int sp, int color) {
+        TextView t = new TextView(a);
+        t.setText(s);
+        t.setTextColor(color);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        // A soft shadow only under large type. Under every line of a long list it cost a third of the frame
+        // rate on this stick (the shadows no longer fit its cache and were remade each frame); the page behind
+        // is dark and blurred, so small text reads without one.
+        if (sp >= 20) t.setShadowLayer(7f, 0f, 1f, 0x73000000);
+        return t;
+    }
+
+    /** Nothing, as a background. Swapping a background for none asks for a layout; swapping it for this does not. */
+    private static android.graphics.drawable.Drawable clear() {
+        return new android.graphics.drawable.ColorDrawable(0);
+    }
+}

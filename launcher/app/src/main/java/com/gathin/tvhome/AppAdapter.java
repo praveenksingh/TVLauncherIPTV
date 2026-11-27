@@ -46,8 +46,14 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         /** Called for D-pad Up/Down on a tile. Return true when handled. */
         boolean onTileVerticalKey(int position, int keyCode);
 
-        /** Hold OK or press Menu on a tile: pin, unpin, reorder, app info. */
+        /** Hold OK on a tile: pin, unpin, reorder, app info. */
         void onTileMenu(int position, View card);
+
+        /** Every key on a tile, before anything else. Return true to consume it (edit mode does). */
+        boolean onTileKey(int position, KeyEvent event);
+
+        /** OK on a folder tile. */
+        void onFolderOpen(View card, String title, List<Entry> apps);
     }
 
     // Optional square icons, drawn locally by tools/make_dock_icons.py and kept out of git (they are trademarked
@@ -68,6 +74,16 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         final Drawable square;
         final Drawable icon;
         int ambient;
+        /** Preinstalled (system) app: sorted after downloaded apps. */
+        boolean system;
+        /** True when `square` is a wide TV banner (fills the tile); false for square art (centred on its colour). */
+        boolean wide;
+        /** Tile background behind centred square art: the art's own edge colour. */
+        int backing = 0xFF1C1C1E;
+        /** Non-null for a folder tile: the apps inside it. */
+        List<Entry> folder;
+        /** The package's last update time when this entry was built; a newer one rebuilds it. */
+        long stamp;
 
         Entry(String label, ComponentName component, Drawable square, Drawable icon) {
             this.label = label;
@@ -85,6 +101,14 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     private final TileListener listener;
     private static final String PREFS = "tvhome";
     private static final String PREF_DOCK = "dock";
+    private static final String PREF_ORDER = "grid_order";
+    private static final String PREF_HIDDEN = "hidden_extra";
+    /** Edit mode (hold OK): every tile wobbles and the focused one can be moved or removed. */
+    boolean editMode;
+    /** The user's own order for the grid below the dock; apps not in it follow, alphabetically. */
+    private final List<String> order = new ArrayList<>();
+    /** Apps hidden from the TV in edit mode (on top of config.xml's hidden_apps). */
+    private final Set<String> hiddenExtra = new HashSet<>();
     private final int maxDock;
     private int dockCount;
     /** Pinned packages in dock order, including any that are not installed right now. */
@@ -92,48 +116,142 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     /** Never shown as tiles (res/values/config.xml, hidden_apps). */
     private final Set<String> hidden;
     private final List<Entry> items = new ArrayList<>();
+    /** Entries (with their banner art already loaded) kept between reloads, so coming home never re-decodes them. */
+    private final Map<String, Entry> cache = new HashMap<>();
+    private final List<Entry> utilities = new ArrayList<>();
+    /** The viewer's own sorting: apps sent to Utilities, and built-in tools brought out onto the home screen. */
+    private final Set<String> toUtilities = new HashSet<>(), toHome = new HashSet<>();
+    private String shown = "";
+    /** Position of the tile focused before the current one, for the direction of the focus tilt. */
+    int lastFocusPos = -1;
+    /** Set when a reload redrew the tiles; the home screen clears it and re-dresses the selected tile. */
+    boolean rebound;
 
     AppAdapter(Context ctx, TileListener listener, int maxDock) {
         this.ctx = ctx;
         this.listener = listener;
         this.maxDock = maxDock;
-        String saved = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_DOCK, null);
+        String saved = Profiles.prefs(ctx).getString(PREF_DOCK, null);
         pinned.addAll(saved != null
                 ? (saved.isEmpty() ? Collections.emptyList() : Arrays.asList(saved.split(",")))
                 : Arrays.asList(ctx.getResources().getStringArray(R.array.dock_apps)));
         this.hidden = new HashSet<>(Arrays.asList(ctx.getResources().getStringArray(R.array.hidden_apps)));
+        android.content.SharedPreferences sp = Profiles.prefs(ctx);
+        String o = sp.getString(PREF_ORDER, ""), hx = sp.getString(PREF_HIDDEN, "");
+        if (!o.isEmpty()) order.addAll(Arrays.asList(o.split(",")));
+        if (!hx.isEmpty()) hiddenExtra.addAll(Arrays.asList(hx.split(",")));
+        String tu = sp.getString("to_utilities", ""), th = sp.getString("to_home", "");
+        if (!tu.isEmpty()) toUtilities.addAll(Arrays.asList(tu.split(",")));
+        if (!th.isEmpty()) toHome.addAll(Arrays.asList(th.split(",")));
+        // Each app keeps its own tile when the order changes, so the selected tile stays selected while it moves.
+        setHasStableIds(true);
+    }
+
+    private final Map<String, Long> ids = new HashMap<>();
+
+    @Override
+    public long getItemId(int position) {
+        String pkg = items.get(position).pkg;
+        Long id = ids.get(pkg);
+        if (id == null) ids.put(pkg, id = (long) ids.size() + 1);
+        return id;
     }
 
     void reload() {
         PackageManager pm = ctx.getPackageManager();
-        Intent probe = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
-        List<ResolveInfo> found = pm.queryIntentActivities(probe, 0);
+        // TV apps first, then apps that only have a regular launcher entry, so every installed app shows.
+        List<ResolveInfo> found = new ArrayList<>(pm.queryIntentActivities(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER), 0));
+        found.addAll(pm.queryIntentActivities(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0));
         List<Entry> fresh = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (ResolveInfo ri : found) {
             if (ri.activityInfo == null) continue;
             String pkg = ri.activityInfo.packageName;
-            if (pkg.equals(ctx.getPackageName()) || hidden.contains(pkg)) continue;
+            // The only TV entry this app has is the IPTV player (the home screen itself has none): it gets a tile too.
+            if (hidden.contains(pkg) || hiddenExtra.contains(pkg)) continue;
             // One tile per app: skip extra launcher entries (AirPlay registers three).
             Intent main = pm.getLeanbackLaunchIntentForPackage(pkg);
+            if (main == null) main = pm.getLaunchIntentForPackage(pkg);
             ComponentName mainComponent = main != null ? main.getComponent() : null;
             if (mainComponent != null && !mainComponent.getClassName().equals(ri.activityInfo.name)) continue;
             if (!seen.add(pkg)) continue;
+            long stamp = 0;
+            try {
+                stamp = pm.getPackageInfo(pkg, 0).lastUpdateTime;
+            } catch (Exception ignored) {
+            }
+            Entry kept = cache.get(pkg);
+            if (kept != null && kept.stamp == stamp && kept.component.getClassName().equals(ri.activityInfo.name)) {
+                fresh.add(kept);
+                continue;
+            }
             Drawable icon = ri.loadIcon(pm);
             String label = String.valueOf(ri.loadLabel(pm));
+            // Art for the 16:9 tile: the app's own TV banner when it ships one (all the streaming apps do);
+            // otherwise square art or a filled square icon, centred on its own edge colour; otherwise the
+            // plain icon on a graphite tile.
+            Drawable banner = ri.activityInfo.loadBanner(pm);
+            if (banner == null) banner = ri.activityInfo.applicationInfo.loadBanner(pm);
             String squareName = DOCK_ICONS.get(pkg);
             int square = squareName == null ? 0
                     : ctx.getResources().getIdentifier(squareName, "drawable", ctx.getPackageName());
-            fresh.add(new Entry(label, new ComponentName(pkg, ri.activityInfo.name),
-                    square != 0 ? ctx.getDrawable(square) : null, icon));
+            Drawable art = banner != null ? banner
+                    : square != 0 ? ctx.getDrawable(square) : (fillsItsSquare(icon) ? icon : null);
+            boolean wide = banner != null;
+            int backing = art != null && !wide ? edgeColor(art) : 0xFF1C1C1E;
+            // Keep a tile-sized copy only. Apps ship banners up to 1280x720 (3.6 MB each once decoded); ten of
+            // those cost more memory than the rest of the launcher put together.
+            if (art != null) art = shrink(art, wide ? 320 : 180, 180);
+            Entry entry = new Entry(label, new ComponentName(pkg, ri.activityInfo.name), art, shrink(icon, 96, 96));
+            entry.wide = wide;
+            entry.backing = backing;
+            entry.system = (ri.activityInfo.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0;
+            entry.stamp = stamp;
+            cache.put(pkg, entry);
+            fresh.add(entry);
+        }
+        // System tools that are not pinned go into one "Utilities" folder at the end, so the grid is what you watch.
+        List<Entry> tools = new ArrayList<>();
+        for (java.util.Iterator<Entry> it = fresh.iterator(); it.hasNext(); ) {
+            Entry e = it.next();
+            // Built-in tools by default; the viewer's own choice either way comes first.
+            // In a child's profile it is the other way round: nothing is on the home screen unless it was put there.
+            boolean tool = Profiles.kid(ctx) ? !toHome.contains(e.pkg)
+                    : toUtilities.contains(e.pkg)
+                    || (!toHome.contains(e.pkg) && ((e.system && !KEEP_IN_GRID.contains(e.pkg)) || ALWAYS_UTILITY.contains(e.pkg)));
+            if (tool && !pinned.contains(e.pkg)) {
+                tools.add(e);
+                it.remove();
+            }
+        }
+        // They are listed in the Control Center's Utilities section rather than as a tile.
+        Collections.sort(tools, (a, b) -> a.label.compareToIgnoreCase(b.label));
+        utilities.clear();
+        utilities.addAll(tools);
+        // Smart dock order (an extra): the dock's apps sorted by how often each is opened at this time of day.
+        // The saved order is not changed; switch the extra off and the dock is as it was arranged.
+        final List<String> dockOrder = new ArrayList<>(pinned);
+        final android.content.SharedPreferences habits = Profiles.prefs(ctx);
+        if (!editMode && Extras.on(habits, "x_dock")) {   // while editing, the dock is as it was arranged
+            final String part = "habit" + Extras.dayPart() + "_";
+            Collections.sort(dockOrder, (x, y) -> habits.getInt(part + y, 0) - habits.getInt(part + x, 0));
         }
         Collections.sort(fresh, (a, b) -> {
-            int fa = pinned.indexOf(a.pkg), fb = pinned.indexOf(b.pkg);
+            int fa = dockOrder.indexOf(a.pkg), fb = dockOrder.indexOf(b.pkg);
             if (fa >= 0 || fb >= 0) {
                 if (fa < 0) return 1;
                 if (fb < 0) return -1;
                 return Integer.compare(fa, fb);
             }
+            int oa = order.indexOf(a.pkg), ob = order.indexOf(b.pkg);
+            if (oa >= 0 || ob >= 0) {                              // the user's own grid order comes first
+                if (oa < 0) return 1;
+                if (ob < 0) return -1;
+                return Integer.compare(oa, ob);
+            }
+            if (a.system != b.system) return a.system ? 1 : -1;   // downloaded apps first, system apps last
             return a.label.compareToIgnoreCase(b.label);
         });
         items.clear();
@@ -141,7 +259,98 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         int docked = 0;
         while (docked < items.size() && pinned.contains(items.get(docked).pkg)) docked++;
         dockCount = Math.min(docked, maxDock);
-        notifyDataSetChanged();
+        // Rebind only when the tiles actually changed: returning from an app leaves the grid exactly as it was.
+        StringBuilder sig = new StringBuilder().append(dockCount).append('|');
+        for (Entry e : items) sig.append(e.pkg).append(e.stamp).append(',');
+        if (!sig.toString().equals(shown)) {
+            shown = sig.toString();
+            rebound = true;
+            notifyDataSetChanged();
+        }
+    }
+
+    /**
+     * Apps that belong in Utilities even though they are not flagged as system. com.amazon.avod is Prime Video's
+     * internal player ("FireTV Player"): it carries Prime Video's banner, so as a tile it looked like a second
+     * Prime Video.
+     */
+    private static final Set<String> ALWAYS_UTILITY = new HashSet<>(Arrays.asList("com.amazon.avod"));
+
+    /** A copy of the drawable at exactly w x h pixels, so the original (often far larger) can be let go. */
+    private Drawable shrink(Drawable live, int w, int h) {
+        if (live == null) return null;
+        try {
+            Drawable d = live.getConstantState() != null ? live.getConstantState().newDrawable().mutate() : live;
+            Rect saved = new Rect(d.getBounds());
+            Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            d.setBounds(0, 0, w, h);
+            d.draw(new Canvas(b));
+            d.setBounds(saved);
+            return new android.graphics.drawable.BitmapDrawable(ctx.getResources(), b);
+        } catch (Exception e) {
+            return live;
+        }
+    }
+
+    /** System apps that stay in the grid rather than the Utilities folder. */
+    private static final Set<String> KEEP_IN_GRID = new HashSet<>(Arrays.asList(
+            "com.amazon.firebat"));
+
+    /** Folder tile art: up to four of the apps' icons in a row on dark glass. */
+    private Drawable folderArt(List<Entry> apps) {
+        int w = 320, h = 180, size = 58, gap = 14, n = Math.min(4, apps.size());
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.drawColor(0xFF2B2B30);
+        int x = (w - (n * size + (n - 1) * gap)) / 2, y = (h - size) / 2;
+        for (int i = 0; i < n; i++) {
+            Drawable live = apps.get(i).icon;
+            if (live == null) continue;
+            Drawable d = live.getConstantState() != null ? live.getConstantState().newDrawable().mutate() : live;
+            Rect saved = new Rect(d.getBounds());
+            d.setBounds(x, y, x + size, y + size);
+            d.draw(c);
+            d.setBounds(saved);
+            x += size + gap;
+        }
+        return new android.graphics.drawable.BitmapDrawable(ctx.getResources(), b);
+    }
+
+    /** The colour at the middle of the art's left edge, used to extend square art across a wide tile. */
+    private static int edgeColor(Drawable live) {
+        try {
+            Drawable d = live.getConstantState() != null ? live.getConstantState().newDrawable().mutate() : live;
+            Rect saved = new Rect(d.getBounds());
+            Bitmap b = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888);
+            d.setBounds(0, 0, 24, 24);
+            d.draw(new Canvas(b));
+            d.setBounds(saved);
+            int color = b.getPixel(1, 12);
+            b.recycle();
+            return (color >>> 24) < 200 ? 0xFF1C1C1E : color | 0xFF000000;
+        } catch (Exception e) {
+            return 0xFF1C1C1E;
+        }
+    }
+
+    /** True when the icon is opaque at the middle of all four edges, i.e. it has its own square background. */
+    private static boolean fillsItsSquare(Drawable icon) {
+        try {
+            int n = 48;
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(b);
+            android.graphics.Rect old = icon.copyBounds();
+            icon.setBounds(0, 0, n, n);
+            icon.draw(c);
+            icon.setBounds(old);
+            int[][] pts = {{n / 2, 2}, {n / 2, n - 3}, {2, n / 2}, {n - 3, n / 2}};
+            boolean filled = true;
+            for (int[] p : pts) if ((b.getPixel(p[0], p[1]) >>> 24) < 230) filled = false;
+            b.recycle();
+            return filled;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     // ---- dock editing ----------------------------------------------------------------------------
@@ -152,6 +361,17 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
 
     boolean isDocked(int position) {
         return position >= 0 && position < dockCount;
+    }
+
+    /** True if the tile at `position` is one app, not a folder. */
+    boolean isApp(int position) {
+        return position >= 0 && position < items.size() && items.get(position).folder == null;
+    }
+
+    /** Opens an app that is on the home screen, counting it as used. */
+    void launchPackage(String pkg) {
+        int at = positionOf(pkg);
+        if (at >= 0) launch(items.get(at));
     }
 
     String pkgAt(int position) {
@@ -186,9 +406,91 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         saveAndReload();
     }
 
+    /**
+     * Edit mode: put the app at `index` of the dock (toDock) or of the grid below it. False when it cannot go
+     * there (dock full, or a folder heading for the dock).
+     */
+    boolean place(String pkg, boolean toDock, int index) {
+        List<String> dockL = new ArrayList<>(), gridL = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) (i < dockCount ? dockL : gridL).add(items.get(i).pkg);
+        if (!Order.place(pinned, order, dockL, gridL, pkg, toDock, index, maxDock)) return false;
+        if (!toDock) {
+            // Out of the dock it stays on the home screen. Without this a built-in app (or, in a child's
+            // profile, any app) left the screen for More apps the moment it was unpinned.
+            toUtilities.remove(pkg);
+            toHome.add(pkg);
+        }
+        saveAndReload();
+        return true;
+    }
+
+    /** Edit mode: take the app off the home screen without uninstalling it. */
+    void hide(String pkg) {
+        hiddenExtra.add(pkg);          // its place in the dock or grid is kept for when it is brought back
+        saveAndReload();
+    }
+
+    /** Edit mode: moves an app off the home screen into the Control Center's Utilities section. */
+    void sendToUtilities(String pkg) {
+        toHome.remove(pkg);
+        toUtilities.add(pkg);
+        pinned.remove(pkg);
+        order.remove(pkg);
+        saveAndReload();
+    }
+
+    /** Utilities: brings an app out onto the home screen, at the end of the grid. */
+    void sendToHome(String pkg) {
+        toUtilities.remove(pkg);
+        toHome.add(pkg);
+        saveAndReload();
+    }
+
+    int hiddenCount() {
+        return hiddenExtra.size();
+    }
+
+    void unhideAll() {
+        hiddenExtra.clear();
+        saveAndReload();
+    }
+
+    /** Installed apps in most-recently-used order (only ones opened from this home screen), newest first. */
+    List<Entry> recents(int max) {
+        List<Entry> out = new ArrayList<>();
+        String saved = Profiles.prefs(ctx).getString("recents", "");
+        for (String pkg : saved.split(",")) {
+            Entry e = cache.get(pkg);
+            if (e != null && out.size() < max) out.add(e);
+        }
+        return out;
+    }
+
+    /** System tools kept off the grid; shown in the Control Center. */
+    List<Entry> utilities() {
+        return utilities;
+    }
+
+    boolean isSystemAt(int position) {
+        return position >= 0 && position < items.size() && items.get(position).system;
+    }
+
+    void setEditMode(boolean on) {
+        if (editMode == on) return;
+        editMode = on;
+        if (Extras.on(Profiles.prefs(ctx), "x_dock")) {     // the dock changes between the smart and the saved order
+            shown = "";
+            reload();
+        } else notifyDataSetChanged();
+    }
+
     private void saveAndReload() {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(PREF_DOCK, String.join(",", pinned)).apply();
+        Profiles.prefs(ctx).edit()
+                .putString(PREF_DOCK, String.join(",", pinned))
+                .putString(PREF_ORDER, String.join(",", order))
+                .putString(PREF_HIDDEN, String.join(",", hiddenExtra))
+                .putString("to_utilities", String.join(",", toUtilities))
+                .putString("to_home", String.join(",", toHome)).apply();
         reload();
     }
 
@@ -205,9 +507,12 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         h.name.setText(e.label);
         boolean docked = isDocked(position);
         h.name.setVisibility(docked ? View.INVISIBLE : View.VISIBLE);   // the dock uses the tooltip instead
-        h.name.setAlpha(0f);
-        h.card.setScaleX(1f);
-        h.card.setScaleY(1f);
+        // The selected tile is bound again in place when the order changes: it keeps its selected look.
+        boolean lit = h.card.isFocused() && !docked;
+        h.name.setAlpha(lit ? 1f : 0f);
+        h.card.animate().cancel();
+        h.card.setScaleX(lit ? FOCUS_SCALE : 1f);
+        h.card.setScaleY(lit ? FOCUS_SCALE : 1f);
         h.card.setTranslationY(0f);
         h.shadow.setVisibility(View.VISIBLE);
         h.shadow.setScaleX(1f);
@@ -215,12 +520,47 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         h.shadow.setTranslationY(0f);
         h.label.setVisibility(View.GONE);
         boolean art = e.square != null;
-        h.card.setBackground(art ? null : ctx.getDrawable(R.drawable.dock_tile_bg));
+        if (!art) {
+            // An app with no artwork of its own (anything newly installed) gets a tile in its icon's own
+            // colour, lit from the upper left like the drawn ones, instead of plain graphite.
+            if (e.ambient == 0) e.ambient = vividColor(e.icon);
+            android.graphics.drawable.GradientDrawable tile = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                    new int[]{mix(e.ambient, 0xFFFFFFFF, 0.10f), mix(e.ambient, 0xFF000000, 0.35f), mix(e.ambient, 0xFF000000, 0.62f)});
+            h.card.setBackground(tile);
+        }
+        else if (e.wide) h.card.setBackground(null);
+        else h.card.setBackgroundColor(e.backing);
         h.banner.setImageDrawable(e.square);
+        h.banner.setScaleType(e.wide ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
         h.banner.setVisibility(art ? View.VISIBLE : View.GONE);
         h.icon.setImageDrawable(art ? null : e.icon);
         h.icon.setVisibility(art ? View.GONE : View.VISIBLE);
-        h.card.setOnClickListener(v -> launch(e));
+        h.shine.setAlpha(0f);
+        h.card.setRotationX(0f);
+        h.card.setRotationY(0f);
+        // Edit mode: a slow, barely-there sway (about half a degree, ~1.4 s per cycle, each tile slightly out of
+        // step) so the screen feels afloat rather than shaken.
+        if (h.wobble != null) h.wobble.cancel();
+        h.wobble = null;
+        h.itemView.setRotation(0f);
+        if (editMode) {
+            float tilt = 0.45f + (position % 3) * 0.08f;
+            android.animation.ObjectAnimator a = android.animation.ObjectAnimator.ofFloat(
+                    h.itemView, View.ROTATION, position % 2 == 0 ? -tilt : tilt, position % 2 == 0 ? tilt : -tilt);
+            a.setDuration(680 + (position % 4) * 45);
+            a.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+            a.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+            a.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+            a.start();
+            a.setCurrentPlayTime((position * 137L) % 680);
+            h.wobble = a;
+        }
+        h.card.setOnClickListener(v -> {
+            if (editMode) return;
+            if (e.folder != null) listener.onFolderOpen(v, e.label, e.folder);
+            else launch(e);
+        });
         h.card.setOnLongClickListener(v -> {
             int pos = h.getBindingAdapterPosition();
             if (pos != RecyclerView.NO_POSITION) listener.onTileMenu(pos, v);
@@ -228,16 +568,42 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         });
     }
 
-    private void launch(Entry e) {
+    void launch(final Entry e) {
+        // Netflix (and any app in NEEDS_VPN) asks first while the VPN is off.
+        if (ctx instanceof MainActivity) ((MainActivity) ctx).vpnGate(e.pkg, e.label, () -> start(e));
+        else start(e);
+    }
+
+    private void start(Entry e) {
         Intent i = new Intent(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
                 .setComponent(e.component)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         try {
             ctx.startActivity(i);
+            // Most recently used first, for the Recent row (the app switcher) and the Resume button.
+            android.content.SharedPreferences sp = Profiles.prefs(ctx);
+            String habit = "habit" + Extras.dayPart() + "_" + e.pkg;       // for the smart dock order
+            sp.edit().putInt(habit, sp.getInt(habit, 0) + 1).apply();
+            List<String> recent = new ArrayList<>(Arrays.asList(sp.getString("recents", "").split(",")));
+            recent.remove(e.pkg);
+            recent.remove("");
+            recent.add(0, e.pkg);
+            while (recent.size() > 6) recent.remove(recent.size() - 1);
+            sp.edit().putString("last_app", e.pkg).putString("last_app_label", e.label)
+                    .putString("recents", String.join(",", recent)).apply();
+            MainActivity.launchedApp = true;
         } catch (Exception ex) {
-            Toast.makeText(ctx, "Can't open " + e.label, Toast.LENGTH_SHORT).show();
+            if (ctx instanceof MainActivity) ((MainActivity) ctx).notice("Can't open " + e.label);
+            else Toast.makeText(ctx, "Can't open " + e.label, Toast.LENGTH_SHORT).show();
         }
+    }
+
+    @Override
+    public void onViewRecycled(@NonNull Holder h) {
+        if (h.wobble != null) h.wobble.cancel();
+        h.wobble = null;
+        h.itemView.setRotation(0f);
     }
 
     @Override
@@ -255,6 +621,13 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         Entry e = items.get(position);
         if (e.ambient == 0) e.ambient = vividColor(e.square != null ? e.square : e.icon);
         return e.ambient;
+    }
+
+    /** `a` moved `t` of the way towards `b`, opaque. */
+    private static int mix(int a, int b, float t) {
+        int r = (int) ((a >> 16 & 0xff) * (1 - t) + (b >> 16 & 0xff) * t), g = (int) ((a >> 8 & 0xff) * (1 - t) + (b >> 8 & 0xff) * t),
+                bl = (int) ((a & 0xff) * (1 - t) + (b & 0xff) * t);
+        return 0xFF000000 | r << 16 | g << 8 | bl;
     }
 
     private static int vividColor(Drawable live) {
@@ -306,6 +679,8 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         final ImageView icon;
         final TextView label;
         final TextView name;
+        final View shine;
+        android.animation.ObjectAnimator wobble;
 
         Holder(View v, TileListener listener, AppAdapter owner) {
             super(v);
@@ -315,6 +690,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             icon = v.findViewById(R.id.icon);
             label = v.findViewById(R.id.label);
             name = v.findViewById(R.id.name);
+            shine = v.findViewById(R.id.shine);
 
             final float density = v.getResources().getDisplayMetrics().density;
             card.setOutlineProvider(new ViewOutlineProvider() {
@@ -328,13 +704,10 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             card.setClipToOutline(true);
 
             card.setOnKeyListener((view, keyCode, event) -> {
-                if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
                 int pos = getBindingAdapterPosition();
                 if (listener == null || pos == RecyclerView.NO_POSITION) return false;
-                if (keyCode == KeyEvent.KEYCODE_MENU) {
-                    listener.onTileMenu(pos, view);
-                    return true;
-                }
+                if (listener.onTileKey(pos, event)) return true;
+                if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
                 if (keyCode != KeyEvent.KEYCODE_DPAD_UP && keyCode != KeyEvent.KEYCODE_DPAD_DOWN) return false;
                 return listener.onTileVerticalKey(pos, keyCode);
             });
@@ -345,9 +718,30 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
                 float s = focused ? FOCUS_SCALE : 1.0f;
                 if (!inDock) {
                     view.animate().scaleX(s).scaleY(s)
-                            .setDuration(focused ? 260 : 180)
+                            .setDuration(focused ? 180 : 130)
                             .setInterpolator(new OvershootInterpolator(focused ? 1.6f : 0f))
                             .start();
+                }
+                if (focused) {
+                    // tvOS-style arrival: the tile tips toward where focus came from and settles flat, while a
+                    // highlight sweeps across it.
+                    int pos0 = getBindingAdapterPosition();
+                    float from = pos0 > owner.lastFocusPos ? 1f : pos0 < owner.lastFocusPos ? -1f : 0f;
+                    owner.lastFocusPos = pos0;
+                    view.setCameraDistance(8000 * density);
+                    view.setRotationY(-9f * from);
+                    view.setRotationX(4f);
+                    // Drawn once into a layer while it tips and settles, instead of redrawing the banner every frame.
+                    view.animate().rotationY(0f).rotationX(0f).setDuration(240)
+                            .setInterpolator(new android.view.animation.DecelerateInterpolator(1.8f)).withLayer().start();
+                    shine.animate().cancel();
+                    shine.setTranslationX(-view.getWidth() * from - (from == 0f ? view.getWidth() : 0f));
+                    shine.setAlpha(1f);
+                    shine.animate().translationX(view.getWidth() * (from == 0f ? 1f : from)).setDuration(300)
+                            .withEndAction(() -> shine.setAlpha(0f)).start();
+                } else {
+                    view.animate().rotationY(0f).rotationX(0f).setDuration(150).start();
+                    shine.setAlpha(0f);
                 }
                 name.animate().alpha(focused ? 1f : 0f)
                         .translationY(focused ? density * 4f : -density * 6f)
