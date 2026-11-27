@@ -1192,3 +1192,7 @@ press of mine went to the home screen; no OK.
 - **Favourite channel logos** (IPTV Home "Favourite Channels" and search "Channels"): the logo is shown whole (fit, not cropped) on a wider tile; a channel with no logo shows its initials (`IptvStore.monogram`, tested). The row now holds every favourite (up to 60, was 14). Built, 30 tests pass; not installed (the stick was in use).
 - Installed the Continue Watching / live favourite build at 00:56; seen only that it starts. Not yet checked on screen.
 - **Back never leaves IPTV:** Back on the menu of screens now goes to IPTV Home (and on Home just closes the menu); only the Home button leaves. Owner's request. Installed with the logo change, 30 tests pass, no crash in the log.
+- **Seasons:** episodes now take their season from the provider's own grouping (some providers mark every episode season 1, which hid seasons 2+). A series' title page says "Series · N Seasons · genres" once its episodes are in.
+- **Search inside a section:** Live TV, Movies and Series each have a Search button at the start of their line of buttons; it opens a search of that section only (its last words kept apart). The Search screen still looks through everything.
+- Built, 30 tests pass; **not installed yet** (IPTV was open on the TV).
+- **Local git repo:** `fire-tv-cleanup` is now on local branch `family-build`, commit a2f990c, with notes copied into `notes/`. Pushing is switched off for both GitHub remotes (pushurl DISABLED-local-only); `dist/`, APKs and `tools/iconvenv/` ignored; the ADB key stays ignored.
