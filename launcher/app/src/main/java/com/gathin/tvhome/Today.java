@@ -1400,30 +1400,7 @@ final class Today {
 
     /** A small focusable capsule in a block's heading. Its tag says what OK does. */
     private View pill(String label, Object tag) {
-        final TextView t = text(label, 11, 0xD9FFFFFF);
-        t.setLetterSpacing(0.04f);
-        t.setSingleLine(true);
-        t.setPadding(px(12), px(5), px(12), px(5));
-        t.setFocusable(true);
-        t.setTag(tag);
-        final Runnable paint = () -> {
-            if (t.isFocused()) {
-                t.setBackground(lit(t, -1, Ui.FOCUS));
-                return;
-            }
-            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
-            g.setCornerRadius(px(12));
-            g.setColor(0x1FFFFFFF);
-            g.setStroke(px(1), 0x33FFFFFF);
-            t.setBackground(g);
-        };
-        t.setOnFocusChangeListener((v, f) -> paint.run());
-        paint.run();
-        items.add(t);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-        lp.setMarginEnd(px(10));
-        t.setLayoutParams(lp);
-        return t;
+        return capsule(label, 11, 0xD9FFFFFF, 0.04f, 12, 5, 12, tag, false);
     }
 
     /** The D-pad hint in the header: where Left, Right and Back lead from the page in front. */
@@ -2037,18 +2014,25 @@ final class Today {
 
     /** A capsule button on a title's page. `on` tints it green: the mark it stands for is set. */
     private View button(String label, final boolean on, Runnable press) {
-        final TextView t = text(label, 13, 0xFFFFFFFF);
+        return capsule(label, 13, 0xFFFFFFFF, 0f, 16, 8, 20, press, on);
+    }
+
+    /** What pill and button share: a focusable capsule of words, tinted green while `on`; `tag` says what OK does. */
+    private View capsule(String label, int sp, int color, float spacing, int padX, int padY, float radiusDp, Object tag,
+                         final boolean on) {
+        final TextView t = text(label, sp, color);
+        if (spacing != 0f) t.setLetterSpacing(spacing);
         t.setSingleLine(true);
-        t.setPadding(px(16), px(8), px(16), px(8));
+        t.setPadding(px(padX), px(padY), px(padX), px(padY));
         t.setFocusable(true);
-        t.setTag(press);
+        t.setTag(tag);
         final Runnable paint = () -> {
             if (t.isFocused()) {
                 t.setBackground(lit(t, -1, on ? Ui.GREEN : Ui.FOCUS));
                 return;
             }
             android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
-            g.setCornerRadius(px(20));
+            g.setCornerRadius(px(radiusDp));
             int tint = Ui.GREEN & 0x00FFFFFF;
             g.setColor(on ? 0x33000000 | tint : 0x1FFFFFFF);
             g.setStroke(px(1), on ? 0x80000000 | tint : 0x33FFFFFF);
