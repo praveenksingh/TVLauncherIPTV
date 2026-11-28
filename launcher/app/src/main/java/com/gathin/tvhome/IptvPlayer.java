@@ -596,6 +596,9 @@ public class IptvPlayer extends Activity implements Player.Listener {
             remember();
             if (stopAfter || index + 1 >= queue.size()) finish();
             else offerNext();
+        } else if (state == Player.STATE_ENDED) {
+            // A live channel never "ends": the provider closed it. Open it again, or say so.
+            if (!reconnect()) say("The channel stopped.   OK: try again");
         }
     }
 
@@ -631,7 +634,15 @@ public class IptvPlayer extends Activity implements Player.Listener {
             boolean changed = false;
             for (int type : new int[]{C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT}) {
                 String kept = Profiles.prefs(this).getString("iptv_track_" + (type == C.TRACK_TYPE_TEXT ? "s_" : "a_") + now.itemKey, null);
-                if (kept == null || kept.indexOf('\t') < 0) continue;
+                if (kept == null || kept.indexOf('\t') < 0) {
+                    // No choice kept for this title: subtitles follow Settings again (an earlier title may have switched them off).
+                    if (type == C.TRACK_TYPE_TEXT && !Profiles.prefs(this).getString("iptv_sub_lang", "").isEmpty()
+                            && player.getTrackSelectionParameters().disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
+                        b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false);
+                        changed = true;
+                    }
+                    continue;
+                }
                 String lang = kept.substring(0, kept.indexOf('\t'));
                 int place = Integer.parseInt(kept.substring(kept.indexOf('\t') + 1));
                 if (type == C.TRACK_TYPE_TEXT && place < 0) {
@@ -767,12 +778,16 @@ public class IptvPlayer extends Activity implements Player.Listener {
         if (player == null || now == null) return;
         long dur = player.getDuration();
         long pos = now.live ? 0 : player.getCurrentPosition();
+        // A film or episode that never got going (no length known yet) is not recorded: it would push the title
+        // out of Continue Watching as a "channel".
+        if (!now.live && (dur <= 0 || dur == C.TIME_UNSET)) return;
         IptvStore.mark(this, now.key, now.itemKey, now.title, now.sub, now.icon, pos,
                 now.live || dur == C.TIME_UNSET ? 0 : dur);
         // An episode watched to its end: the series stays in Continue Watching, on the episode after it ("Up next").
         if (!now.live && dur > 0 && dur != C.TIME_UNSET && pos > dur * 0.93 && index + 1 < queue.size()) {
             Entry next = queue.get(index + 1);
-            if (next.itemKey.equals(now.itemKey) && !next.key.equals(now.key))
+            // Only when nothing is known of the next one yet: a rewatch must not wipe its progress or Watched mark.
+            if (next.itemKey.equals(now.itemKey) && !next.key.equals(now.key) && IptvStore.seen(this, next.key) == null)
                 IptvStore.mark(this, next.key, next.itemKey, next.title, next.sub, next.icon, IptvStore.UP_NEXT, 1);
         }
     }

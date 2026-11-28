@@ -281,8 +281,9 @@ final class Xtream {
                 if (e == null) continue;
                 Episode x = new Episode();
                 x.id = e.optString("id");
-                x.title = e.optString("title");
-                x.ext = e.optString("container_extension", "mp4");
+                x.title = field(e, "title");
+                x.ext = field(e, "container_extension");
+                if (x.ext.isEmpty()) x.ext = "mp4";
                 x.season = group > 0 ? group : e.optInt("season", 1);
                 x.num = e.optInt("episode_num", i + 1);
                 JSONObject info = e.optJSONObject("info");
@@ -327,7 +328,8 @@ final class Xtream {
         if (i == null) return new String[]{"", "", "", "", "", "", ""};
         String wide = firstPicture(i.opt("backdrop_path"));
         if (!wide.isEmpty()) WIDE.put("1:" + id, wide);
-        String date = i.optString("releasedate", i.optString("release_date", ""));
+        String date = field(i, "releasedate");
+        if (date.isEmpty()) date = field(i, "release_date");
         return new String[]{field(i, "plot"), field(i, "cast"), field(i, "director"), field(i, "genre"),
                 date.length() >= 4 ? date.substring(0, 4) : "", String.valueOf(i.optInt("duration_secs") / 60), field(i, "movie_image")};
     }
@@ -350,8 +352,8 @@ final class Xtream {
             for (int i = 0; l != null && i < l.length(); i++) {
                 JSONObject e = l.getJSONObject(i);
                 IptvDb.Show s = new IptvDb.Show();
-                s.title = decode(e.optString("title"));
-                s.about = decode(e.optString("description"));
+                s.title = decode(field(e, "title"));
+                s.about = decode(field(e, "description"));
                 s.start = e.optLong("start_timestamp", 0) * 1000;
                 s.stop = e.optLong("stop_timestamp", 0) * 1000;
                 if (s.start > 0 && !s.title.isEmpty()) got.add(s);

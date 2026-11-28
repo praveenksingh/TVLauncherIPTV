@@ -342,6 +342,12 @@ final class IptvDb extends SQLiteOpenHelper {
     /** As above; the stream ids in `sink` (channels not working today) go to the end, in their order otherwise. */
     Sel select(int kind, String cat, List<String> only, List<String> hidden, int sort, String filter, List<String> filterArgs, String rank, boolean scores,
                List<String> sink) {
+        return select(kind, cat, only, hidden, sort, filter, filterArgs, rank, scores, sink, 0);
+    }
+
+    /** As above, at most `limit` rows (0: all). */
+    Sel select(int kind, String cat, List<String> only, List<String> hidden, int sort, String filter, List<String> filterArgs, String rank, boolean scores,
+               List<String> sink, int limit) {
         Sel out = new Sel();
         StringBuilder where = new StringBuilder("kind=" + kind);
         // Providers put rows of ##### between groups of channels as headings; they play nothing.
@@ -391,8 +397,8 @@ final class IptvDb extends SQLiteOpenHelper {
         String from = scores ? "item" + SCORES : "item";
         boolean fold = rank != null && kind != Xtream.LIVE && only == null;
         // With MIN() over the rank, the other columns of each group come from the row that has that least rank.
-        String sql = fold ? "SELECT _id, MIN(" + rank + "), COUNT(*) FROM " + from + " WHERE " + where + " GROUP BY plain, year ORDER BY " + order
-                : "SELECT _id FROM " + from + " WHERE " + where + " ORDER BY " + order;
+        String sql = (fold ? "SELECT _id, MIN(" + rank + "), COUNT(*) FROM " + from + " WHERE " + where + " GROUP BY plain, year ORDER BY " + order
+                : "SELECT _id FROM " + from + " WHERE " + where + " ORDER BY " + order) + (limit > 0 ? " LIMIT " + limit : "");
         try (Cursor c = getReadableDatabase().rawQuery(sql, args.toArray(new String[0]))) {
             out.ids = new long[c.getCount()];
             if (fold) out.versions = new byte[out.ids.length];
@@ -438,7 +444,8 @@ final class IptvDb extends SQLiteOpenHelper {
 
     /** The newest additions to a library, newest first. */
     List<Xtream.Item> recent(int kind, int most, List<String> hidden, String languages, String rank) {
-        Sel all = select(kind, "*", null, hidden, 0, "q<>-1" + (languages.isEmpty() ? "" : " AND " + languages), null, rank);
+        // Only the newest `most`: the whole library's list was built (and sorted) to show eighteen.
+        Sel all = select(kind, "*", null, hidden, 0, "q<>-1" + (languages.isEmpty() ? "" : " AND " + languages), null, rank, false, null, most);
         List<Xtream.Item> out = rows(all.ids, 0, most);
         for (int i = 0; i < out.size() && all.versions != null; i++) out.get(i).versions = all.versions[i];
         return out;
@@ -481,7 +488,8 @@ final class IptvDb extends SQLiteOpenHelper {
 
     /** With `rank`, the versions of one film or series come back as one result: the best version, knowing how many there are. */
     List<Xtream.Item> search(String words, int kind, int most, String languages, String rank) {
-        String want = Xtream.plain(words);
+        // As titles are stored: their plain letters and digits, or, in another script, the name itself in lower case.
+        String want = Xtream.identity(words).replace("\\", "").replace("%", "").replace("_", "");
         List<Xtream.Item> out = new ArrayList<>();
         if (want.isEmpty()) return out;
         boolean fold = rank != null && kind > 0;

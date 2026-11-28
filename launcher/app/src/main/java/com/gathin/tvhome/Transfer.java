@@ -241,13 +241,21 @@ final class Transfer {
                         Log.w(TAG, "receive: " + e.getClass().getSimpleName());
                     }
                 }
-                stopWaiting();
+                stopWaiting(server);              // only this wait's door: a newer one may be open by now
             }, "transfer-receive").start();
             return true;
         } catch (Exception e) {
             Log.w(TAG, "cannot wait: " + e.getClass().getSimpleName());
             return false;
         }
+    }
+
+    private static synchronized void stopWaiting(ServerSocket mine) {
+        try {
+            mine.close();
+        } catch (Exception ignored) {
+        }
+        if (waiting == mine) waiting = null;
     }
 
     static synchronized void stopWaiting() {
