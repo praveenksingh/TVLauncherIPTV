@@ -1515,8 +1515,14 @@ public class IptvActivity extends Activity {
         String[] y = {"", "year>=" + (now - 1), "year>=2020", "year BETWEEN 2010 AND 2019", "year BETWEEN 2000 AND 2009", "year>0 AND year<2000"};
         if (fYears[kind] > 0) parts.add(y[fYears[kind]]);
         if (!fGenre[kind].isEmpty()) {
-            parts.add("genre LIKE ?");
-            args.add("%" + fGenre[kind] + "%");
+            if (kind == Xtream.MOVIES) {
+                // Films: the genres from the score lookups (the provider lists none for films).
+                parts.add("m.genres LIKE ?");
+                args.add("%" + fGenre[kind] + "%");
+            } else {
+                parts.add("genre LIKE ?");
+                args.add("%" + fGenre[kind] + "%");
+            }
         }
         return TextUtils.join(" AND ", parts);
     }
@@ -3445,7 +3451,8 @@ public class IptvActivity extends Activity {
             final int order = sort[0];
             final List<String> args = new ArrayList<>();
             final String filter = filterSql(kind, args), words = filterWords(kind), rank = Xtream.rank(this);
-            final boolean wantScores = fRating[kind] > 0;
+            // The scores table is joined for a rating filter, and for films' genres (which come from it).
+            final boolean wantScores = fRating[kind] > 0 || (kind == Xtream.MOVIES && !fGenre[kind].isEmpty());
             Ui.work(() -> {
                 // Channels not working today go to the end of a Live list; nothing moves until the list is opened again.
                 final IptvDb.Sel got = db.select(kind, id, id.equals("+") ? favourites(kind) : id.equals("~") ? IptvStore.recentChannels(this, 40) : null,
@@ -3572,7 +3579,15 @@ public class IptvActivity extends Activity {
                 }
             };
             TextView filterButton = button("Filter   \u25BE", () -> {
-                final List<String> genres = kind == Xtream.SERIES ? db.genres(kind, 16) : new ArrayList<String>();
+                final List<String> genres = new ArrayList<>();
+                int lookedUp = 0;
+                if (kind == Xtream.SERIES) genres.addAll(db.genres(kind, 16));
+                else if (kind == Xtream.MOVIES) {
+                    List<String[]> g = db.lookedUpGenres(kind, 19);
+                    lookedUp = Integer.parseInt(g.get(0)[1]);
+                    for (int i = 1; i < g.size(); i++) genres.add(g.get(i)[0]);
+                }
+                final int filmsKnown = lookedUp;
                 List<String> rows = new ArrayList<>(Arrays.asList("Quality   \u00B7   " + QUALITIES[fQuality[kind]], "Rating   \u00B7   " + RATINGS[fRating[kind]],
                         "Year   \u00B7   " + YEARS[fYears[kind]],
                         "Language   \u00B7   " + (Xtream.quick(this).isEmpty() ? "As in Settings" : capitalised(java.util.Collections.singletonList(Xtream.quick(this))))));
@@ -3634,7 +3649,9 @@ public class IptvActivity extends Activity {
                     } else if (what == genreRow) {
                         final List<String> all = new ArrayList<>(genres);
                         all.add(0, "Any genre");
-                        menu("Genre", all.toArray(new String[0]), Math.max(0, all.indexOf(fGenre[kind])), c -> {
+                        // Films' genres are filled in as their scores are looked up: the heading says how far that has got.
+                        String genreHead = kind == Xtream.MOVIES ? String.format(Locale.US, "Genre   \u00B7   %,d films known so far", filmsKnown) : "Genre";
+                        menu(genreHead, all.toArray(new String[0]), Math.max(0, all.indexOf(fGenre[kind])), c -> {
                             fGenre[kind] = c == 0 ? "" : all.get(c);
                             done.run();
                         });
@@ -3889,6 +3906,8 @@ public class IptvActivity extends Activity {
         String key = titleKey(x);
         String[] had = metaNear.get(key);
         if (had == null) had = db.meta(key);
+        // A film looked up before genres were kept: asked once more, so it can be found by genre.
+        if (had != null && x.kind == Xtream.MOVIES && had.length > 3 && had[3] == null) had = null;
         if (had == null) {
             try {
                 String[] h = pick(x, x.clean, Charts.lookup(Profiles.prefs(this), x.clean));
@@ -3897,8 +3916,8 @@ public class IptvActivity extends Activity {
                     String shorter = withoutLanguage(x.clean);
                     if (shorter != null) h = pick(x, shorter, Charts.lookup(Profiles.prefs(this), shorter));
                 }
-                had = h == null ? new String[]{"", "", ""} : new String[]{h[5], h[2], h.length > 6 ? h[6] : ""};
-                db.saveMeta(key, had[0], had[1], had[2]);
+                had = h == null ? new String[]{"", "", "", ""} : new String[]{h[5], h[2], h.length > 6 ? h[6] : "", h.length > 7 ? h[7] : ""};
+                db.saveMeta(key, had[0], had[1], had[2], had[3]);
             } catch (Exception e) {
                 return null;
             }

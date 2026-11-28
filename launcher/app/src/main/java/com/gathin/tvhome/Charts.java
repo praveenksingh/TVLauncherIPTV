@@ -1124,21 +1124,36 @@ final class Charts {
     static List<String[]> lookup(SharedPreferences p, String words) throws Exception {
         String cc = COUNTRY_IDS[mainCountry(p)];
         String q = "query { l: popularTitles(country: " + cc + ", first: 8, sortBy: POPULAR, filter: {searchQuery: " + JSONObject.quote(words) + "})"
-                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title originalReleaseYear posterUrl scoring { tomatoMeter imdbScore } } } } } }";
+                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title originalReleaseYear posterUrl genres { shortName } scoring { tomatoMeter imdbScore } } } } } }";
         JSONArray edges = new JSONObject(post("https://apis.justwatch.com/graphql", new JSONObject().put("query", q).toString()))
                 .getJSONObject("data").getJSONObject("l").getJSONArray("edges");
         List<String[]> out = new ArrayList<>();
         for (int i = 0; i < edges.length(); i++) {
             JSONObject node = edges.getJSONObject(i).getJSONObject("node"), content = node.getJSONObject("content");
             JSONObject scoring = content.optJSONObject("scoring");
+            // Its genres by name ("Action, Drama"), for the IPTV Genre filter.
+            StringBuilder gs = new StringBuilder();
+            JSONArray gl = content.optJSONArray("genres");
+            for (int g = 0; gl != null && g < gl.length(); g++) {
+                JSONObject one = gl.optJSONObject(g);
+                String name = one == null ? null : genreName(one.optString("shortName"));
+                if (name != null) gs.append(gs.length() > 0 ? ", " : "").append(name);
+            }
             out.add(new String[]{content.getString("title"),
                     content.isNull("originalReleaseYear") ? "" : String.valueOf(content.optInt("originalReleaseYear")),
                     scoring == null || scoring.isNull("tomatoMeter") ? "" : String.valueOf(scoring.optInt("tomatoMeter")),
                     node.optString("id"), cc,
                     scoring == null || scoring.isNull("imdbScore") ? "" : String.format(java.util.Locale.US, "%.1f", scoring.optDouble("imdbScore")),
-                    content.isNull("posterUrl") ? "" : "https://images.justwatch.com" + content.optString("posterUrl").replace("{profile}", "s332").replace("{format}", "webp")});
+                    content.isNull("posterUrl") ? "" : "https://images.justwatch.com" + content.optString("posterUrl").replace("{profile}", "s332").replace("{format}", "webp"),
+                    gs.toString()});
         }
         return out;
+    }
+
+    /** A JustWatch genre code ("act") as its name ("Action"); null if not known. */
+    static String genreName(String code) {
+        for (String[] g : GENRES) if (g[0].equals(code)) return g[1];
+        return null;
     }
 
     /** How many titles are fetched for each list on the page, and for a list's own "See all" page. */

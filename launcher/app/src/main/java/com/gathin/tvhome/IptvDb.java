@@ -452,6 +452,30 @@ final class IptvDb extends SQLiteOpenHelper {
     }
 
     /** The genres a library's titles carry, most common first (series only: films are not listed with one). */
+    /** The genres the looked-up titles of a library have, most common first ({name, count}), and how many have any. */
+    List<String[]> lookedUpGenres(int kind, int most) {
+        final Map<String, Integer> counts = new HashMap<>();
+        int titles = 0;
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT genres FROM meta WHERE key LIKE ? AND genres<>''", new String[]{kind + "|%"})) {
+            while (c.moveToNext()) {
+                titles++;
+                for (String g : c.getString(0).split(",")) {
+                    String name = g.trim();
+                    if (name.isEmpty()) continue;
+                    Integer had = counts.get(name);
+                    counts.put(name, had == null ? 1 : had + 1);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        List<String> names = new ArrayList<>(counts.keySet());
+        java.util.Collections.sort(names, (a, b) -> counts.get(b) - counts.get(a));
+        List<String[]> out = new ArrayList<>();
+        out.add(new String[]{"", String.valueOf(titles)});            // first: how many titles have genres so far
+        for (String n : names.size() > most ? names.subList(0, most) : names) out.add(new String[]{n, String.valueOf(counts.get(n))});
+        return out;
+    }
+
     List<String> genres(int kind, int most) {
         final Map<String, Integer> counts = new HashMap<>();
         try (Cursor c = getReadableDatabase().rawQuery("SELECT genre FROM item WHERE kind=" + kind + " AND genre<>''", null)) {
@@ -522,13 +546,25 @@ final class IptvDb extends SQLiteOpenHelper {
     @Override
     public void onOpen(SQLiteDatabase db) {
         super.onOpen(db);
-        if (!db.isReadOnly()) db.execSQL("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, imdb TEXT, tomato TEXT, poster TEXT, at INTEGER)");
+        if (!db.isReadOnly()) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, imdb TEXT, tomato TEXT, poster TEXT, at INTEGER)");
+            // Genres (JustWatch's names, "Action, Drama"), added later: NULL for titles looked up before, so films
+            // are asked about once more and the Genre filter can include them.
+            try (Cursor c = db.rawQuery("PRAGMA table_info(meta)", null)) {
+                boolean has = false;
+                while (c.moveToNext()) has |= "genres".equals(c.getString(1));
+                if (!has) db.execSQL("ALTER TABLE meta ADD COLUMN genres TEXT");
+            }
+        }
     }
 
-    /** {IMDb score, Tomatometer, poster address} for a title's key, each possibly empty; null if never looked up. */
+    /**
+     * {IMDb score, Tomatometer, poster address, genres} for a title's key, each possibly empty (genres null when it
+     * was looked up before genres were kept); null if never looked up.
+     */
     String[] meta(String key) {
-        try (Cursor c = getWritableDatabase().rawQuery("SELECT imdb, tomato, poster FROM meta WHERE key=?", new String[]{key})) {
-            return c.moveToFirst() ? new String[]{c.getString(0), c.getString(1), c.getString(2)} : null;
+        try (Cursor c = getWritableDatabase().rawQuery("SELECT imdb, tomato, poster, genres FROM meta WHERE key=?", new String[]{key})) {
+            return c.moveToFirst() ? new String[]{c.getString(0), c.getString(1), c.getString(2), c.isNull(3) ? null : c.getString(3)} : null;
         } catch (Exception e) {
             return null;
         }
@@ -568,7 +604,9 @@ final class IptvDb extends SQLiteOpenHelper {
     List<Xtream.Item> lacking(int most, String languages) {
         List<Xtream.Item> out = new ArrayList<>();
         String sql = "SELECT " + COLS + " FROM item WHERE kind>0" + (languages.isEmpty() ? "" : " AND " + languages)
-                + " AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key = (item.kind || '|' || item.plain || '|' || CASE WHEN item.year>0 THEN item.year ELSE '' END))"
+                // Not looked up yet; or a film looked up before genres were kept (asked once more for its genres).
+                + " AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key = (item.kind || '|' || item.plain || '|' || CASE WHEN item.year>0 THEN item.year ELSE '' END)"
+                + " AND (item.kind <> " + Xtream.MOVIES + " OR m.genres IS NOT NULL))"
                 + " GROUP BY kind, plain, year ORDER BY added DESC LIMIT " + most;
         try (Cursor c = getWritableDatabase().rawQuery(sql, null)) {
             while (c.moveToNext()) out.add(item(c));
@@ -577,14 +615,15 @@ final class IptvDb extends SQLiteOpenHelper {
         return out;
     }
 
-    void saveMeta(String key, String imdb, String tomato, String poster) {
+    void saveMeta(String key, String imdb, String tomato, String poster, String genres) {
         try {
-            SQLiteStatement put = getWritableDatabase().compileStatement("INSERT OR REPLACE INTO meta(key, imdb, tomato, poster, at) VALUES(?,?,?,?,?)");
+            SQLiteStatement put = getWritableDatabase().compileStatement("INSERT OR REPLACE INTO meta(key, imdb, tomato, poster, at, genres) VALUES(?,?,?,?,?,?)");
             put.bindString(1, key);
             put.bindString(2, imdb);
             put.bindString(3, tomato);
             put.bindString(4, poster);
             put.bindLong(5, System.currentTimeMillis());
+            put.bindString(6, genres == null ? "" : genres);
             put.executeInsert();
         } catch (Exception ignored) {
         }
