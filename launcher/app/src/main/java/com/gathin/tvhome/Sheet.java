@@ -1179,7 +1179,7 @@ final class Sheet {
         LinearLayout body = scrollBody();
         final SharedPreferences p = a.prefs();
         final View[] hide = new View[1];
-        hide[0] = option(body, "Hide what I've watched   \u00B7   in recommendations, charts and IPTV rows", Library.hidesWatched(p), Ui.GREEN, () -> {
+        hide[0] = option(body, "Hide what I've watched", Library.hidesWatched(p), Ui.GREEN, () -> {
             boolean now = !Library.hidesWatched(p);
             p.edit().putBoolean("hide_watched", now).apply();
             ((TextView) hide[0].getTag()).setText(now ? "\u2713" : "");
