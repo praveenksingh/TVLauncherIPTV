@@ -149,6 +149,7 @@ final class Kit {
         v.setClipToOutline(true);
     }
 
+    /** Nothing, as a background. Swapping a background for none asks for a layout; swapping it for this does not. */
     static GradientDrawable clear() {
         return new GradientDrawable();
     }

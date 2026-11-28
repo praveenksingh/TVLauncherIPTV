@@ -744,20 +744,11 @@ public class IptvActivity extends Activity {
     }
 
     private TextView text(String s, int sp, int color) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextColor(color);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        if (sp >= 20) t.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-        return t;
+        return Kit.text(this, s, sp, color);
     }
 
     private GradientDrawable shape(float radiusDp, int fill, int rim) {
-        GradientDrawable g = new GradientDrawable();
-        g.setCornerRadius(radiusDp < 0 ? px(200) : px(radiusDp));
-        g.setColor(fill);
-        if (rim != 0) g.setStroke(Math.max(1, px(0.75f)), rim);
-        return g;
+        return Kit.shape(this, radiusDp, fill, rim);
     }
 
     private static final int INK = Ui.INK, INK_SOFT = Ui.INK_SOFT;
@@ -773,14 +764,6 @@ public class IptvActivity extends Activity {
      */
     private android.graphics.drawable.Drawable lit(View v, float radiusDp, int glow) {
         return Ui.select(v, radiusDp < 0 ? px(200) : px(radiusDp));
-    }
-
-    private static void ink(View v) {
-        Ui.ink(v);
-    }
-
-    private static void calm(View v) {
-        Ui.calm(v);
     }
 
     // ---- Apple TV pieces: the wide Play, round buttons, badges, faces, still cards, row headings --------------
@@ -827,7 +810,7 @@ public class IptvActivity extends Activity {
         t.setSingleLine(true);
         t.setPadding(px(10), 0, 0, 0);
         b.addView(t);
-        if (b.getBackground() instanceof Ui.Lit) ink(b);
+        if (b.getBackground() instanceof Ui.Lit) Ui.ink(b);
     }
 
     /** A round button with a drawn mark; its name shows in `hint` while it is selected. */
@@ -892,7 +875,7 @@ public class IptvActivity extends Activity {
         im.setImageDrawable(new Glyph(glyph, 0xFFFFFFFF));
         im.clearColorFilter();
         im.setTag(R.id.shine, null);                     // the selected look colours the new mark again
-        if (b.getBackground() instanceof Ui.Lit) ink(b);
+        if (b.getBackground() instanceof Ui.Lit) Ui.ink(b);
         boolean showing = hint != null && TextUtils.equals(hint.getText(), b.getContentDescription());
         b.setContentDescription(name);
         if (showing && b.isFocused()) hint.setText(name);
@@ -1395,7 +1378,7 @@ public class IptvActivity extends Activity {
         for (int i = 0; i < menuRows.size(); i++) {
             LinearLayout r = (LinearLayout) menuRows.get(i);
             boolean on = i == menuAt;
-            r.setBackground(on ? lit(r, 12, Ui.FOCUS) : clear());
+            r.setBackground(on ? lit(r, 12, Ui.FOCUS) : Kit.clear());
         }
     }
 
@@ -1815,7 +1798,7 @@ public class IptvActivity extends Activity {
         capIcon.setImageDrawable(new Glyph(TAB_GLYPH[tab], 0xFFFFFFFF));
         capIcon.clearColorFilter();
         capIcon.setTag(R.id.shine, null);
-        if (capsule.getBackground() instanceof Ui.Lit) ink(capsule);
+        if (capsule.getBackground() instanceof Ui.Lit) Ui.ink(capsule);
     }
 
     /** The menu of screens: who is watching and the time at its top, then Search, Home, Live TV, Movies, Series, Settings. */
@@ -1868,8 +1851,8 @@ public class IptvActivity extends Activity {
             t.setPadding(px(12), 0, 0, 0);
             r.addView(t);
             final boolean current = at == tab;
-            r.setBackground(current ? shape(-1, 0x2EFFFFFF, 0) : clear());
-            r.setOnFocusChangeListener((v, f) -> r.setBackground(f ? lit(r, -1, Ui.FOCUS) : current ? shape(-1, 0x2EFFFFFF, 0) : clear()));
+            r.setBackground(current ? shape(-1, 0x2EFFFFFF, 0) : Kit.clear());
+            r.setOnFocusChangeListener((v, f) -> r.setBackground(f ? lit(r, -1, Ui.FOCUS) : current ? shape(-1, 0x2EFFFFFF, 0) : Kit.clear()));
             r.setOnClickListener(v -> {
                 closeNav();
                 if (at != tab) {
@@ -3358,7 +3341,7 @@ public class IptvActivity extends Activity {
                         h.picture.setImageDrawable(null);
                     }
                     // A channel row still shows it is selected, but no longer opens a guide or a preview.
-                    if (!posters) h.itemView.setOnFocusChangeListener((v, f) -> v.setBackground(f ? lit(v, 12, Ui.FOCUS) : clear()));
+                    if (!posters) h.itemView.setOnFocusChangeListener((v, f) -> v.setBackground(f ? lit(v, 12, Ui.FOCUS) : Kit.clear()));
                     return;
                 }
                 if (posters) {
@@ -3407,7 +3390,7 @@ public class IptvActivity extends Activity {
                 tip(h.itemView, () -> IptvStore.favourite(IptvActivity.this, x.key()) ? "Remove from favourites" : "Add to favourites");
                 if (!posters) {
                     h.itemView.setOnFocusChangeListener((v, f) -> {
-                        v.setBackground(f ? lit(v, 12, Ui.FOCUS) : clear());
+                        v.setBackground(f ? lit(v, 12, Ui.FOCUS) : Kit.clear());
                         if (f) {
                             showGuide(x, guide);
                             previewSoon(x);
@@ -3699,7 +3682,7 @@ public class IptvActivity extends Activity {
                 h.name.setText(names.get(at)[1]);
                 final Runnable paint = () -> {
                     boolean f = h.name.isFocused();
-                    h.name.setBackground(f ? lit(h.name, 10, Ui.FOCUS) : at == picked[0] ? shape(10, 0x33FFFFFF, 0) : clear());
+                    h.name.setBackground(f ? lit(h.name, 10, Ui.FOCUS) : at == picked[0] ? shape(10, 0x33FFFFFF, 0) : Kit.clear());
                     h.name.setTextColor(f ? INK : at == picked[0] ? 0xFFFFFFFF : 0xB8FFFFFF);
                 };
                 paint.run();
@@ -3836,11 +3819,6 @@ public class IptvActivity extends Activity {
             halo.setAlpha(pic.getDrawable() == null ? 50 : 120);          // no artwork yet: a faint plain light
         });
         return c;
-    }
-
-    /** Nothing, as a background. Swapping a background for none asks for a layout; swapping it for this does not. */
-    private static GradientDrawable clear() {
-        return new GradientDrawable();
     }
 
     private static android.graphics.Bitmap halo;
