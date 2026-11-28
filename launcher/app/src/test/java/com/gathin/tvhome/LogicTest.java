@@ -548,4 +548,63 @@ public class LogicTest {
         assertEquals("Update", Sports.alertHead(q1, q2));        // a new quarter: the score as it stands
         assertEquals("Final", Sports.alertHead(q2, end));
     }
+
+    // ---- Player: skips and freezes ---------------------------------------------------------------------
+
+    private static final long MIN = 60_000L;
+
+    @Test
+    public void skipsLearnRecapIntroAndCredits() {
+        Skips.Plan p = Skips.read("", 0);
+        long dur = 44 * MIN;
+        assertTrue(Skips.learnJump(p, 5_000, 60_000, dur));               // a recap at the start
+        assertTrue(Skips.learnJump(p, 90_000, 150_000, dur));             // then the intro
+        assertEquals("OK: skip recap", Skips.prompt(p, 10_000, dur, true));
+        assertEquals(60_000, Skips.skipTo(p, 10_000));
+        assertEquals("OK: skip intro", Skips.prompt(p, 100_000, dur, true));
+        assertEquals(150_000, Skips.skipTo(p, 100_000));
+        assertEquals("", Skips.prompt(p, 20 * MIN, dur, true));
+        assertTrue(Skips.learnJump(p, dur - 2 * MIN, dur - 500, dur));    // a jump to the end: credits
+        assertEquals(2 * MIN, p.credits);
+        assertEquals("OK: next episode", Skips.prompt(p, dur - 2 * MIN + 3_000, dur, true));
+        assertEquals("", Skips.prompt(p, dur - 2 * MIN + 3_000, dur, false));    // no next episode
+        assertEquals("", Skips.prompt(p, dur - 2 * MIN + 20_000, dur, true));    // only for twelve seconds
+        Skips.Plan again = Skips.read(Skips.write(p), 0);
+        assertEquals(2, again.parts.size());
+        assertEquals(2 * MIN, again.credits);
+    }
+
+    @Test
+    public void skipsIgnoreOrdinaryJumpsAndReplaceOverlaps() {
+        Skips.Plan p = Skips.read("", 0);
+        long dur = 44 * MIN;
+        assertTrue(!Skips.learnJump(p, 20 * MIN, 21 * MIN, dur));         // the middle of an episode
+        assertTrue(!Skips.learnJump(p, 30_000, 35_000, dur));             // too short a jump
+        assertTrue(!Skips.learnJump(p, 30_000, 30_000 + 5 * MIN, dur));   // too long a jump
+        assertTrue(Skips.learnJump(p, 60_000, 120_000, dur));
+        assertTrue(Skips.learnJump(p, 70_000, 125_000, dur));             // the same intro, a little later: replaced
+        assertEquals(1, p.parts.size());
+        assertEquals(70_000, p.parts.get(0)[0]);
+        assertEquals("OK: skip intro", Skips.prompt(p, 75_000, dur, true));
+    }
+
+    @Test
+    public void skipsLearnCreditsFromLeavingAndReadTheOldIntro() {
+        Skips.Plan p = Skips.read("", 0);
+        long dur = 44 * MIN;
+        assertTrue(!Skips.learnLeave(p, 20 * MIN, dur));                  // left in the middle
+        assertTrue(Skips.learnLeave(p, dur - 3 * MIN, dur));
+        assertEquals(3 * MIN, p.credits);
+        Skips.Plan old = Skips.read("", 95_000);                           // the older skip-intro point
+        assertEquals("OK: skip intro", Skips.prompt(old, 10_000, dur, true));
+        assertEquals(95_000, Skips.skipTo(old, 10_000));
+        assertEquals("", Skips.prompt(old, 2_000, dur, true));            // not in the first three seconds
+    }
+
+    @Test
+    public void freezeLimits() {
+        assertEquals(10_000, Skips.freezeLimit(true, true));
+        assertEquals(15_000, Skips.freezeLimit(false, true));
+        assertEquals(25_000, Skips.freezeLimit(true, false));
+    }
 }

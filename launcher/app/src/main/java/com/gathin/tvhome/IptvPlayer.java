@@ -161,9 +161,9 @@ public class IptvPlayer extends Activity implements Player.Listener {
         root.addView(subtitles, sl);
 
         buildControls();
-        // Skip intro: a quiet line, only on an episode of a series whose intro was skipped once before.
+        // The prompt line: "OK: skip recap", "OK: skip intro" or "OK: next episode", only on an episode of a series
+        // whose recap, intro or credits the viewer skipped once before. One line, one place, kept current by `tick`.
         skipLine = new TextView(this);
-        skipLine.setText("OK: skip intro");
         skipLine.setTextColor(0xF2FFFFFF);
         skipLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         skipLine.setPadding(px(14), px(7), px(14), px(7));
@@ -176,7 +176,6 @@ public class IptvPlayer extends Activity implements Player.Listener {
         FrameLayout.LayoutParams skl = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
         skl.setMargins(0, 0, px(48), px(110));
         root.addView(skipLine, skl);
-        main.post(introWatch);
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
                 .setUserAgent("Mozilla/5.0 (Linux; Android 7.1) tvhome-iptv").setConnectTimeoutMs(15000).setReadTimeoutMs(20000);
         player = new ExoPlayer.Builder(this)
@@ -331,6 +330,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
     /** The line of the film: what has loaded, what has played, and (while scrubbing) where it will jump to. */
     private static final class Bar extends View {
         float played, loaded, target = -1f;
+        float mark = -1f;                          // where this viewing started (a resumed film), or -1
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         Bar(Context c) {
@@ -347,6 +347,11 @@ public class IptvPlayer extends Activity implements Player.Listener {
             float at = target >= 0 ? target : played;
             p.setColor(Ui.FOCUS | 0xFF000000);
             c.drawRoundRect(new RectF(0, mid - r, w * Math.min(1f, at), mid + r), r, r, p);
+            if (mark > 0.01f && mark < 0.99f) {            // a thin upright tick: where you left off last time
+                p.setColor(0xE6FFFFFF);
+                float x = w * mark, half = Math.max(1f, h * 0.05f);
+                c.drawRect(x - half, mid - h * 0.4f, x + half, mid + h * 0.4f, p);
+            }
             p.setColor(0xFFFFFFFF);
             c.drawCircle(Math.max(h * 0.35f, Math.min(w - h * 0.35f, w * at)), mid, target >= 0 ? h * 0.42f : h * 0.3f, p);
         }
@@ -371,6 +376,10 @@ public class IptvPlayer extends Activity implements Player.Listener {
         timeNow.setText(now.live ? "LIVE" : "0:00");
         bar.played = bar.loaded = 0f;            // a new title starts with an empty line
         bar.target = -1f;
+        bar.mark = -1f;
+        resumedAt = 0;
+        skips = episode() ? Skips.read(Profiles.prefs(this).getString("iptv_skips_" + now.itemKey, ""),
+                Profiles.prefs(this).getLong("iptv_intro_" + now.itemKey, 0)) : null;
         bar.invalidate();
         open(now.url);
         showControls(true);
@@ -427,9 +436,13 @@ public class IptvPlayer extends Activity implements Player.Listener {
             IptvStore.Seen left = IptvStore.seen(this, now.key);
             if (left != null && !left.finished() && left.pos > 30_000) {
                 player.seekTo(left.pos);
+                resumedAt = left.pos;
                 flash("Resumed at " + IptvActivity.clock(left.pos));
             }
         }
+        started = false;
+        stuckFor = steadyFor = 0;
+        lastPos = -1;
         now.fromStart = false;
         player.play();
     }
@@ -453,7 +466,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             if (status.getVisibility() != View.VISIBLE) say("Loading…");
         } else if (state == Player.STATE_READY) {
             if ("Loading…".contentEquals(status.getText())) say("");
-            retries = 0;
+            started = true;
         } else if (state == Player.STATE_ENDED && !now.live) {
             remember();
             if (stopAfter || index + 1 >= queue.size()) finish();
@@ -518,6 +531,28 @@ public class IptvPlayer extends Activity implements Player.Listener {
         }
     }
 
+    /**
+     * The one way back from a stream that failed or froze: up to two tries, the film or episode picking up where it
+     * stopped. False when both have been used (the caller then says why). The count goes back to nothing only after
+     * twenty seconds of steady playing, so a stream that keeps failing at once does not loop.
+     */
+    private boolean reconnect() {
+        if (retries++ >= 2) return false;
+        say("Reconnecting…");
+        stuckFor = 0;
+        final long at = player.getCurrentPosition();
+        // A frozen stream is still "prepared": stopping it first makes prepare() open it again (the item is kept).
+        if (player.getPlaybackState() != Player.STATE_IDLE) player.stop();
+        main.postDelayed(() -> {
+            if (player != null) {
+                player.prepare();
+                if (!now.live && at > 0) player.seekTo(at);
+                player.play();
+            }
+        }, 1500);
+        return true;
+    }
+
     @Override
     public void onPlayerError(PlaybackException error) {
         Log.w(TAG, "playback error: " + error.getErrorCodeName() + " " + error.getMessage());
@@ -527,18 +562,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             open(now.alt);
             return;
         }
-        if (retries++ < 2) {
-            say("Reconnecting…");
-            main.postDelayed(() -> {
-                if (player != null) {
-                    long at = player.getCurrentPosition();
-                    player.prepare();
-                    if (!now.live && at > 0) player.seekTo(at);
-                    player.play();
-                }
-            }, 1500);
-            return;
-        }
+        if (reconnect()) return;
         int http = 0;
         for (Throwable t = error; t != null && http == 0; t = t.getCause())
             if (t instanceof androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)
@@ -593,8 +617,11 @@ public class IptvPlayer extends Activity implements Player.Listener {
                     timeAll.setText(IptvActivity.clock(dur));
                 }
                 if (!scrubbing) timeNow.setText(IptvActivity.clock(pos));
+                if (resumedAt > 0 && dur > 0 && dur != C.TIME_UNSET) bar.mark = resumedAt / (float) dur;
                 bar.invalidate();
+                prompt(pos, dur);
             }
+            watchFreeze();
             if (++n % 10 == 0 && player.isPlaying()) remember();
             if (sleepAt > 0 && System.currentTimeMillis() >= sleepAt) {
                 finish();
@@ -636,7 +663,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
     };
 
     private void offerNext() {
-        countdown = 8;
+        countdown = 10;
         nextCard.setVisibility(View.VISIBLE);
         main.post(count);
     }
@@ -745,31 +772,60 @@ public class IptvPlayer extends Activity implements Player.Listener {
         return now != null && !now.live && !now.key.equals(now.itemKey);
     }
 
-    /** Where this series' intro ends, learnt from a skip in an earlier episode; 0 if not known. */
-    private long introEnd() {
-        return episode() ? Profiles.prefs(this).getLong("iptv_intro_" + now.itemKey, 0) : 0;
+    /** What this series lets the viewer skip (null for a film or a channel). */
+    private Skips.Plan skips;
+    private long resumedAt, lastPos = -1, stuckFor, steadyFor;
+    private boolean started;
+
+    private void saveSkips() {
+        if (skips != null && episode()) Profiles.prefs(this).edit().putString("iptv_skips_" + now.itemKey, Skips.write(skips))
+                .remove("iptv_intro_" + now.itemKey).apply();
     }
 
-    /** Every second: the skip line shows while an episode is still in its intro. */
-    private final Runnable introWatch = new Runnable() {
-        @Override
-        public void run() {
-            long end = introEnd(), pos = player != null ? player.getCurrentPosition() : 0;
-            boolean show = end > 0 && pos > 3_000 && pos < end - 5_000 && pos < 180_000 && !scrubbing && sheet == null && channels == null
-                    && player != null && player.isPlaying();
-            if (skipLine != null && (skipLine.getVisibility() == View.VISIBLE) != show) skipLine.setVisibility(show ? View.VISIBLE : View.GONE);
-            main.postDelayed(this, 1000);
+    /** Every half second: the prompt line says what OK skips now, or goes. */
+    private void prompt(long pos, long dur) {
+        String say = skips == null || scrubbing || sheet != null || channels != null || player == null || !player.isPlaying()
+                || nextCard.getVisibility() == View.VISIBLE ? ""
+                : Skips.prompt(skips, pos, dur == C.TIME_UNSET ? 0 : dur, index + 1 < queue.size());
+        if (!say.contentEquals(skipLine.getText())) skipLine.setText(say);
+        int want = say.isEmpty() ? View.GONE : View.VISIBLE;
+        if (skipLine.getVisibility() != want) skipLine.setVisibility(want);
+    }
+
+    /**
+     * Every half second: a stream meant to be playing that has not moved for too long (Skips.freezeLimit) has frozen
+     * without saying so; it is reconnected like a failed one. Twenty seconds of steady playing clears the tries.
+     */
+    private void watchFreeze() {
+        if (player == null) return;
+        int st = player.getPlaybackState();
+        boolean meant = player.getPlayWhenReady() && !scrubbing && (st == Player.STATE_BUFFERING || st == Player.STATE_READY);
+        long pos = player.getCurrentPosition();
+        boolean moving = pos != lastPos;
+        lastPos = pos;
+        if (!meant || (moving && player.isPlaying())) {
+            stuckFor = 0;
+            if (meant) {
+                steadyFor += 500;
+                if (steadyFor >= 20_000) retries = 0;
+            }
+            return;
         }
-    };
+        steadyFor = 0;
+        stuckFor += 500;
+        if (stuckFor < Skips.freezeLimit(now.live, started)) return;
+        stuckFor = 0;
+        Log.w(TAG, "stream froze at " + pos);
+        if (!reconnect()) say("The stream stopped responding.   OK: try again");
+    }
 
     private void commitScrub() {
         main.removeCallbacks(commit);
         if (!scrubbing) return;
         // A jump forward from the first two and a half minutes of an episode, to within five: taken as skipping
         // the intro, remembered for the series, so the next episodes offer "OK: skip intro".
-        long from = player.getCurrentPosition();
-        if (episode() && from < 150_000 && scrubTo > from + 15_000 && scrubTo < 300_000)
-            Profiles.prefs(this).edit().putLong("iptv_intro_" + now.itemKey, scrubTo).apply();
+        long from = player.getCurrentPosition(), dur = player.getDuration();
+        if (skips != null && Skips.learnJump(skips, from, scrubTo, dur == C.TIME_UNSET ? 0 : dur)) saveSkips();
         scrubbing = false;
         bar.target = -1f;
         bubble.setVisibility(View.GONE);
@@ -830,11 +886,22 @@ public class IptvPlayer extends Activity implements Player.Listener {
             case KeyEvent.KEYCODE_MEDIA_PLAY:
             case KeyEvent.KEYCODE_MEDIA_PAUSE:
                 if (!first) return true;
-                if (skipLine != null && skipLine.getVisibility() == View.VISIBLE
+                // OK: first the next-episode card (above), then the prompt line, then play and pause.
+                if (skipLine != null && skipLine.getVisibility() == View.VISIBLE && skips != null
                         && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER)) {
-                    player.seekTo(introEnd());
+                    String what = skipLine.getText().toString();
                     skipLine.setVisibility(View.GONE);
-                    flash("Intro skipped");
+                    if (what.contains("next episode") && index + 1 < queue.size()) {
+                        long dur = player.getDuration();          // this one counts as watched to its end
+                        if (dur > 0 && dur != C.TIME_UNSET) IptvStore.mark(this, now.key, now.itemKey, now.title, now.sub, now.icon, dur, dur);
+                        play(index + 1);
+                        return true;
+                    }
+                    long to = Skips.skipTo(skips, player.getCurrentPosition());
+                    if (to > 0) {
+                        player.seekTo(to);
+                        flash(what.contains("recap") ? "Recap skipped" : "Intro skipped");
+                    }
                     return true;
                 }
                 if (status.getVisibility() == View.VISIBLE && status.getText().toString().contains("try again")) {
@@ -1193,6 +1260,9 @@ public class IptvPlayer extends Activity implements Player.Listener {
     protected void onPause() {
         super.onPause();
         remember();
+        // Leaving an episode near its end, after most of it: the credits begin about here.
+        if (skips != null && player != null && player.getDuration() != C.TIME_UNSET
+                && Skips.learnLeave(skips, player.getCurrentPosition(), player.getDuration())) saveSkips();
         if (player != null) player.pause();
     }
 
