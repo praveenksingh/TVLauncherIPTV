@@ -468,7 +468,7 @@ public class IptvActivity extends Activity {
     private boolean inFront;
     private View scoreNote;
     /** Home's two places for games while Home is showing, and the Home they belong to. */
-    private LinearLayout homeTrack, homeTeams;
+    private LinearLayout homeTrack, homeTeams, homeBig;
     private int homeGen = -1;
 
     /**
@@ -484,7 +484,16 @@ public class IptvActivity extends Activity {
                 main.postDelayed(this, 5 * 60_000L);
                 return;
             }
+            // One fetch at a time: a Home built (or a return) while one is under way asks again a little later.
+            if (sportsBusy) {
+                main.postDelayed(this, 5000);
+                return;
+            }
+            sportsBusy = true;
             final Runnable again = this;
+            // The big leagues and Formula 1 only for Home, where their row is.
+            final boolean wantBig = tab == HOME && stack.isEmpty();
+            final long[] next = {5 * 60_000L};
             Ui.work(() -> {
                 List<Sports.Game> got;
                 try {
@@ -494,14 +503,14 @@ public class IptvActivity extends Activity {
                     got = null;
                 }
                 final List<Sports.Game> games = got;
+                // The followed teams first (their alerts and rows never wait for the big leagues), then the last row.
                 main.post(() -> {
-                    if (isFinishing() || !inFront) return;          // left meanwhile: onResume starts it again
-                    long next = 5 * 60_000L;
+                    if (isFinishing() || !inFront) return;
                     if (games != null) {
                         java.util.Set<String> tracked = Sports.trackedIds(p, games);
                         for (Sports.Game g : games) {
                             // Also a game past its listed start but not begun yet (a late kick-off), so its start is told.
-                            if (g.live() || Sports.aboutToStart(g.state, g.start, System.currentTimeMillis())) next = 60_000L;
+                            if (g.live() || Sports.aboutToStart(g.state, g.start, System.currentTimeMillis())) next[0] = 60_000L;
                             // A game that was tracked stays watched until its end, so its Final is told.
                             if (!tracked.contains(g.id) && !(g.done() && alertSeen.containsKey(g.id))) {
                                 alertSeen.remove(g.id);
@@ -512,11 +521,33 @@ public class IptvActivity extends Activity {
                         }
                         showGames(games, tracked);
                     }
-                    main.postDelayed(again, next);
+                });
+                List<Sports.Game> gotBig = null;
+                if (wantBig) {
+                    try {
+                        gotBig = Sports.loadBig(getApplicationContext());
+                    } catch (Exception e) {
+                        Log.w("Sports", "big load failed: " + e);
+                    }
+                }
+                final List<Sports.Game> big = gotBig;
+                main.post(() -> {
+                    sportsBusy = false;
+                    if (isFinishing() || !inFront) return;          // left meanwhile: onResume starts it again
+                    if (big != null) {
+                        // A big-league game on now, with Home showing: its score on the last row a minute old at most
+                        // (its board is read again only then).
+                        if (tab == HOME && stack.isEmpty()) for (Sports.Game g : big) if (g.live()) next[0] = 60_000L;
+                        showBig(big);
+                    }
+                    main.postDelayed(again, next[0]);
                 });
             });
         }
     };
+
+    /** A fetch of the games is under way (main thread only). */
+    private boolean sportsBusy;
 
     /** A small note at the lower right for six seconds: "SCORE · Tennessee 21 – 14 Louisville · 2nd 4:12". */
     private void scoreAlert(Sports.Game g, String head) {
@@ -2091,11 +2122,13 @@ public class IptvActivity extends Activity {
                 }
                 // A game the viewer chose to track sits at the top; the followed teams' games at the end of Home.
                 // Both arrive after the rest of Home, from the network.
-                final LinearLayout trackBox = new LinearLayout(this), teamsBox = new LinearLayout(this);
+                final LinearLayout trackBox = new LinearLayout(this), teamsBox = new LinearLayout(this), bigBox = new LinearLayout(this);
                 trackBox.setOrientation(LinearLayout.VERTICAL);
                 trackBox.setClipChildren(false);
                 teamsBox.setOrientation(LinearLayout.VERTICAL);
                 teamsBox.setClipChildren(false);
+                bigBox.setOrientation(LinearLayout.VERTICAL);
+                bigBox.setClipChildren(false);
                 body.addView(trackBox);
                 if (!going.isEmpty()) {
                     LinearLayout row = strip(body, "Continue Watching");
@@ -2187,11 +2220,15 @@ public class IptvActivity extends Activity {
                     if (all != null && list.size() >= 6) row.addView(seeAll(all));
                 }
                 body.addView(teamsBox);
+                body.addView(bigBox);           // the last row: every game of the big leagues, and Formula 1
                 homeTrack = trackBox;
                 homeTeams = teamsBox;
+                homeBig = bigBox;
+                bigShown = null;                // a new, empty row: built in full
                 homeGen = mine;
                 if (Profiles.prefs(this).getBoolean("sport_on", true)) {
                     if (lastGames != null) showGames(lastGames, Sports.trackedIds(Profiles.prefs(this), lastGames));
+                    if (lastBig != null) showBig(lastBig);
                     main.post(sportsWatch);           // fresh scores now, then on its own timer
                 }
                 if (heroFrame != null) quickJumps(heroFrame, body);
@@ -2366,12 +2403,57 @@ public class IptvActivity extends Activity {
                 if (w != null) fillGame(w, g);
             }
         }
-        for (java.util.Iterator<String> it = gameWords.keySet().iterator(); it.hasNext(); ) if (!it.next().endsWith("@top")) it.remove();
+        for (java.util.Iterator<String> it = gameWords.keySet().iterator(); it.hasNext(); ) {
+            String k = it.next();
+            if (!k.endsWith("@top") && !k.endsWith("@big")) it.remove();
+        }
         homeTeams.removeAllViews();
         LinearLayout row = strip(homeTeams, "Your Teams");
         for (Sports.Game g : games) row.addView(gameCard(g, false));
         row.addView(wide("Edit teams", games.isEmpty() ? "No games this week" : "Add or remove teams", "", 0f, () -> go(this::teamsPage)));
     }
+
+    /** The big leagues' games and Formula 1's sessions as last fetched, so a Home built again shows them at once. */
+    private List<Sports.Game> lastBig;
+
+    /**
+     * Home's last row: every game on now or still to come today and tomorrow in the big football leagues, and this
+     * week's Formula 1 qualifying, sprint and race, each opening its channel. A game of a followed team is left to
+     * Your Teams. With the selector on the row only the scores and times change.
+     */
+    private void showBig(List<Sports.Game> games) {
+        lastBig = games;
+        if (homeGen != gen || tab != HOME || !stack.isEmpty() || homeBig == null || !homeBig.isAttachedToWindow()) return;
+        java.util.Set<String> mine = new java.util.HashSet<>();
+        if (lastGames != null) for (Sports.Game g : lastGames) mine.add(g.id.substring(g.id.lastIndexOf(':') + 1));
+        // A finished game is not put on the row; one already there is given its Final in place (below).
+        List<Sports.Game> show = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
+        for (Sports.Game g : games)
+            if (!g.done() && !mine.contains(g.id.substring(g.id.lastIndexOf(':') + 1))) {
+                show.add(g);
+                ids.add(g.id);
+            }
+        View now = getCurrentFocus();
+        // With the selector on the row, or the same games as the row has, only the words change: the row is not
+        // built again every minute while a game is on.
+        if ((now != null && isInside(now, homeBig)) || ids.equals(bigShown)) {
+            for (Sports.Game g : games) {
+                TextView[] w = gameWords.get(g.id + "@big");
+                if (w != null) fillGame(w, g);
+            }
+            return;
+        }
+        bigShown = ids;
+        for (java.util.Iterator<String> it = gameWords.keySet().iterator(); it.hasNext(); ) if (it.next().endsWith("@big")) it.remove();
+        homeBig.removeAllViews();
+        if (show.isEmpty()) return;
+        LinearLayout row = strip(homeBig, "Soccer & Formula 1");
+        for (Sports.Game g : show) row.addView(gameCard(g, false, true));
+    }
+
+    /** The games on the last row as built, in order, so a fetch with the same ones only changes their words. */
+    private List<String> bigShown;
 
     private static boolean isInside(View v, View box) {
         for (Object p = v; p instanceof View; p = ((View) p).getParent()) if (p == box) return true;
@@ -2396,6 +2478,14 @@ public class IptvActivity extends Activity {
 
     /** A game: the league, both teams with their logos and scores, when, and where it is on. */
     private View gameCard(final Sports.Game g, final boolean top) {
+        return gameCard(g, top, false);
+    }
+
+    /**
+     * `big`: a card on the last row (a game of the big leagues or an F1 session): OK watches it, Menu only says where;
+     * there is no Track, as only followed teams' games are tracked. A race card shows the Grand Prix and the session.
+     */
+    private View gameCard(final Sports.Game g, final boolean top, final boolean big) {
         final LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(px(16), px(12), px(16), px(12));
@@ -2447,7 +2537,7 @@ public class IptvActivity extends Activity {
         words[5] = where;
         words[0].setTag(g);
         fillGame(words, g);
-        gameWords.put(top ? g.id + "@top" : g.id, words);
+        gameWords.put(big ? g.id + "@big" : top ? g.id + "@top" : g.id, words);
         card.setOnFocusChangeListener((v, f) -> {
             card.setBackground(f ? lit(card, 16, Ui.FOCUS) : idle(card, 16));
             // On the light selected card the words turn dark; a live game's time stays red, a deeper red.
@@ -2456,12 +2546,16 @@ public class IptvActivity extends Activity {
             fillGame(words, (Sports.Game) words[0].getTag(), f);
             card.animate().scaleX(f ? 1.05f : 1f).scaleY(f ? 1.05f : 1f).setDuration(Ui.FOCUS_MS).start();
         });
-        card.setOnClickListener(v -> watchGame(g));
+        card.setOnClickListener(v -> watchGame((Sports.Game) words[0].getTag()));
         boolean tracking = g.id.equals(Sports.tracked(Profiles.prefs(this)));
-        tip(card, () -> tracking ? "Stop tracking" : autoTracked(g) ? "Tracked: Track live games is on" : "Track: pull this game to the top");
+        if (big) tip(card, () -> "Where to watch");
+        else tip(card, () -> tracking ? "Stop tracking" : autoTracked(g) ? "Tracked: Track live games is on" : "Track: pull this game to the top");
         card.setOnKeyListener((v, code, e) -> {
             if (code != KeyEvent.KEYCODE_MENU) return false;
-            if (e.getAction() == KeyEvent.ACTION_UP) gameMenu(g);
+            if (e.getAction() == KeyEvent.ACTION_UP) {
+                if (big) watchMenu((Sports.Game) words[0].getTag());
+                else gameMenu(g);
+            }
             return true;
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(290), -2);
@@ -2483,7 +2577,8 @@ public class IptvActivity extends Activity {
         w[2].setTextColor(ink);
         w[1].setTextColor(ink);
         w[3].setTextColor(ink);
-        boolean scored = g.live() || g.done();
+        boolean scored = (g.live() || g.done()) && !g.race();
+        if (g.race()) w[2].setText(g.home.name);          // the session, and the leader while it runs
         w[1].setText(scored ? g.away.score : "");
         w[3].setText(scored ? g.home.score : "");
         if (g.done()) {
@@ -2526,6 +2621,30 @@ public class IptvActivity extends Activity {
         SharedPreferences p = Profiles.prefs(this);
         if (g.id.equals(Sports.tracked(p)) || lastGames == null) return false;
         return Sports.trackedIds(p, lastGames).contains(g.id);
+    }
+
+    /** Menu on a last-row card: its channel and its streaming app, whichever there are. */
+    private void watchMenu(final Sports.Game g) {
+        final List<String> words = new ArrayList<>();
+        final List<Runnable> acts = new ArrayList<>();
+        if (g.channel != null) {
+            words.add("Watch on " + g.channel.name);
+            acts.add(() -> activate(g.channel, null));
+        }
+        if (!g.app.isEmpty()) {
+            words.add("Open " + g.app);
+            acts.add(() -> {
+                stopPreview();
+                Sports.openApp(this, g);
+            });
+        }
+        if (words.isEmpty()) {
+            words.add(g.on.isEmpty() ? "No TV listing yet" : "On " + TextUtils.join(", ", g.on) + ", not in your channels");
+            acts.add(() -> {
+            });
+        }
+        menu(g.race() ? g.away.name + "   ·   " + g.home.name : g.away.name + " at " + g.home.name,
+                words.toArray(new String[0]), 0, c -> acts.get(c).run());
     }
 
     /** Menu on a game: track it (pull it to the top of Home), where to watch it, edit teams. */

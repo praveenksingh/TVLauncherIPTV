@@ -22,7 +22,8 @@ import java.util.TimeZone;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The IPTV home's score line: today's and tomorrow's games of the teams followed, with the live score.
+ * The IPTV home's score line: today's and tomorrow's games of the teams followed, with the live score; and its last
+ * row, every game of the big football leagues today and tomorrow and Formula 1's sessions this week (`loadBig`).
  * Fixtures, scores and who shows each game come from ESPN's public team pages (no account). Each game is matched to a channel in the IPTV list by its broadcaster's name; a game only on a
  * streaming service opens that service's app instead (or its Appstore page, if the app is not on the stick).
  */
@@ -66,6 +67,11 @@ final class Sports {
 
         boolean done() {
             return "post".equals(state);
+        }
+
+        /** A Formula 1 session: `away` holds the Grand Prix, `home` the session ("Race", "Qualifying"). */
+        boolean race() {
+            return path.startsWith("racing/");
         }
     }
 
@@ -348,6 +354,321 @@ final class Sports {
         return a;
     }
 
+    // ---- every game of the big leagues, and Formula 1 -----------------------------------------------
+
+    /** The leagues whose every game is on Home's last row: {ESPN path, name}. */
+    static final String[][] BIG = {{"soccer/eng.1", "Premier League"}, {"soccer/esp.1", "La Liga"}, {"soccer/ita.1", "Serie A"},
+            {"soccer/ger.1", "Bundesliga"}, {"soccer/fra.1", "Ligue 1"}, {"soccer/uefa.champions", "Champions League"},
+            {"soccer/uefa.europa", "Europa League"}, {"soccer/usa.1", "MLS"}};
+    private static final String F1 = "racing/f1";
+
+    /** One scoreboard as last read: {when read (Long), its games (List<Game>)}. */
+    private static final Map<String, Object[]> boards = new ConcurrentHashMap<>();
+    /** Where each game is on, found once and kept about half an hour: {kept until, channel, app name, app package}. */
+    private static final Map<String, Object[]> placeOf = new ConcurrentHashMap<>();
+
+    /**
+     * The games on now or still to come today and tomorrow in the big leagues, and Formula 1's qualifying, sprint and
+     * race sessions this week, each with where to watch it; on now first, then soonest. Network: off the main thread.
+     */
+    static List<Game> loadBig(Context c) {
+        final SharedPreferences p = Profiles.prefs(c);
+        // ESPN's days are US Eastern days; the window itself is the stick's today and tomorrow.
+        SimpleDateFormat day = new SimpleDateFormat("yyyyMMdd", Locale.US);
+        day.setTimeZone(TimeZone.getTimeZone("America/New_York"));
+        long now = System.currentTimeMillis(), today = startOfToday(), endTomorrow = today + 2 * 86_400_000L;
+        List<String[]> asks = new ArrayList<>();
+        for (String[] l : BIG)
+            for (int d = 0; d < 2; d++) asks.add(new String[]{l[0], l[1], BASE + l[0] + "/scoreboard?dates=" + day.format(new Date(now + d * 86_400_000L))});
+        asks.add(new String[]{F1, "Formula 1", BASE + F1 + "/scoreboard"});
+        List<java.util.concurrent.Future<List<Game>>> jobs = new ArrayList<>();
+        for (final String[] a : asks) jobs.add(NET.submit(() -> board(p, a[0], a[1], a[2])));
+        LinkedHashMap<String, Game> all = new LinkedHashMap<>();
+        for (java.util.concurrent.Future<List<Game>> j : jobs) {
+            try {
+                for (Game g : j.get(25, java.util.concurrent.TimeUnit.SECONDS)) {
+                    long until = g.race() ? now + 7 * 86_400_000L : endTomorrow;
+                    // On now, still to come (a kick-off up to three hours late still waits), or finished today: a
+                    // finished game is not shown again, but one on the row while the selector is there gets its Final.
+                    if (g.live() || (g.done() && g.start >= today - 6 * 3600_000L) || ("pre".equals(g.state) && g.start > now - 3 * 3600_000L && g.start < until))
+                        all.put(g.id, g);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "board: " + e);
+            }
+        }
+        List<Game> a = new ArrayList<>(all.values());
+        Collections.sort(a, (x, y) -> x.live() != y.live() ? (x.live() ? -1 : 1) : Long.compare(x.start, y.start));
+        // Old days' boards and places past their time are let go, so neither grows over weeks.
+        for (java.util.Iterator<Object[]> it = boards.values().iterator(); it.hasNext(); ) if (now - (Long) it.next()[0] > 86_400_000L) it.remove();
+        for (java.util.Iterator<Object[]> it = placeOf.values().iterator(); it.hasNext(); ) if (now >= (Long) it.next()[0]) it.remove();
+        IptvDb db = IptvDb.get(c);
+        for (Game g : a) {
+            if (g.done()) continue;                         // nothing to watch: no channel looked for
+            String key = g.id + "|" + g.on;
+            Object[] was = placeOf.get(key);
+            if (was != null && now < (Long) was[0]) {
+                g.channel = (Xtream.Item) was[1];
+                g.app = (String) was[2];
+                g.appPkg = (String) was[3];
+                continue;
+            }
+            if (g.race()) whereRace(c, db, g);
+            else where(c, db, g);
+            // Kept 30 to 40 minutes (spread, so the lookups do not all come again in the same minute); a game with
+            // nowhere found is looked at again in three, as the channel list may only have been refreshing.
+            boolean found = g.channel != null || !g.app.isEmpty();
+            long keep = found ? 30 * 60_000L + (Math.abs(g.id.hashCode()) % 10) * 60_000L : 3 * 60_000L;
+            placeOf.put(key, new Object[]{now + keep, g.channel, g.app, g.appPkg});
+        }
+        return a;
+    }
+
+    /** One league's scoreboard (one day) or Formula 1's; read again after a minute while a game in it is near or on, else 15. */
+    private static List<Game> board(SharedPreferences p, String path, String leagueName, String address) {
+        Object[] have = boards.get(address);
+        long now = System.currentTimeMillis();
+        if (have != null) {
+            @SuppressWarnings("unchecked") List<Game> was = (List<Game>) have[1];
+            boolean busy = false;
+            for (Game g : was) busy |= g.live() || aboutToStart(g.state, g.start, now);
+            if (now - (Long) have[0] < (busy ? 60_000L : 15 * 60_000L)) return was;
+        }
+        try {
+            JSONObject root = new JSONObject(Weather.get(address));
+            JSONArray ev = root.optJSONArray("events");
+            List<Game> out = new ArrayList<>();
+            String logo = "";
+            JSONArray leagues = root.optJSONArray("leagues");
+            JSONArray logos = leagues == null || leagues.length() == 0 ? null : leagues.getJSONObject(0).optJSONArray("logos");
+            if (logos != null && logos.length() > 0) logo = logos.getJSONObject(0).optString("href");
+            for (int i = 0; ev != null && i < ev.length(); i++) {
+                try {
+                    if (path.equals(F1)) out.addAll(sessions(path, leagueName, logo, ev.getJSONObject(i)));
+                    else out.add(game(p, path, leagueName, ev.getJSONObject(i)));
+                } catch (Exception e) {
+                    Log.w(TAG, "event: " + e);
+                }
+            }
+            boards.put(address, new Object[]{now, out});
+            return out;
+        } catch (Exception e) {
+            Log.w(TAG, "board failed: " + path + " " + e);
+            if (have != null) {
+                @SuppressWarnings("unchecked") List<Game> was = (List<Game>) have[1];
+                return was;
+            }
+            return new ArrayList<>();
+        }
+    }
+
+    /** A race weekend's sessions worth watching (qualifying, sprint, race; not practice), each a Game. */
+    private static List<Game> sessions(String path, String leagueName, String logo, JSONObject e) throws Exception {
+        List<Game> out = new ArrayList<>();
+        JSONObject circuit = e.optJSONObject("circuit");
+        JSONObject address = circuit == null ? null : circuit.optJSONObject("address");
+        String country = address == null ? "" : address.optString("country", ""), city = address == null ? "" : address.optString("city", "");
+        String gp = raceName(e.optString("name", ""), country);
+        JSONArray cs = e.optJSONArray("competitions");
+        for (int i = 0; cs != null && i < cs.length(); i++) {
+            JSONObject c = cs.getJSONObject(i);
+            JSONObject type = c.optJSONObject("type");
+            String what = sessionName(type == null ? "" : type.optString("abbreviation", ""));
+            if (what.isEmpty()) continue;
+            Game g = new Game();
+            g.id = path + ":" + c.optString("id");
+            g.path = path;
+            g.leagueName = leagueName;
+            g.start = parseTime(c.optString("date", c.optString("startDate")));
+            JSONObject st = c.optJSONObject("status");
+            JSONObject t = st == null ? null : st.optJSONObject("type");
+            if (t != null) {
+                g.state = t.optString("state", "pre");
+                g.detail = t.optString("shortDetail", "");
+                if (t.optBoolean("completed") && "pre".equals(g.state)) g.state = "post";
+                if ("STATUS_POSTPONED".equals(t.optString("name")) || "STATUS_CANCELED".equals(t.optString("name"))) g.state = "off";
+            }
+            g.away.name = gp;
+            g.away.nick = country;
+            g.away.abbr = "F1";
+            g.away.logo = logo;
+            g.home.name = what;
+            g.home.nick = city;
+            // While it runs, the leader: "Race · Leader K. Antonelli".
+            JSONArray drivers = c.optJSONArray("competitors");
+            for (int j = 0; g.live() && drivers != null && j < drivers.length(); j++) {
+                JSONObject d = drivers.getJSONObject(j);
+                JSONObject who = d.optJSONObject("athlete");
+                if (d.optInt("order") == 1 && who != null) g.home.name = what + "   ·   Leader " + who.optString("shortName", who.optString("displayName"));
+            }
+            JSONArray bc = c.optJSONArray("broadcasts");
+            for (int j = 0; bc != null && j < bc.length(); j++) {
+                JSONArray names = bc.getJSONObject(j).optJSONArray("names");
+                for (int k = 0; names != null && k < names.length(); k++) {
+                    String n = names.optString(k).trim();
+                    if (!n.isEmpty() && !g.on.contains(n)) g.on.add(n);
+                }
+            }
+            out.add(g);
+        }
+        return out;
+    }
+
+    /** ESPN's session codes as words; "" for practice and anything not worth a card. */
+    static String sessionName(String abbr) {
+        String a = abbr.toLowerCase(Locale.US).trim();
+        if (a.isEmpty() || a.startsWith("fp") || a.contains("prac")) return "";
+        if (a.equals("race")) return "Race";
+        if (a.startsWith("qual")) return "Qualifying";
+        if (a.equals("ss") || a.equals("sq") || a.contains("shootout") || (a.contains("sprint") && a.contains("q"))) return "Sprint Qualifying";
+        if (a.startsWith("sprint") || a.equals("sr")) return "Sprint";
+        return "";
+    }
+
+    private static final String[] SPONSORS = {"formula 1", "qatar airways", "etihad airways", "gulf air", "aramco", "heineken silver", "heineken",
+            "crypto.com", "lenovo", "msc cruises", "pirelli", "aws", "stc", "louis vuitton", "rolex", "singapore airlines", "moët & chandon",
+            "moet & chandon", "tag heuer"};
+
+    /**
+     * A Grand Prix without its sponsors: "Qatar Airways Qatar Grand Prix" is "Qatar Grand Prix", "Formula 1 Grand Prix
+     * de Monaco" is "Monaco Grand Prix".
+     */
+    static String raceName(String name, String country) {
+        String n = name.trim();
+        if (!country.isEmpty()) {
+            int at = n.toLowerCase(Locale.US).lastIndexOf(country.toLowerCase(Locale.US));
+            if (at >= 0) {
+                String from = n.substring(at).trim();
+                if (from.toLowerCase(Locale.US).contains("grand prix")) return from;
+                if (n.toLowerCase(Locale.US).contains("grand prix")) return from + " Grand Prix";
+            }
+        }
+        boolean cut = true;
+        while (cut) {
+            cut = false;
+            for (String s : SPONSORS) {
+                if (n.toLowerCase(Locale.US).startsWith(s + " ") && !n.toLowerCase(Locale.US).startsWith(s + " grand prix")) {
+                    n = n.substring(s.length()).trim();
+                    cut = true;
+                }
+            }
+        }
+        return n.isEmpty() ? name : n;
+    }
+
+    /** The IPTV channels that carry Formula 1, best first, as their plain names start. */
+    private static final String[] F1_CHANNELS = {"sky sports f1", "sky f1", "f1 tv", "dazn f1", "f1"};
+
+    /** A Formula 1 session: a channel made for it, else an F1 channel, else the streaming app (Apple TV in the US). */
+    private static void whereRace(Context c, IptvDb db, Game g) {
+        for (String on : g.on) {
+            String low = on.toLowerCase(Locale.US);
+            for (String[] a : APPS)
+                if (low.startsWith(a[0]) && g.app.isEmpty()) {
+                    g.app = a[1];
+                    g.appPkg = a[2];
+                }
+        }
+        Xtream.Item ev = raceEventChannel(c, db, g);
+        if (ev != null) {
+            g.channel = ev;
+            Log.i(TAG, g.away.name + " " + g.home.name + " -> " + ev.name);
+            return;
+        }
+        int best = -1;
+        for (int i = 0; i < F1_CHANNELS.length && best < 0; i++) {
+            List<Xtream.Item> found;
+            try {
+                found = db.search(F1_CHANNELS[i], Xtream.LIVE, 60);
+            } catch (Exception e) {
+                continue;
+            }
+            for (Xtream.Item x : found) {
+                int s = raceScore(x, F1_CHANNELS[i]);
+                if (s > best && !IptvStore.dead(c, x.id)) {
+                    best = s;
+                    g.channel = x;
+                }
+            }
+        }
+        Log.i(TAG, g.away.name + " " + g.home.name + " " + g.on + " -> " + (g.channel != null ? g.channel.name : !g.app.isEmpty() ? "app " + g.app : "nothing"));
+    }
+
+    /** How well a channel's name fits an F1 channel's: the name itself best; "Sky Sports F1 UK" next; -1 if not it. */
+    static int raceScore(Xtream.Item x, String alias) {
+        if (WHEN.matcher(x.name).find()) return -1;            // a channel for one session ("F1 | Qatar FP1 (2026-11-27 08:30)")
+        String b = bare(x.name);
+        int s;
+        if (b.equals(alias)) s = 100;
+        else if (b.startsWith(alias + " ") && !b.substring(alias.length()).matches(".*\\b(replay|highlights|onboard|kids|vod)\\b.*")) s = 70;
+        else return -1;
+        if (x.q == 2 || x.q == 1) s += 2;
+        if (x.q == 3) s -= 3;
+        return s;
+    }
+
+    /**
+     * A channel made for this session ("F1 | Qatar Grand Prix - Race (2026-11-29 11:00)"): naming the Grand Prix's
+     * country or city and dated within a day and a half; one naming the session before one that does not.
+     */
+    private static Xtream.Item raceEventChannel(Context c, IptvDb db, Game g) {
+        List<String> place = new ArrayList<>();
+        for (String s : new String[]{g.away.nick, g.home.nick, g.away.name.replaceAll("(?i)\\s*grand prix\\s*", " ")}) {
+            String w = s.toLowerCase(Locale.US).replaceAll("[^a-z0-9 ]+", " ").replaceAll("\\s+", " ").trim();
+            if (w.length() >= 3 && !place.contains(w)) place.add(w);
+        }
+        if (place.isEmpty()) return null;
+        String session = g.home.name.toLowerCase(Locale.US);
+        session = session.contains("sprint") ? (session.contains("qualifying") ? "sprint q" : "sprint") : session.startsWith("qual") ? "qualifying" : "race";
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
+        f.setTimeZone(TimeZone.getTimeZone("America/New_York"));
+        Xtream.Item best = null;
+        int bestScore = -1;
+        for (String word : new String[]{"grand prix", "formula 1", "f1"}) {
+            List<Xtream.Item> found;
+            try {
+                found = db.search(word, Xtream.LIVE, 120);
+            } catch (Exception e) {
+                continue;
+            }
+            for (Xtream.Item x : found) {
+                String n = " " + x.name.toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", " ") + " ";
+                if (!hasAny(n, place) || namesOtherSession(n, session)) continue;
+                java.util.regex.Matcher m = WHEN.matcher(x.name);
+                if (!m.find()) continue;
+                try {
+                    long t = f.parse(m.group(1) + " " + m.group(2)).getTime();
+                    if (Math.abs(t - g.start) >= 36 * 3600_000L || IptvStore.dead(c, x.id)) continue;
+                    int s = (n.contains(" " + session) ? 10 : 0) - (int) (Math.abs(t - g.start) / 3600_000L);
+                    if (s > bestScore) {
+                        bestScore = s;
+                        best = x;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (best != null) break;
+        }
+        return best;
+    }
+
+    /**
+     * Whether a channel's name (padded, plain words) is for another session of the weekend: the Race card never takes
+     * the qualifying channel. `session` is "race", "qualifying", "sprint" or "sprint q".
+     */
+    static boolean namesOtherSession(String padded, String session) {
+        boolean practice = padded.matches(".* (fp1|fp2|fp3|practice|p1|p2|p3) .*");
+        boolean sprint = padded.contains(" sprint ");
+        boolean qual = padded.contains(" qualifying ") || padded.contains(" quali ") || padded.contains(" shootout ");
+        if (practice) return true;
+        switch (session) {
+            case "race": return sprint || qual;
+            case "qualifying": return sprint || !qual;
+            case "sprint": return !sprint || qual;
+            default: return !sprint || !qual;     // sprint qualifying
+        }
+    }
+
     private static long startOfToday() {
         Calendar k = Calendar.getInstance();
         k.set(Calendar.HOUR_OF_DAY, 0);
@@ -406,7 +727,10 @@ final class Sports {
             case "espnews": return new String[]{"espnews", "espn news"};
             case "trutv": return new String[]{"trutv", "tru tv"};
             case "universo": return new String[]{"universo"};
-            case "telemundo": return new String[]{"telemundo"};
+            case "telemundo": case "tele": return new String[]{"telemundo"};
+            case "bein sports": case "bein sports usa": return new String[]{"bein sports", "bein sports usa"};
+            case "tudn": return new String[]{"tudn"};
+            case "unimas": case "unimás": return new String[]{"unimas"};
             case "tnt": return new String[]{"tnt", "tnt usa"};
             default: return new String[]{n};
         }

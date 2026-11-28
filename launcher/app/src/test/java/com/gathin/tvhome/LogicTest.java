@@ -550,6 +550,36 @@ public class LogicTest {
         assertEquals("Final", Sports.alertHead(q2, end));
     }
 
+    @Test
+    public void grandPrixNamesLoseTheirSponsors() {
+        assertEquals("Qatar Grand Prix", Sports.raceName("Qatar Airways Qatar Grand Prix", "Qatar"));
+        assertEquals("Monaco Grand Prix", Sports.raceName("Formula 1 Grand Prix de Monaco", "Monaco"));
+        assertEquals("Abu Dhabi Grand Prix", Sports.raceName("Etihad Airways Abu Dhabi Grand Prix", "United Arab Emirates"));
+        assertEquals("British Grand Prix", Sports.raceName("Formula 1 Aramco British Grand Prix", "United Kingdom"));
+        assertEquals("Las Vegas Grand Prix", Sports.raceName("Heineken Silver Las Vegas Grand Prix", "United States"));
+        assertEquals("Japanese Grand Prix", Sports.raceName("Lenovo Japanese Grand Prix", "Japan"));
+    }
+
+    @Test
+    public void raceSessionsWorthACard() {
+        assertEquals("Race", Sports.sessionName("Race"));
+        assertEquals("Qualifying", Sports.sessionName("Qual"));
+        assertEquals("Sprint", Sports.sessionName("Sprint"));
+        assertEquals("Sprint Qualifying", Sports.sessionName("SS"));
+        assertEquals("", Sports.sessionName("FP1"));
+        assertEquals("", Sports.sessionName("FP3"));
+    }
+
+    @Test
+    public void raceCardNeverTakesAnotherSessionsChannel() {
+        assertTrue(Sports.namesOtherSession(" f1 qatar gp qualifying 2026 11 28 13 00 ", "race"));
+        assertFalse(Sports.namesOtherSession(" f1 qatar gp race 2026 11 29 11 00 ", "race"));
+        assertFalse(Sports.namesOtherSession(" f1 qatar grand prix 2026 11 29 11 00 ", "race"));
+        assertTrue(Sports.namesOtherSession(" f1 qatar gp fp1 2026 11 27 08 30 ", "qualifying"));
+        assertFalse(Sports.namesOtherSession(" f1 qatar gp qualifying 2026 11 28 13 00 ", "qualifying"));
+        assertTrue(Sports.namesOtherSession(" f1 qatar gp sprint 2026 11 28 13 00 ", "qualifying"));
+    }
+
     // ---- Player: skips and freezes ---------------------------------------------------------------------
 
     private static final long MIN = 60_000L;
