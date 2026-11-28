@@ -3,4 +3,5 @@
     <item name="btnResume" type="id" />
     <item name="btnSleep" type="id" />
     <item name="stock_sym" type="id" />
+    <item name="still_id" type="id" />
 </resources>

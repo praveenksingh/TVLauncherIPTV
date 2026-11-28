@@ -193,7 +193,7 @@ final class Charts {
         for (int i = 0; i < ids.size(); i++) {
             if (!ids.get(i).matches("t[ms][0-9]{1,12}")) continue;
             q.append(" n").append(i).append(": node(id: \"").append(ids.get(i)).append("\") { ... on MovieOrShow { id content(country: ")
-                    .append(cc).append(", language: \"en\") { title originalReleaseYear runtime scoring { tomatoMeter imdbScore } genres { shortName } } } }");
+                    .append(cc).append(", language: \"en\") { title originalReleaseYear runtime backdrops(profile: S1440, format: WEBP) { backdropUrl } scoring { tomatoMeter imdbScore } genres { shortName } } } }");
         }
         q.append(" }");
         JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
@@ -207,6 +207,7 @@ final class Charts {
             JSONArray gs = content.optJSONArray("genres");
             for (int g = 0; gs != null && g < gs.length(); g++) genres += (g > 0 ? "," : "") + gs.getJSONObject(g).optString("shortName");
             noteMinutes(node.optString("id"), content.optInt("runtime"));
+            noteBackdrop(node.optString("id"), content);
             out.add(new String[]{content.getString("title"),
                     content.isNull("originalReleaseYear") ? "" : String.valueOf(content.optInt("originalReleaseYear")),
                     scoring == null || scoring.isNull("tomatoMeter") ? "" : String.valueOf(scoring.optInt("tomatoMeter")),
@@ -471,7 +472,7 @@ final class Charts {
         });
     }
 
-    private static final String NODE = " { edges { node { id content(country: %s, language: \"en\") { title originalReleaseYear runtime scoring { tomatoMeter imdbScore } } } } } ";
+    private static final String NODE = " { edges { node { id content(country: %s, language: \"en\") { title originalReleaseYear runtime backdrops(profile: S1440, format: WEBP) { backdropUrl } scoring { tomatoMeter imdbScore } } } } } ";
 
     /** One request for a country: every list shown for it, thirty titles each. */
     private static void fetch(MainActivity a, SharedPreferences p, int c, Map<String, List<String[]>> out) throws Exception {
@@ -500,6 +501,7 @@ final class Charts {
             JSONObject node = edges.getJSONObject(i).getJSONObject("node"), content = node.getJSONObject("content");
             JSONObject scoring = content.optJSONObject("scoring");
             noteMinutes(node.optString("id"), content.optInt("runtime"));
+            noteBackdrop(node.optString("id"), content);
             titles.add(new String[]{content.getString("title"),
                     content.isNull("originalReleaseYear") ? "" : String.valueOf(content.optInt("originalReleaseYear")),
                     scoring == null || scoring.isNull("tomatoMeter") ? "" : String.valueOf(scoring.optInt("tomatoMeter")),
@@ -518,7 +520,7 @@ final class Charts {
 
     /** How many recommended films, and how many series, are kept (they were ten in all). */
     static final int PICKS_EACH = 30;
-    private static final String PICK_NODE = " { edges { node { id content(country: %C, language: \"en\") { title originalReleaseYear runtime"
+    private static final String PICK_NODE = " { edges { node { id content(country: %C, language: \"en\") { title originalReleaseYear runtime backdrops(profile: S1440, format: WEBP) { backdropUrl }"
             + " genres { shortName } scoring { tomatoMeter imdbScore } } } } }";
 
     /** A title from Watch Next's source is a series (its id starts "ts"), not a film ("tm"). */
@@ -652,7 +654,27 @@ final class Charts {
         final List<String[]> offers = new ArrayList<>();
     }
 
-    private static final java.util.Map<String, String> wide = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Each title's wide picture, by id ("" when it has none): from the lists themselves, kept on the stick (newest 1500). */
+    private static final java.util.Map<String, String> wide = java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, String>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(java.util.Map.Entry<String, String> eldest) {
+            return size() > 1500;
+        }
+    });
+
+    /** The first wide picture a list gave for a title (lists ask for it, so no title needs a lookup of its own). */
+    static void noteBackdrop(String id, JSONObject content) {
+        if (id == null || id.isEmpty() || content == null) return;
+        JSONArray b = content.optJSONArray("backdrops");
+        if (b == null) return;
+        String u = b.length() == 0 ? "" : b.optJSONObject(0).optString("backdropUrl", "");
+        wide.put(id, u.isEmpty() ? "" : "https://images.justwatch.com" + u.replace("{profile}", "s1440").replace("{format}", "webp"));
+    }
+
+    /** The wide picture when it is already known (no network), else null. */
+    static String knownBackdrop(String id) {
+        return id == null ? null : wide.get(id);
+    }
 
     /**
      * A wide picture (backdrop) of a title from the same catalogue the posters come from, or "" when it has none.
@@ -771,7 +793,7 @@ final class Charts {
         String[] asCat = {"like", "", "", "", "sortBy: POPULAR, filter: {%P genres: [" + gs + "], objectTypes: ["
                 + (item[3].startsWith("ts") ? "SHOW" : "MOVIE") + "], imdbScore: {min: 6}}", "1", ""};
         String q = "query { l: popularTitles(country: " + cc + ", first: 60, " + args(p, c, asCat) + ")"
-                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title originalReleaseYear runtime"
+                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title originalReleaseYear runtime backdrops(profile: S1440, format: WEBP) { backdropUrl }"
                 + " genres { shortName } scoring { tomatoMeter imdbScore } } } } } }";
         JSONArray edges = new JSONObject(post("https://apis.justwatch.com/graphql",
                 new JSONObject().put("query", q).toString())).getJSONObject("data").getJSONObject("l").getJSONArray("edges");
@@ -980,6 +1002,12 @@ final class Charts {
     }
 
     private static void saveMinutes(SharedPreferences p) {
+        StringBuilder w = new StringBuilder();
+        synchronized (wide) {
+            for (java.util.Map.Entry<String, String> e : wide.entrySet())
+                w.append(w.length() > 0 ? "\n" : "").append(e.getKey()).append(' ').append(e.getValue().replace("https://images.justwatch.com", ""));
+        }
+        p.edit().putString("chart_wide", w.toString()).apply();
         StringBuilder b = new StringBuilder();
         synchronized (minutes) {
             for (Map.Entry<String, Integer> e : minutes.entrySet()) b.append(b.length() > 0 ? "," : "").append(e.getKey()).append(':').append(e.getValue());
@@ -988,6 +1016,12 @@ final class Charts {
     }
 
     private static void restoreMinutes(SharedPreferences p) {
+        for (String one : p.getString("chart_wide", "").split("\n")) {
+            int sp = one.indexOf(' ');
+            if (sp <= 0) continue;
+            String u = one.substring(sp + 1);
+            wide.put(one.substring(0, sp), u.isEmpty() ? "" : "https://images.justwatch.com" + u);
+        }
         for (String one : p.getString("chart_minutes", "").split(",")) {
             int c = one.indexOf(':');
             if (c <= 0) continue;
@@ -1083,7 +1117,7 @@ final class Charts {
     static List<String[]> lookup(SharedPreferences p, String words) throws Exception {
         String cc = COUNTRY_IDS[mainCountry(p)];
         String q = "query { l: popularTitles(country: " + cc + ", first: 8, sortBy: POPULAR, filter: {searchQuery: " + JSONObject.quote(words) + "})"
-                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title originalReleaseYear runtime posterUrl scoring { tomatoMeter imdbScore } } } } } }";
+                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title originalReleaseYear runtime backdrops(profile: S1440, format: WEBP) { backdropUrl } posterUrl scoring { tomatoMeter imdbScore } } } } } }";
         JSONArray edges = new JSONObject(post("https://apis.justwatch.com/graphql", new JSONObject().put("query", q).toString()))
                 .getJSONObject("data").getJSONObject("l").getJSONArray("edges");
         List<String[]> out = new ArrayList<>();
@@ -1091,6 +1125,7 @@ final class Charts {
             JSONObject node = edges.getJSONObject(i).getJSONObject("node"), content = node.getJSONObject("content");
             JSONObject scoring = content.optJSONObject("scoring");
             noteMinutes(node.optString("id"), content.optInt("runtime"));
+            noteBackdrop(node.optString("id"), content);
             out.add(new String[]{content.getString("title"),
                     content.isNull("originalReleaseYear") ? "" : String.valueOf(content.optInt("originalReleaseYear")),
                     scoring == null || scoring.isNull("tomatoMeter") ? "" : String.valueOf(scoring.optInt("tomatoMeter")),

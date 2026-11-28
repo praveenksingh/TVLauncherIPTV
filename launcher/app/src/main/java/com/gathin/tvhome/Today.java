@@ -971,19 +971,25 @@ final class Today {
             }
         });
         items.add(card);
-        // The still is looked up (once per run) and drawn when it comes.
+        // The still: its address comes with the lists (kept on the stick); the picture from memory, the stick's own
+        // store, or the network, in that order (IptvStore keeps them). Only a title no list described is looked up.
         final String id = item[3];
-        pic.setTag(R.id.icon, id);
-        final int gen = renderGen;
-        stillWork.execute(() -> {
-            if (gen != renderGen || page == null) return;          // the page was drawn again or closed meanwhile
-            final String wide = Charts.backdrop(item);
-            if (wide.isEmpty()) return;
-            final String small = wide.replace("s1440", "s640");
-            a.runOnUiThread(() -> {
-                if (id.equals(pic.getTag(R.id.icon))) loadImage(small, pic, px(200));
+        String known = Charts.knownBackdrop(id);
+        if (known != null) {
+            if (!known.isEmpty()) IptvStore.picture(known.replace("s1440", "s640"), pic, px(200));
+        } else {
+            pic.setTag(R.id.still_id, id);
+            final int gen = renderGen;
+            stillWork.execute(() -> {
+                if (gen != renderGen || page == null) return;          // the page was drawn again or closed meanwhile
+                final String wide = Charts.backdrop(item);
+                if (wide.isEmpty()) return;
+                final String small = wide.replace("s1440", "s640");
+                a.runOnUiThread(() -> {
+                    if (id.equals(pic.getTag(R.id.still_id))) IptvStore.picture(small, pic, px(200));
+                });
             });
-        });
+        }
         return card;
     }
 
@@ -1402,7 +1408,12 @@ final class Today {
     }
 
     /** Posters already fetched this session, by address (a handful at most). */
-    private static final Map<String, Bitmap> posters = new HashMap<>();
+    private static final Map<String, Bitmap> posters = new java.util.LinkedHashMap<String, Bitmap>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
+            return size() > 60;                    // the least recently shown goes, not all of them at once
+        }
+    };
 
     /**
      * Shows a picture in `into` once it has been fetched, decoded no larger than about twice `targetPx` wide so
@@ -1439,7 +1450,6 @@ final class Today {
                 final Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
                 if (b == null) return;
                 a.runOnUiThread(() -> {
-                    if (posters.size() >= 60) posters.clear();
                     posters.put(address, b);
                     if (address.equals(into.getTag())) into.setImageBitmap(b);
                 });
