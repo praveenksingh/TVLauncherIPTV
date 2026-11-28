@@ -101,7 +101,7 @@ public class IptvActivity extends Activity {
             shadeHeads();
             showTip(now);
             // The preview is for the channel the selector is on: anywhere else, it stops.
-            if (preview != null && (now == null || previewKeep == null || !within(now, previewKeep))) stopPreview();
+            if ((preview != null || previewFor != null) && (now == null || previewKeep == null || !within(now, previewKeep))) stopPreview();
             // On Home's picture at the top, the page goes all the way up, so the whole picture shows.
             if (now != null && heroView != null && within(now, heroView)) {
                 ScrollView sc = findScroll(content != null ? content : root);
@@ -324,9 +324,9 @@ public class IptvActivity extends Activity {
                     Xtream.Item c = db.byKey(ch[0]);
                     if (c != null) around.add(c);
                 }
-                tunedFromHome = true;
             }
             final List<Xtream.Item> near = around;
+            if (x != null) tunedFromHome = tune;              // only when a channel is actually tuned
             if (x != null) main.post(() -> activate(x, near));
             else if (tune) notice("That channel is no longer in your provider's list");
         }
@@ -539,7 +539,9 @@ public class IptvActivity extends Activity {
             }
             if (wasBusy && !Xtream.busy) {
                 notice(Xtream.problem.isEmpty() ? "Your lists are up to date" : Xtream.problem);
-                if (stack.isEmpty() && current != null) rebuild();
+                // Drawn again with the new lists, unless a drop-down is open or something is being typed.
+                View f = root.findFocus();
+                if (stack.isEmpty() && current != null && menuView == null && !(f instanceof EditText)) rebuild();
             }
             wasBusy = Xtream.busy;
             main.postDelayed(this, 500);
@@ -651,6 +653,11 @@ public class IptvActivity extends Activity {
 
     private void rebuild() {
         gen++;
+        if (menuView != null) {                  // a drop-down of the old screen must not keep taking the keys
+            menuView = null;
+            menuRows.clear();
+        }
+        menuBack = null;
         stopPreview();
         previewFrame = null;
         Transfer.stopWaiting();
@@ -3311,7 +3318,14 @@ public class IptvActivity extends Activity {
             @Override
             public void onBindViewHolder(@NonNull final Cell h, int position) {
                 final Xtream.Item x = pager.at(position);
-                if (x == null) return;
+                if (x == null) {
+                    // Not loaded yet (or gone in a refresh): an empty cell, never a recycled one's title and action.
+                    h.itemView.setOnClickListener(null);
+                    if (h.name != null) h.name.setText("");
+                    if (h.sub != null) h.sub.setText("");
+                    if (h.picture != null) h.picture.setImageDrawable(null);
+                    return;
+                }
                 if (posters) {
                     bindPoster(h, x);
                 } else {
@@ -3906,6 +3920,10 @@ public class IptvActivity extends Activity {
     }
 
     private volatile boolean filling;
+    /** Counts searches typed, so only the latest one's answer is drawn. */
+    private int searchGen;
+    /** Which run of the score filler is the current one: an older run that wakes up stops itself. */
+    private final java.util.concurrent.atomic.AtomicInteger fillRun = new java.util.concurrent.atomic.AtomicInteger();
     private static volatile long fillNotBefore;
 
     /**
@@ -3917,15 +3935,16 @@ public class IptvActivity extends Activity {
         if (filling || System.currentTimeMillis() < fillNotBefore || !Xtream.signedIn(this)
                 || !Profiles.prefs(this).getBoolean("iptv_scores_fill", true)) return;
         filling = true;
+        final int run = fillRun.incrementAndGet();
         Ui.work(() -> {
             int failed = 0;
             try {
                 Thread.sleep(6000);                                 // the screen settles first
-                while (filling && failed < 3) {
+                while (filling && run == fillRun.get() && failed < 3) {
                     List<Xtream.Item> next = db.lacking(40, Xtream.languageFilter(this));
                     if (next.isEmpty()) break;
                     for (Xtream.Item x : next) {
-                        if (!filling || failed >= 3) break;
+                        if (!filling || run != fillRun.get() || failed >= 3) break;
                         failed = meta(x) == null ? failed + 1 : 0;   // null: the lookup could not be made (offline, or asked to slow down)
                         Thread.sleep(1100);
                     }
@@ -3934,7 +3953,7 @@ public class IptvActivity extends Activity {
             } finally {
                 // Three lookups in a row could not be made (offline, or asked to slow down): leave it for ten minutes.
                 if (failed >= 3) fillNotBefore = System.currentTimeMillis() + 10 * 60_000L;
-                filling = false;
+                if (run == fillRun.get()) filling = false;          // a newer run carries on
             }
         });
     }
@@ -4130,10 +4149,12 @@ public class IptvActivity extends Activity {
     /** The selected channel's schedule, once the selector has rested on it for a moment. */
     private void showGuide(final Xtream.Item x, final LinearLayout pane) {
         main.removeCallbacksAndMessages(pane);
+        pane.setTag(R.id.still_id, x.id);                 // the channel this card is for now
         main.postAtTime(() -> Ui.work(() -> {
             final List<IptvDb.Show> shows = Xtream.schedule(this, x.id, false);
             main.post(() -> {
-                if (!pane.isAttachedToWindow()) return;
+                // A slow answer for a channel the selector has left must not cover the one it is on now.
+                if (!pane.isAttachedToWindow() || !x.id.equals(pane.getTag(R.id.still_id))) return;
                 pane.removeAllViews();
                 TextView name = text(x.name, 16, 0xFFFFFFFF);
                 name.setMaxLines(2);
@@ -4276,6 +4297,7 @@ public class IptvActivity extends Activity {
             if (all) lastSearch = q;
             else sectionSearch[only] = q;
             tip.setText("Searching…");
+            final int asked = ++searchGen;
             Ui.work(() -> {
                 // A search looks at the whole library, whatever languages the lists are narrowed to: asking for a
                 // title by name is reason enough to show it. The owner's languages still decide which version leads.
@@ -4286,7 +4308,8 @@ public class IptvActivity extends Activity {
                         shows = all || only == Xtream.SERIES ? db.search(q, Xtream.SERIES, most, "", rank) : none,
                         live = all || only == Xtream.LIVE ? db.search(q, Xtream.LIVE, most) : none;
                 main.post(() -> {
-                    if (mine != gen || !results.isAttachedToWindow()) return;
+                    // Only the latest words: a slower search for "ba" must not cover the one for "batman".
+                    if (mine != gen || asked != searchGen || !results.isAttachedToWindow()) return;
                     results.removeAllViews();
                     int total = films.size() + shows.size() + live.size();
                     tip.setText(total == 0 ? "Nothing in your lists matches “" + q + "”." : "Results for “" + q + "”");
@@ -4852,14 +4875,21 @@ public class IptvActivity extends Activity {
             season = -1;
             Ui.work(() -> {
                 List<Xtream.Episode> got = new ArrayList<>();
+                boolean failed = false;
                 try {
                     got = Xtream.episodes(this, x.id);
                 } catch (Exception e) {
                     Log.w(TAG, "episodes failed: " + e);
+                    failed = true;
                 }
                 final List<Xtream.Episode> list = got;
+                final boolean tryAgain = failed;
                 main.post(() -> {
                     if (!episodesFor.equals(x.key())) return;
+                    if (tryAgain) {
+                        episodesFor = "";                       // asked again on the next visit
+                        notice("Could not load the episodes. Open the series again to try.");
+                    }
                     episodes = list;
                     if (titleFill != null && matchFor.equals(titleKey(x))) titleFill.run();
                     if (titleEpisodes != null && matchFor.equals(titleKey(x))) titleEpisodes.run();
