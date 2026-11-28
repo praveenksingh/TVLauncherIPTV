@@ -1615,6 +1615,60 @@ public class IptvActivity extends Activity {
         return out;
     }
 
+    // ---- OpenSubtitles: the viewer's own key and account, typed here -----------------------------------------
+
+    /**
+     * Where the viewer types their OpenSubtitles API key (from their profile on opensubtitles.com, API Consumers)
+     * and, for more downloads a day, their username and password. Kept only on this TV; sent only to OpenSubtitles.
+     */
+    private void openSubsPage() {
+        LinearLayout col = page("Subtitles from OpenSubtitles", "Back: done");
+        TextView say = text("For films and episodes with no subtitles: Find subtitles in the player's options (Menu) looks them up on OpenSubtitles. "
+                + "Make a free account at opensubtitles.com, then create a key under your profile, API Consumers, and type it here. "
+                + "With your username and password too, you get about 20 downloads a day (about 5 with the key alone). "
+                + "Each subtitle is kept on this TV, so the same episode never counts twice.", 13, 0xD9FFFFFF);
+        say.setLineSpacing(0f, 1.25f);
+        say.setPadding(0, px(14), px(300), px(16));
+        col.addView(say);
+        final EditText key = field("API key", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        final EditText user = field("Username (optional)", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        final EditText pass = field(OpenSubs.signedIn(this) ? "Password (kept; type only to change it)" : "Password (optional)", InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        key.setTag("first");
+        for (EditText e : new EditText[]{key, user, pass}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(520), px(48));
+            lp.bottomMargin = px(10);
+            col.addView(e, lp);
+        }
+        final TextView state = text(OpenSubs.ready(this) ? "A key is saved on this TV." : "", 13, 0xD9FFFFFF);
+        LinearLayout acts = new LinearLayout(this);
+        acts.setClipChildren(false);
+        acts.setPadding(0, px(10), 0, px(14));
+        acts.addView(button("Save and check", () -> {
+            String k = key.getText().toString().trim(), u = user.getText().toString().trim(), pw = pass.getText().toString();
+            if (k.isEmpty() && !OpenSubs.ready(this)) {
+                state.setText("Type the API key first.");
+                return;
+            }
+            OpenSubs.saveTyped(this, k, u, pw);
+            key.setText("");
+            pass.setText("");
+            state.setText("Checking with OpenSubtitles\u2026");
+            Ui.work(() -> {
+                final String said = OpenSubs.check(this);
+                main.post(() -> state.setText(said));
+            });
+        }));
+        acts.addView(button("Forget", () -> {
+            OpenSubs.forget(this);
+            state.setText("The key and account are gone from this TV.");
+        }));
+        col.addView(acts);
+        col.addView(state);
+        TextView tip = text("Typing is quicker with the Fire TV app on a phone: its keyboard appears when a box here is selected, and it can paste.", 12, 0x99FFFFFF);
+        tip.setPadding(0, px(18), px(300), 0);
+        col.addView(tip);
+    }
+
     // ---- signing in ------------------------------------------------------------------------------------
 
     private void signIn() {
@@ -4431,6 +4485,8 @@ public class IptvActivity extends Activity {
                 value(subRow[0], c == 0 ? "Off" : capitalised(java.util.Collections.singletonList(langNames.get(c - 1))));
             });
         });
+        setting(body, "Subtitles from OpenSubtitles", OpenSubs.ready(this) ? (OpenSubs.signedIn(this) ? "Key and account set" : "Key set") : "Not set up",
+                () -> go(this::openSubsPage));
         setting(body, "Clear Continue Watching", "", () -> {
             store.edit().remove("iptv_seen").apply();
             notice("Continue Watching is empty");

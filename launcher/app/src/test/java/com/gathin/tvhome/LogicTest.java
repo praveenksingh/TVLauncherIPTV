@@ -647,4 +647,11 @@ public class LogicTest {
         assertEquals("Update", Sports.alertHead(q1, endQ1));      // at the break
         assertEquals(endQ1, q2);                                   // not again when the second quarter starts
     }
+
+    @Test
+    public void subtitleLanguageCodes() {
+        assertEquals("en", OpenSubs.code(""));
+        assertEquals("en", OpenSubs.code("en"));
+        assertEquals("hi", OpenSubs.code("hi"));
+    }
 }

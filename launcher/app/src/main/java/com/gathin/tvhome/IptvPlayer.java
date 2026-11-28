@@ -55,9 +55,9 @@ public class IptvPlayer extends Activity implements Player.Listener {
 
     /** One thing to play, with what is needed to show it, remember it, and fall back if it will not start. */
     static final class Entry {
-        String url = "", alt = "", title = "", sub = "", key = "", itemKey = "", icon = "";
+        String url = "", alt = "", title = "", sub = "", key = "", itemKey = "", icon = "", year = "";
         boolean live, fromStart;
-        int num;
+        int num, season, episode;                  // an episode's season and number, for finding its subtitles
 
         static Entry live(Context c, Xtream.Item x) {
             Entry e = new Entry();
@@ -77,6 +77,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             e.url = Xtream.url(c, x, false);
             e.title = x.clean;
             e.sub = x.year;
+            e.year = x.year;
             e.key = e.itemKey = x.key();
             e.icon = x.icon;
             return e;
@@ -89,6 +90,8 @@ public class IptvPlayer extends Activity implements Player.Listener {
             e.sub = "S" + ep.season + " E" + ep.num + (ep.title.isEmpty() ? "" : "   ·   " + ep.title);
             e.key = "e:" + ep.id;
             e.itemKey = series.key();
+            e.season = ep.season;
+            e.episode = ep.num;
             e.icon = series.icon;
             return e;
         }
@@ -432,6 +435,97 @@ public class IptvPlayer extends Activity implements Player.Listener {
         }
     }
 
+    /** The stream, with the subtitle found for it on OpenSubtitles earlier (kept on the stick), if there is one. */
+    private MediaItem mediaFor(String address) {
+        java.io.File srt = now.live ? null : OpenSubs.saved(this, now.key);
+        if (srt == null) return MediaItem.fromUri(address);
+        String lang = OpenSubs.code(Profiles.prefs(this).getString("iptv_sub_lang", ""));
+        return new MediaItem.Builder().setUri(address).setSubtitleConfigurations(java.util.Collections.singletonList(
+                new MediaItem.SubtitleConfiguration.Builder(android.net.Uri.fromFile(srt))
+                        .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_SUBRIP).setLanguage(lang)
+                        .setLabel("OpenSubtitles").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build())).build();
+    }
+
+    /** A subtitle just downloaded: the stream opened again with it, at the same place, its subtitles on. */
+    private void attachSubtitle() {
+        long at = player.getCurrentPosition();
+        player.setMediaItem(mediaFor(now.url), at);
+        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build());
+        player.prepare();
+        player.play();
+    }
+
+    /**
+     * "Find subtitles": what OpenSubtitles has for this film or episode in the subtitle language set in IPTV
+     * Settings (English if none). OK on one downloads it, keeps it, and turns it on.
+     */
+    private void findSubtitles() {
+        if (!OpenSubs.ready(this)) {
+            closePanels();
+            flash("Add your OpenSubtitles key in IPTV Settings, under Subtitles from OpenSubtitles");
+            return;
+        }
+        if (sheet != null) root.removeView(sheet);
+        channels = null;
+        sheet = panel(true, "Find subtitles");
+        final LinearLayout body = listIn(sheet);
+        final TextView wait = text("Looking on OpenSubtitles\u2026", 13, 0xB3FFFFFF);
+        wait.setPadding(px(14), px(8), 0, 0);
+        body.addView(wait);
+        final Entry asked = now;
+        final String lang = OpenSubs.code(Profiles.prefs(this).getString("iptv_sub_lang", ""));
+        Ui.work(() -> {
+            List<String[]> got = null;
+            String problem = null;
+            try {
+                got = OpenSubs.search(this, asked.title, asked.year, asked.season, asked.episode, lang);
+            } catch (Exception e) {
+                problem = e.getMessage();
+            }
+            final List<String[]> found = got;
+            final String why = problem;
+            main.post(() -> {
+                if (sheet == null || now != asked || !sheet.isAttachedToWindow()) return;
+                body.removeAllViews();
+                if (found == null || found.isEmpty()) {
+                    TextView t = text(why != null ? why : "OpenSubtitles has nothing for this one in " + new Locale(lang).getDisplayLanguage(Locale.US) + ".",
+                            13, 0xB3FFFFFF);
+                    t.setPadding(px(14), px(8), px(14), 0);
+                    body.addView(t);
+                    return;
+                }
+                label(body, new Locale(lang).getDisplayLanguage(Locale.US).toUpperCase(Locale.US) + "   \u00B7   MOST DOWNLOADED FIRST");
+                View first = null;
+                for (final String[] f : found) {
+                    View v = row(body, f[1] + (f[3].isEmpty() ? "" : "   \u00B7   for the hard of hearing"), false, () -> {
+                        flash("Downloading the subtitle\u2026");
+                        Ui.work(() -> {
+                            String err = null;
+                            try {
+                                OpenSubs.download(this, f[0], asked.key);
+                            } catch (Exception e) {
+                                err = e.getMessage();
+                            }
+                            final String e2 = err;
+                            main.post(() -> {
+                                if (now != asked || player == null) return;
+                                if (e2 != null) {
+                                    flash(e2);
+                                    return;
+                                }
+                                closePanels();
+                                attachSubtitle();
+                                flash("Subtitles on   \u00B7   kept for next time");
+                            });
+                        });
+                    });
+                    if (first == null) first = v;
+                }
+                if (first != null) first.requestFocus();
+            });
+        });
+    }
+
     private void open(String address) {
         main.removeCallbacks(reopen);
         say("Loading…");
@@ -442,7 +536,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             counted = now.key;
             HomeChannels.played(this, now.key);
         }
-        player.setMediaItem(MediaItem.fromUri(address));
+        player.setMediaItem(mediaFor(address));
         player.setPlaybackSpeed(now.live ? 1f : speed);
         player.prepare();
         if (!now.live && !now.fromStart) {
@@ -1121,6 +1215,8 @@ public class IptvPlayer extends Activity implements Player.Listener {
                     none.setPadding(px(14), px(4), 0, 0);
                     body.addView(none);
                 }
+                // Films and episodes: subtitles from OpenSubtitles (one found before is already among the tracks).
+                if (!now.live && OpenSubs.saved(this, now.key) == null) row(body, "Find subtitles   \u00B7   OpenSubtitles", false, this::findSubtitles);
             }
             int n = 0;
             for (final Object[] f : found) {
