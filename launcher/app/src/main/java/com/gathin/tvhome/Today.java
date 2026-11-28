@@ -784,7 +784,7 @@ final class Today {
                     any = true;
                     String groupHead = "kid".equals(group) ? "FOR " + Profiles.current(a)[1].toUpperCase(Locale.US)
                             : "smart".equals(group) ? "SMART PICKS" : "GENRES";
-                    addJump(jumps, titleCase(groupHead), groupHead);
+                    addJump(jumps, "kid".equals(group) ? "For " + Profiles.current(a)[1] : "smart".equals(group) ? "Smart picks" : "Genres", groupHead);
                     sections.add(() -> heading("kid".equals(group) ? "FOR " + Profiles.current(a)[1].toUpperCase(Locale.US)
                             : "smart".equals(group) ? "SMART PICKS" : "GENRES", Charts.COUNTRIES[c], null));
                     // Two blocks to a section, so each step of the build stays small.
@@ -888,7 +888,8 @@ final class Today {
             for (View v : items) {
                 View top = v;
                 while (top != null && top.getParent() != body) top = top.getParent() instanceof View ? (View) top.getParent() : null;
-                if (top != null && body.indexOfChild(top) >= at) {
+                // The first title under the heading (not the heading's own See all, which sits inside it).
+                if (top != null && body.indexOfChild(top) > at && !(v.getTag() instanceof int[])) {
                     first = v;
                     break;
                 }
