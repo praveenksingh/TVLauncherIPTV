@@ -421,4 +421,73 @@ public class LogicTest {
         assertEquals(-1, IptvStore.modeFor(17f, r, w, h, 1920, 1080));
         assertEquals(-1, IptvStore.modeFor(0f, r, w, h, 1920, 1080));
     }
+
+    // ---- Markets -------------------------------------------------------------------------------------
+
+    private static Markets.Quote quote(String sym, String type, double price, double prev) {
+        Markets.Quote q = new Markets.Quote();
+        q.symbol = sym;
+        q.type = type;
+        q.price = price;
+        q.previous = prev;
+        // A US trading day: pre 4:00, regular 9:30 to 16:00, after hours to 20:00 (in seconds from an arbitrary start).
+        q.preStart = 4 * 3600;
+        q.regStart = 9 * 3600 + 1800;
+        q.regEnd = 16 * 3600;
+        q.postEnd = 20 * 3600;
+        return q;
+    }
+
+    @Test
+    public void marketStateFollowsTheTradingDay() {
+        Markets.Quote q = quote("NVDA", "EQUITY", 100, 100);
+        assertEquals(Markets.CLOSED, q.state(3 * 3600));
+        assertEquals(Markets.PRE, q.state(5 * 3600));
+        assertEquals(Markets.OPEN, q.state(10 * 3600));
+        assertEquals(Markets.AFTER, q.state(17 * 3600));
+        assertEquals(Markets.CLOSED, q.state(21 * 3600));
+        assertEquals(Markets.ALWAYS, quote("BTC-USD", "CRYPTOCURRENCY", 1, 1).state(3 * 3600));
+        assertEquals(Markets.CLOSED, Markets.state(100, 0, 0, 0, 0, false));        // nothing known
+        assertEquals("", Markets.stateWords(Markets.ALWAYS));
+        assertEquals("After hours", Markets.stateWords(Markets.AFTER));
+    }
+
+    @Test
+    public void afterHoursPriceShowsOnlyOutsideTheSession() {
+        Markets.Quote q = quote("NVDA", "EQUITY", 100, 100);
+        q.ext = 101;
+        q.extAt = 17 * 3600;                         // an after-hours trade
+        assertEquals(0, Markets.extNow(q, 10 * 3600), 0);        // market open: none
+        assertEquals(101, Markets.extNow(q, 18 * 3600), 0);      // after hours
+        assertEquals(101, Markets.extNow(q, 22 * 3600), 0);      // closed, after an after-hours session
+        assertEquals(0, Markets.extNow(q, 5 * 3600), 0);         // pre-market, but the trade was yesterday's after hours
+        assertEquals(1.0, q.extChange(), 1e-9);
+        Markets.Quote idx = quote("^GSPC", "INDEX", 100, 100);
+        idx.ext = 101;
+        idx.extAt = 17 * 3600;
+        assertEquals(0, Markets.extNow(idx, 18 * 3600), 0);      // indices have no after-hours price
+    }
+
+    @Test
+    public void indicesFirstThenTheBiggestMoves() {
+        java.util.Map<String, Markets.Quote> k = new java.util.HashMap<>();
+        k.put("^GSPC", quote("^GSPC", "INDEX", 101, 100));
+        k.put("AAPL", quote("AAPL", "EQUITY", 101, 100));        // +1%
+        k.put("NVDA", quote("NVDA", "EQUITY", 95, 100));         // -5%
+        k.put("GC=F", quote("GC=F", "FUTURE", 102, 100));        // +2%
+        List<String> got = Markets.order(Arrays.asList("AAPL", "NEW", "^GSPC", "NVDA", "GC=F", "^NSEI"), k);
+        assertEquals(Arrays.asList("^GSPC", "^NSEI", "NVDA", "GC=F", "AAPL", "NEW"), got);
+    }
+
+    @Test
+    public void marketPricesReadWell() {
+        assertEquals("25,607", Markets.price(25607.2));
+        assertEquals("7,297.49", Markets.price(7297.49));
+        assertEquals("0.0412", Markets.price(0.0412));
+        Markets.Quote eur = quote("EURUSD=X", "CURRENCY", 1.05123, 1);
+        assertEquals("1.0512", Markets.price(eur, eur.price));
+        Markets.Quote inr = quote("INR=X", "CURRENCY", 92.98, 1);
+        assertEquals("92.98", Markets.price(inr, inr.price));
+        assertEquals("Bitcoin", Markets.readyName("BTC-USD"));
+    }
 }

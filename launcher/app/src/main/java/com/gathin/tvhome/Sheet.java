@@ -1147,7 +1147,7 @@ final class Sheet {
                 p.edit().putBoolean(part[0], !p.getBoolean(part[0], true)).apply();
                 settingsPage(from);
             });
-        option(body, "Add a stock\u2026", false, Ui.GREEN, this::addStock);
+        option(body, "Add to Markets\u2026", false, Ui.GREEN, () -> marketsPage(() -> settingsPage(from)));
 
         // One row per country and topic that has a choice of outlets, showing the current outlet's logo.
         for (int c = 0; c < Today.COUNTRIES.length; c++) {
@@ -1289,34 +1289,79 @@ final class Sheet {
         focus(first);
     }
 
-    /** Daily Brief markets: type a company or symbol, then choose from what matches. */
-    void addStock() {
-        askText("Add a stock", "A company, fund or symbol (Apple, NVDA, Reliance)", this::close, q -> {
-            blurb("Searching\u2026");
-            Ui.work(() -> {
-                final List<String[]> found = Markets.search(q);
-                a.runOnUiThread(() -> {
-                    if (panel != null) stockResults(q, found);
-                });
-            });
-        });
+    /**
+     * "Add to Markets": a search for any stock, fund or currency, then ready lists to switch on (indices, crypto,
+     * currencies, commodities). Each row's tick changes in place. Opened from the Daily Brief and from Customize.
+     */
+    void marketsPage() {
+        marketsPage(this::close);
     }
 
-    private void stockResults(String q, List<String[]> found) {
-        start(this::addStock);
-        title("Add a stock");
+    void marketsPage(final Runnable from) {
+        start(from);
+        title("Add to Markets");
+        blurb("Switch on what to follow in the Daily Brief's markets row. Menu on a card there takes it off.");
+        final SharedPreferences p = a.prefs();
+        View first = option(rows, "Search for a stock, fund or currency\u2026", false, Ui.GREEN, () -> askText("Search markets",
+                "A company, fund, currency or symbol (Apple, NVDA, gold, euro)", () -> marketsPage(from), q -> {
+                    blurb("Searching\u2026");
+                    Ui.work(() -> {
+                        final List<String[]> found = Markets.search(q);
+                        a.runOnUiThread(() -> {
+                            if (panel != null) stockResults(q, found, from);
+                        });
+                    });
+                }));
+        // The viewer's own picks (found by search) first: OK takes one off.
+        boolean ownHeading = false;
+        for (final String sym : Markets.symbols(p)) {
+            if (Markets.readyName(sym) != null) continue;
+            if (!ownHeading) {
+                label(rows, "YOUR STOCKS");
+                ownHeading = true;
+            }
+            Markets.Quote q = Markets.get(sym);
+            final View[] r = new View[1];
+            r[0] = option(rows, (q == null ? sym : Markets.label(q)) + "   \u00B7   " + sym, true, Ui.GREEN, () -> {
+                boolean on = !Markets.has(p, sym);
+                if (on) Markets.add(p, sym);
+                else Markets.remove(p, sym);
+                ((TextView) r[0].getTag()).setText(on ? "\u2713" : "");
+            });
+        }
+        String group = "";
+        for (final String[] ready : Markets.READY) {
+            if (!ready[0].equals(group)) {
+                group = ready[0];
+                label(rows, group);
+            }
+            final View[] r = new View[1];
+            r[0] = option(rows, ready[2], Markets.has(p, ready[1]), Ui.GREEN, () -> {
+                boolean on = !Markets.has(p, ready[1]);
+                if (on) Markets.add(p, ready[1]);
+                else Markets.remove(p, ready[1]);
+                ((TextView) r[0].getTag()).setText(on ? "\u2713" : "");
+            });
+        }
+        focus(first);
+    }
+
+    private void stockResults(String q, List<String[]> found, final Runnable from) {
+        start(() -> marketsPage(from));
+        title("Search markets");
         blurb(found.isEmpty() ? "Nothing found for \u201C" + q + "\u201D. Try the company's name or its symbol."
-                : "OK adds it to the markets row in the Daily Brief. Menu on it there takes it off.");
+                : "OK adds it to the markets row in the Daily Brief.");
         View first = null;
         for (final String[] x : found) {
-            View o = option(rows, x[1] + "   \u00B7   " + x[0] + (x[2].isEmpty() ? "" : "   \u00B7   " + x[2]), false, Ui.GREEN, () -> {
+            boolean have = Markets.has(a.prefs(), x[0]);
+            View o = option(rows, x[1] + "   \u00B7   " + x[0] + (x[2].isEmpty() ? "" : "   \u00B7   " + x[2]), have, Ui.GREEN, () -> {
                 Markets.add(a.prefs(), x[0]);
-                say(x[1] + " added");
-                close();
+                say(x[1] + " added to Markets");
+                marketsPage(from);
             });
             if (first == null) first = o;
         }
-        if (first == null) first = option(rows, "Search again", false, Ui.GREEN, this::addStock);
+        if (first == null) first = option(rows, "Search again", false, Ui.GREEN, () -> marketsPage(from));
         focus(first);
     }
 

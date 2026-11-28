@@ -492,6 +492,8 @@ final class Today {
             y = place[1];
             place = null;
         }
+        View had = page.findFocus();
+        holdMarkets = had != null && had.getTag(R.id.stock_sym) != null;      // a refresh keeps the cards' order under the selector
         items.clear();
         body.removeAllViews();
         renderGen++;
@@ -3195,11 +3197,27 @@ final class Today {
     /** Hourly weather in evenly spaced columns, with the day's high and low and the place at the left. */
     // ---- markets: a row of cards, as in the Stocks app ----------------------------------------------------
 
+    /** The cards' order last drawn; kept while the selector is on a card, so a refresh never moves a card under it. */
+    private List<String> marketOrder;
+    private boolean holdMarkets;
+
     private void marketsRow(final SharedPreferences p) {
+        // The heading line: MARKETS, then what the selected card means in words (its market's state, the price after
+        // hours, the day's range), and what OK and Menu do. Empty until a card is selected.
+        LinearLayout headRow = new LinearLayout(a);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        headRow.setPadding(px(2), px(18), px(4), px(8));
         TextView l = text("MARKETS", 11, 0xF2FFFFFF);
         l.setLetterSpacing(0.14f);
-        l.setPadding(px(2), px(18), 0, px(8));
-        body.addView(l);
+        headRow.addView(l);
+        final TextView detail = text("", 12, 0xCCFFFFFF);
+        detail.setSingleLine(true);
+        detail.setEllipsize(TextUtils.TruncateAt.END);
+        detail.setPadding(px(14), 0, px(12), 0);
+        headRow.addView(detail, new LinearLayout.LayoutParams(0, -2, 1f));
+        final TextView keys = text("", 11, 0x99FFFFFF);
+        headRow.addView(keys);
+        body.addView(headRow);
         HorizontalScrollView hs = new HorizontalScrollView(a);
         hs.setHorizontalScrollBarEnabled(false);
         hs.setClipChildren(false);
@@ -3207,19 +3225,27 @@ final class Today {
         LinearLayout row = new LinearLayout(a);
         row.setClipChildren(false);
         row.setPadding(px(2), px(2), px(20), px(6));
-        for (final String sym : Markets.symbols(p)) row.addView(stockCard(p, sym));
-        // The last card adds a stock: a search by name or symbol in the Control Center's sheet.
-        final TextView add = text("+  Add a stock", 13, 0xE6FFFFFF);
+        List<String> syms = Markets.symbols(p);
+        List<String> order = Markets.order(syms);
+        if (holdMarkets && marketOrder != null && marketOrder.size() == syms.size() && marketOrder.containsAll(syms)) order = marketOrder;
+        marketOrder = order;
+        for (final String sym : order) row.addView(stockCard(p, sym, detail, keys));
+        // The last card adds to the row: a search, and ready lists of indices, crypto, currencies and commodities.
+        final TextView add = text("+  Add to Markets", 13, 0xE6FFFFFF);
         add.setGravity(Gravity.CENTER);
         add.setFocusable(true);
-        add.setTag((Runnable) () -> a.sheet.show(a.sheet::addStock, this::render));
+        add.setTag((Runnable) () -> a.sheet.show(a.sheet::marketsPage, this::render));
         add.setBackground(Frost.glass(add, px(14), false, Ui.GREEN));
         add.setOnFocusChangeListener((v, f) -> {
             add.setBackground(Frost.glass(add, px(14), f, Ui.GREEN));
             add.setTextColor(f ? 0xFF16161C : 0xE6FFFFFF);
+            if (f) {
+                detail.setText("Stocks, funds, indices, crypto, currencies, gold and oil");
+                keys.setText("");
+            }
         });
         items.add(add);
-        row.addView(add, new LinearLayout.LayoutParams(px(150), px(78)));
+        row.addView(add, new LinearLayout.LayoutParams(px(160), px(78)));
         hs.addView(row);
         body.addView(hs);
         Markets.refresh(p, () -> {
@@ -3227,29 +3253,72 @@ final class Today {
         });
     }
 
-    private View stockCard(final SharedPreferences p, final String sym) {
+    /** What the heading line says for a card: "NVIDIA · Market closed · After hours 151.20 ▲ 0.47% · Day 145.39 – 151.98". */
+    private static String marketWords(Markets.Quote q) {
+        long now = System.currentTimeMillis() / 1000;
+        int st = q.state(now);
+        StringBuilder sb = new StringBuilder(Markets.label(q));
+        String sw = Markets.stateWords(st);
+        double ext = Markets.extNow(q, now);
+        if (!sw.isEmpty() && !(ext > 0 && st != Markets.CLOSED)) sb.append("   \u00B7   ").append(sw);
+        if (ext > 0) {
+            double c = q.extChange();
+            sb.append("   \u00B7   ").append(st == Markets.PRE ? "Pre-market " : "After hours ").append(Markets.price(q, ext))
+                    .append(String.format(Locale.US, "  %s %.2f%%", c >= 0 ? "\u25B2" : "\u25BC", Math.abs(c)));
+        }
+        if (q.low > 0 && q.high > 0) sb.append("   \u00B7   Day ").append(Markets.price(q, q.low)).append(" \u2013 ").append(Markets.price(q, q.high));
+        return sb.toString();
+    }
+
+    private View stockCard(final SharedPreferences p, final String sym, final TextView detail, final TextView keys) {
         final Markets.Quote q = Markets.get(sym);
         final LinearLayout card = new LinearLayout(a);
         card.setFocusable(true);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(px(14), px(10), px(12), px(10));
+        card.setTag(R.id.stock_sym, sym);
         LinearLayout words = new LinearLayout(a);
         words.setOrientation(LinearLayout.VERTICAL);
         final boolean up = q == null || q.change() >= 0;
         final int tone = up ? 0xFF4CD27A : 0xFFFF6B5E;
+        // The name, with a dot for its market in front: green open, amber before or after hours, grey closed.
+        // A market that never closes (crypto) has no dot. The heading line says the same in words.
+        LinearLayout nameLine = new LinearLayout(a);
+        nameLine.setGravity(Gravity.CENTER_VERTICAL);
+        int st = q == null ? Markets.ALWAYS : q.state(System.currentTimeMillis() / 1000);
+        final int dotColor = st == Markets.OPEN ? 0xFF4CD27A : st == Markets.PRE || st == Markets.AFTER ? 0xFFFFC857 : 0xFF8E8E96;
+        final View dot = new View(a);
+        if (st != Markets.ALWAYS) {
+            android.graphics.drawable.GradientDrawable dd = new android.graphics.drawable.GradientDrawable();
+            dd.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            dd.setColor(dotColor);
+            dot.setBackground(dd);
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(px(6), px(6));
+            dl.setMarginEnd(px(6));
+            nameLine.addView(dot, dl);
+        }
         final TextView name = text(q == null ? sym.replace("^", "") : Markets.label(q), 12, 0xCCFFFFFF);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
-        final TextView price = text(q == null ? "\u2014" : Markets.price(q.price), 16, 0xFFFFFFFF);
+        nameLine.addView(name);
+        final TextView price = text(q == null ? "\u2014" : Markets.price(q, q.price), 16, 0xFFFFFFFF);
         price.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         final TextView change = text(q == null ? "Loading\u2026" : String.format(Locale.US, "%s %.2f%%", up ? "\u25B2" : "\u25BC", Math.abs(q.change())), 12,
                 q == null ? 0x80FFFFFF : tone);
-        words.addView(name);
+        words.addView(nameLine);
         words.addView(price);
         words.addView(change);
         card.addView(words, new LinearLayout.LayoutParams(px(96), -2));
+        // At the right: the day's line, and under it the day's range with a dot at the price.
+        LinearLayout pics = new LinearLayout(a);
+        pics.setOrientation(LinearLayout.VERTICAL);
         final Spark line = new Spark(a, q == null ? new double[0] : q.day, q == null ? 0 : q.previous, tone);
-        card.addView(line, new LinearLayout.LayoutParams(px(58), px(36)));
+        pics.addView(line, new LinearLayout.LayoutParams(px(58), px(28)));
+        final RangeBar range = new RangeBar(a, q == null ? 0 : q.low, q == null ? 0 : q.high, q == null ? 0 : q.price);
+        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(px(58), px(8));
+        rl.topMargin = px(6);
+        pics.addView(range, rl);
+        card.addView(pics);
         card.setBackground(Frost.glass(card, px(14), false, Ui.CYAN));
         final TextView[] all = {name, price, change};
         final int[] was = {0xCCFFFFFF, 0xFFFFFFFF, q == null ? 0x80FFFFFF : tone};
@@ -3261,6 +3330,15 @@ final class Today {
             all[2].setTextColor(f ? (up ? 0xFF1E8C4A : 0xFFC9372C) : was[2]);
             line.dark = f;
             line.invalidate();
+            range.dark = f;
+            range.invalidate();
+            if (f) {
+                detail.setText(q == null ? sym.replace("^", "") + "   \u00B7   loading" : marketWords(q));
+                keys.setText("OK: news   \u00B7   Menu: remove");
+            } else if (!(page != null && page.findFocus() != null && page.findFocus().getTag(R.id.stock_sym) != null)) {
+                detail.setText("");
+                keys.setText("");
+            }
         });
         // Menu on a card takes that stock (or index) off the row.
         menuOn.put(card, () -> {
@@ -3268,12 +3346,70 @@ final class Today {
             a.notice((q == null ? sym : Markets.label(q)) + " taken off the markets row");
             render();
         });
-        card.setTag((Runnable) () -> a.notice("Menu on a card takes it off the row"));
+        // OK: the news about it.
+        card.setTag((Runnable) () -> {
+            if (q == null) {
+                a.notice("Still loading");
+                return;
+            }
+            stockNews(q);
+        });
         items.add(card);
         LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-2, px(78));
         cl.setMarginEnd(px(10));
         card.setLayoutParams(cl);
         return card;
+    }
+
+    /** Headlines about a stock, on the same page as an outlet's See all: picture, headline, publisher, age. */
+    private void stockNews(final Markets.Quote q) {
+        a.notice("Looking for news about " + Markets.label(q) + "\u2026");
+        Ui.work(() -> {
+            final List<String[]> got = Markets.news(q);
+            a.runOnUiThread(() -> {
+                if (page == null || mode != NEWS) return;
+                if (got == null || got.isEmpty()) {
+                    a.notice("No recent news about " + Markets.label(q));
+                    return;
+                }
+                List<Object[]> rows = new ArrayList<>();
+                for (String[] n : got) {
+                    long when = 0;
+                    try {
+                        when = Long.parseLong(n[2]);
+                    } catch (Exception ignored) {
+                    }
+                    rows.add(new Object[]{new Headline(n[0], when, n[3]), n[1]});
+                }
+                openNews(Markets.label(q) + "  \u00B7  News", 0xFF4CD27A, rows);
+            });
+        });
+    }
+
+    /** The day's range on a market card: a thin line from the low to the high, with a dot where the price is. */
+    private static final class RangeBar extends View {
+        final double low, high, at;
+        boolean dark;
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        RangeBar(android.content.Context c, double low, double high, double at) {
+            super(c);
+            this.low = low;
+            this.high = high;
+            this.at = at;
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas c) {
+            if (high <= 0 || high < low) return;
+            float w = getWidth(), h = getHeight(), r = h / 2f, thick = Math.max(2f, h / 4f);
+            paint.setColor(dark ? 0x4D16161C : 0x59FFFFFF);
+            c.drawRoundRect(new android.graphics.RectF(r, h / 2f - thick / 2f, w - r, h / 2f + thick / 2f), thick, thick, paint);
+            float f = high - low < 1e-9 ? 0.5f : (float) ((at - low) / (high - low));
+            f = Math.max(0f, Math.min(1f, f));
+            paint.setColor(dark ? 0xFF16161C : 0xFFFFFFFF);
+            c.drawCircle(r + (w - 2 * r) * f, h / 2f, r * 0.85f, paint);
+        }
     }
 
     /** The day's line on a market card: the prices, with the previous close as a faint dotted level. */
