@@ -96,10 +96,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            IptvStore.forgetPictures();
-            Today.trimPictures();
-        }
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) IptvStore.forgetPictures();
+        // Watch Next and the Brief keep a little when the home screen just goes behind an app (that happens every
+        // time one opens), so their pictures need not all load again on the way back; all go when memory is short.
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
+                || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) Today.trimPictures(true);
+        else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) Today.trimPictures(false);
     }
 
     /** A key handled the ordinary way, for a layer that takes only some keys itself. */
@@ -166,8 +168,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             getApplicationContext().registerReceiver(new android.content.BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent i) {
+                    // Only noted here: the IPTV screens may be in front with the guest's library still in memory,
+                    // and ending the visit under them could save it over the main profile's. It ends when the
+                    // home screen shows next (onResume), where those are cleared and the home screen rebuilt.
                     slept = true;
-                    if (Profiles.endGuest(c)) guestEnded = true;
+                    screenWentOff = true;
                 }
             }, new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF));
         }
@@ -440,6 +445,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         Today.update(this, false);
         today.stayOpen = false;
         leftForApp = 0;
+        if (screenWentOff) {                 // the TV slept, perhaps inside another app: a guest's visit ends now
+            screenWentOff = false;
+            if (Profiles.endGuest(this)) guestEnded = true;
+        }
         if (guestEnded) {                    // the guest's visit ended with the sleep: back to the main profile
             guestEnded = false;
             Library.reset();
@@ -1731,6 +1740,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private static boolean morning;
     /** Set when a guest was active as the TV went to sleep: the home screen is rebuilt for the main profile. */
     private static boolean guestEnded;
+    /** Set by the screen going off anywhere; the home screen ends a guest's visit when it next shows. */
+    private static boolean screenWentOff;
     /** The screen going off anywhere (also inside another app) counts as sleep: "Who's watching?" next time, a guest's visit ends. */
     private static boolean watchingScreen;
 

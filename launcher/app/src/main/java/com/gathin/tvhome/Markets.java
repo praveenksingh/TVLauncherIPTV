@@ -227,7 +227,11 @@ final class Markets {
                     if (q != null) {
                         quotes.put(s, q);
                         failedAt.remove(s);
-                    } else if (quotes.get(s) == null) failedAt.put(s, System.currentTimeMillis());
+                    } else {
+                        // Always noted, also when an older price is kept on the card: the redraw below asks again,
+                        // and without the note a dropped connection would be asked at once, over and over.
+                        failedAt.put(s, System.currentTimeMillis());
+                    }
                     any = true;                    // a card changes either way: a price, or "Unavailable"
                 }
             } finally {

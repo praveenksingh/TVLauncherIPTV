@@ -44,10 +44,16 @@ final class LocalAdb {
     static volatile int state;
     /** When `state` last became -1: a refusal is believed for ten minutes, then a connection is tried again. */
     static volatile long refusedAt;
+    /**
+     * True once a connection has worked in this process. Only then is a refusal tried again after ten minutes (a
+     * computer held the connection, or the approval timed out); a stick that has never let this app in keeps
+     * refusing, and each try would hold things up for seconds.
+     */
+    static volatile boolean everWorked;
 
-    /** True while the last try was refused recently (a computer held the connection, or the approval timed out). */
+    /** True while the last try was refused (recently, on a stick where it has worked before). */
     static boolean refused() {
-        if (state < 0 && System.currentTimeMillis() - refusedAt > 10 * 60_000L) state = 0;
+        if (state < 0 && everWorked && System.currentTimeMillis() - refusedAt > 10 * 60_000L) state = 0;
         return state < 0;
     }
 
@@ -69,6 +75,7 @@ final class LocalAdb {
             try {
                 String out = shellAt(ctx, host, command, approvalTimeoutMs);
                 state = 1;
+                everWorked = true;
                 return out;
             } catch (Exception e) {
                 android.util.Log.i("LocalAdb", host + ": " + e);

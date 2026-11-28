@@ -1423,9 +1423,13 @@ final class Today {
         }
     };
 
-    /** Low on memory (MainActivity.onTrimMemory): the pictures go; they come back from the network or the stick. */
-    static void trimPictures() {
-        posters.evictAll();
+    /**
+     * MainActivity.onTrimMemory: low on memory (`all`), the pictures go; they come back from the network or the
+     * stick. Only out of view, the most recently shown 8 MB stay.
+     */
+    static void trimPictures(boolean all) {
+        if (all) posters.evictAll();
+        else posters.trimToSize(8 * 1024 * 1024);
     }
 
     /**

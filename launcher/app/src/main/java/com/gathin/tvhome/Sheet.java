@@ -735,7 +735,7 @@ final class Sheet {
         if (!pkg.equals(a.getPackageName())) {
             // This stick refuses debugging connections from itself, so the launcher works without them: it closes
             // the app the way any app may, and for a full stop or a reset it opens the system's own page.
-            final boolean own = LocalAdb.state >= 0;
+            final boolean own = !LocalAdb.refused();
             option(rows, own ? "Stop it completely"
                     : "Close it in the background", false, Ui.GREEN, () -> {
                 dismissNow();
@@ -756,7 +756,7 @@ final class Sheet {
                 });
             }
         }
-        option(rows, LocalAdb.state >= 0 ? "App info"
+        option(rows, !LocalAdb.refused() ? "App info"
                 : "Force stop or clear data\u2026", false, Ui.GREEN, () -> {
             dismissNow();
             a.openAppInfo(pkg);
