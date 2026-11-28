@@ -1931,14 +1931,14 @@ public class IptvActivity extends Activity {
             final List<Xtream.Item> films = db.recent(Xtream.MOVIES, 18, hidden(Xtream.MOVIES), langs, rank), shows = db.recent(Xtream.SERIES, 18, hidden(Xtream.SERIES), langs, rank);
             // From the home screen's Watch Next: its watchlist and its recommendations, where this account has the title.
             Charts.load(Profiles.prefs(this));            // the home screen's own lists, if it has not loaded them in this run
-            final List<Xtream.Item> saved = playable(Library.list(Profiles.prefs(this), Library.WATCHLIST), 16), picks = playable(Charts.picks(), 16),
+            final List<Xtream.Item> saved = matched(Library.list(Profiles.prefs(this), Library.WATCHLIST), 16), picks = playable(Charts.picks(), 16),
                     pickFilms = playable(Charts.picksOf(false), 20), pickShows = playable(Charts.picksOf(true), 20),
                     followed = playable(Charts.cached(Charts.PEOPLE), 16);
             final List<Xtream.Item> topFilms = playable(Charts.top(Profiles.prefs(this), "top_movies"), 10),
                     topShows = playable(Charts.top(Profiles.prefs(this), "top_series"), 10);
             // The picture at the top: recommendations this account has, else the newest films.
             final List<Object[]> heroes = new ArrayList<>();
-            List<String[]> pk = Charts.picks();
+            List<String[]> pk = Library.unwatched(Profiles.prefs(this), Charts.picks());
             if (pk != null) for (String[] t : pk) {
                 if (heroes.size() >= 6) break;
                 try {
@@ -2037,7 +2037,7 @@ public class IptvActivity extends Activity {
                     }
                 }
                 // Each row ends in See all: the whole list as a grid, or for the new arrivals the library itself, newest first.
-                final java.util.concurrent.Callable<List<Xtream.Item>> allSaved = () -> playable(Library.list(Profiles.prefs(this), Library.WATCHLIST), 200);
+                final java.util.concurrent.Callable<List<Xtream.Item>> allSaved = () -> matched(Library.list(Profiles.prefs(this), Library.WATCHLIST), 200);
                 final java.util.concurrent.Callable<List<Xtream.Item>> allFavs = () -> {
                     List<Xtream.Item> out = new ArrayList<>();
                     for (String key : Profiles.prefs(this).getString("iptv_fav", "").split(",")) {
@@ -2673,9 +2673,18 @@ public class IptvActivity extends Activity {
     }
 
     /** The titles of a Watch Next list that this account has, in the list's order: at most sixteen. */
+    /**
+     * As below, without the titles marked Watched when Watch Next's "Hide what I've watched" is on: for the
+     * recommendation, chart and followed-people rows (never the watchlist, which goes through `matched`).
+     */
     private List<Xtream.Item> playable(List<String[]> titles, int most) {
+        return matched(Library.unwatched(Profiles.prefs(this), titles), most);
+    }
+
+    private List<Xtream.Item> matched(List<String[]> titles, int most) {
         List<Xtream.Item> out = new ArrayList<>();
         if (titles == null) return out;
+
         for (String[] t : titles) {
             if (out.size() >= most) break;
             try {

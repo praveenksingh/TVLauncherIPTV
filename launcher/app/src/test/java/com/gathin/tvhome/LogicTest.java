@@ -517,4 +517,13 @@ public class LogicTest {
         assertEquals("Unhealthy", Weather.airWords(151));
         assertEquals("Very unhealthy", Weather.airWords(300));
     }
+
+    @Test
+    public void runtimesReadWell() {
+        assertEquals("1h 52m", Charts.runtimeWords(112, false));
+        assertEquals("2h", Charts.runtimeWords(120, false));
+        assertEquals("45m", Charts.runtimeWords(45, false));
+        assertEquals("45m episodes", Charts.runtimeWords(45, true));
+        assertEquals("", Charts.runtimeWords(0, false));
+    }
 }

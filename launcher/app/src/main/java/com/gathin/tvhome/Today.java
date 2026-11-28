@@ -473,7 +473,7 @@ final class Today {
                     menuOn.get(page.findFocus()).run();
                     break;
                 }
-                if (e.getRepeatCount() == 0) a.sheet.show(() -> a.sheet.settingsPage(a.sheet::close), this::reload);
+                if (e.getRepeatCount() == 0) a.sheet.show(() -> a.sheet.settingsPage(a.sheet::close, mode == NEWS ? "News" : "Watch Next"), this::reload);
                 break;
             default:
                 break;
@@ -858,6 +858,8 @@ final class Today {
 
     /** As below, `first` pictures (ten: two rows) until its "All" card is pressed, then every one. */
     private void stills(List<String[]> titles, final String key, int first) {
+        // Watched titles leave the grids when the viewer asks; never their own lists (Watchlist, Liked).
+        if (!"saved".equals(key) && !"liked".equals(key) && !key.startsWith("person")) titles = Library.unwatched(a.prefs(), titles);
         if (titles == null) {
             TextView wait = text("Loading\u2026", 13, 0x80FFFFFF);
             wait.setPadding(px(8), px(8), 0, 0);
@@ -959,6 +961,8 @@ final class Today {
                 about.setTextColor(0xE6FFFFFF);
                 StringBuilder sb = new StringBuilder(item[0]);
                 if (item[1] != null && !item[1].isEmpty()) sb.append("   \u00B7   ").append(item[1]);
+                String runtime = Charts.runtime(item[3]);
+                if (!runtime.isEmpty()) sb.append("   \u00B7   ").append(runtime);
                 if (item.length > 5 && !item[5].isEmpty()) sb.append("   \u00B7   IMDb ").append(item[5]);
                 if (!item[2].isEmpty()) sb.append("   \u00B7   Rotten Tomatoes ").append(item[2]).append('%');
                 about.setText(sb.toString());
@@ -2505,7 +2509,7 @@ final class Today {
             for (String[] t : detailList) if (t[3].startsWith("ts") == series) part.add(t);
             if (part.isEmpty()) continue;
             heading(series ? "SERIES" : "FILMS", part.size() + (part.size() == 1 ? " title" : " titles"), null);
-            wide(part, 4);
+            stills(part, series ? "person_s" : "person_f", 10);      // pictures, as in the rest of Watch Next
         }
     }
 
@@ -2613,7 +2617,7 @@ final class Today {
             Ui.work(() -> {
                 List<String[]> got = null;
                 try {
-                    got = Charts.mood(a.prefs(), asked[1]);
+                    got = Library.unwatched(a.prefs(), Charts.mood(a.prefs(), asked[1]));
                 } catch (Exception e) {
                     Log.w(TAG, "mood failed: " + e);
                 }
@@ -2636,7 +2640,7 @@ final class Today {
         Ui.work(() -> {
             List<String[]> got = null;
             try {
-                got = Charts.full(a.prefs(), asked[0], Charts.CATS[asked[1]]);
+                got = Library.unwatched(a.prefs(), Charts.full(a.prefs(), asked[0], Charts.CATS[asked[1]]));
             } catch (Exception e) {
                 Log.w(TAG, "full list failed: " + e);
             }

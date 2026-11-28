@@ -110,6 +110,19 @@ final class Library {
         }
     }
 
+    /** Whether "Hide what I've watched" is on: watched titles leave the recommendation and chart grids. */
+    static boolean hidesWatched(SharedPreferences p) {
+        return p.getBoolean("hide_watched", false);
+    }
+
+    /** The titles not marked Watched, when "Hide what I've watched" is on; else the list as it is. */
+    static List<String[]> unwatched(SharedPreferences p, List<String[]> titles) {
+        if (titles == null || !hidesWatched(p)) return titles;
+        List<String[]> out = new ArrayList<>();
+        for (String[] t : titles) if (t == null || t.length < 4 || (flags(p, t[3]) & WATCHED) == 0) out.add(t);
+        return out;
+    }
+
     /** Titles carrying a flag, newest first, as list items {title, year, Tomatometer, id, country}. */
     static List<String[]> list(SharedPreferences p, int flag) {
         List<String[]> out = new ArrayList<>();

@@ -1048,106 +1048,109 @@ final class Sheet {
      * news to show, which topics, and which outlet to use for each. `from` is where Back returns.
      */
     void settingsPage(Runnable from) {
+        settingsPage(from, null);
+    }
+
+    /**
+     * Customize: four groups, each row saying how it is set now and opening its own short page. `on` names the group
+     * to stand on first (the one the viewer came from: News from the Daily Brief, Watch Next from Watch Next).
+     */
+    void settingsPage(final Runnable from, String on) {
         start(from);
         title("Customize");
         LinearLayout body = scrollBody();
         SharedPreferences p = a.prefs();
-
-        label(body, "WEATHER PLACE");
-        View first = option(body, a.weather.place() + (Weather.isAutomatic(a) ? "  (automatic)" : ""), false, Ui.CYAN,
-                () -> locationPage(() -> settingsPage(from), null));
-
-        label(body, "WATCH NEXT: COUNTRIES");
-        for (int c = 0; c < Charts.COUNTRIES.length; c++) {
-            final int ci = c;
-            final String key = "chart_country_" + Charts.COUNTRY_IDS[c];
-            option(body, Charts.COUNTRIES[c], Charts.countryOn(p, c), Ui.GREEN, () -> {
-                p.edit().putBoolean(key, !Charts.countryOn(p, ci)).apply();
-                settingsPage(from);
-            });
-        }
-        // Every service offered in the countries switched on, each listed once.
-        List<String> seen = new java.util.ArrayList<>();
-        boolean svcHeaded = false;
+        int countries = 0, topics = 0, wnCountries = 0, services = 0;
+        for (int c = 0; c < Today.COUNTRIES.length; c++) if (Today.countryOn(p, c)) countries++;
+        for (int t = 0; t < Today.TOPICS.length; t++) if (p.getBoolean("topic_" + Today.TOPIC_IDS[t], true)) topics++;
         for (int c = 0; c < Charts.COUNTRIES.length; c++) {
             if (!Charts.countryOn(p, c)) continue;
-            for (final String[] s : Charts.SERVICES[c]) {
-                final String key = Charts.serviceKey(s);
-                if (Charts.CINEMA.equals(s[1]) || seen.contains(key)) continue;    // cinemas are a list of their own now
-                seen.add(key);
-                if (!svcHeaded) {
-                    label(body, "WATCH NEXT: MY SERVICES");
-                    svcHeaded = true;
-                }
-                View logo = Today.logoView(a, d, s[2], s[2].isEmpty() ? "\u25B6" : s[0], 22);
-                final View row = iconOption(body, logo, s[0], Charts.serviceOn(p, s), Ui.GREEN, null);
-                row.setOnClickListener(v -> {            // ticks in place: nothing else on the page depends on it
-                    p.edit().putBoolean(key, !Charts.serviceOn(p, s)).apply();
-                    ((TextView) row.getTag()).setText(Charts.serviceOn(p, s) ? "\u2713" : "");
-                });
-            }
+            wnCountries++;
+            for (String[] sv : Charts.SERVICES[c]) if (!Charts.CINEMA.equals(sv[1]) && Charts.serviceOn(p, sv)) services++;
         }
+        String sep = "   \u00B7   ";
+        View[] rowsOf = {
+                option(body, "Weather" + sep + a.weather.place() + (Weather.isAutomatic(a) ? " (automatic)" : ""), false, Ui.CYAN,
+                        () -> locationPage(() -> settingsPage(from, "Weather"), null)),
+                option(body, "Markets" + sep + (p.getBoolean("topic_markets", true) ? Markets.symbols(p).size() + " on the Daily Brief" : "Off"), false, Ui.CYAN,
+                        () -> marketsGroup(from)),
+                option(body, "News" + sep + countries + (countries == 1 ? " country" : " countries") + sep + topics + " topics", false, Ui.CYAN,
+                        () -> newsGroup(from)),
+                option(body, "Watch Next" + sep + wnCountries + (wnCountries == 1 ? " country" : " countries") + sep + services + " services"
+                        + (Library.hidesWatched(p) ? sep + "watched hidden" : ""), false, Ui.CYAN, () -> watchGroup(from))};
+        String[] names = {"Weather", "Markets", "News", "Watch Next"};
+        View first = rowsOf[0];
+        for (int i = 0; i < names.length; i++) if (names[i].equals(on)) first = rowsOf[i];
+        focus(first);
+    }
 
-        // Which lists the Watch Next page shows: the smart picks, then the plain genres. Ticked in place.
-        for (String[] group : new String[][]{{"smart", "WATCH NEXT: SMART PICKS"}, {"genre", "WATCH NEXT: GENRES"}}) {
-            label(body, group[1]);
-            for (final String[] cat : Charts.CATS) {
-                if (!group[0].equals(cat[2])) continue;
-                final String key = "cat_" + cat[0];
-                final View[] row = new View[1];
-                String when = cat[6].isEmpty() ? "" : Charts.inSeason(cat) ? "   \u00B7   in season now" : "   \u00B7   seasonal, hidden for now";
-                row[0] = option(body, cat[1] + (cat[3].isEmpty() ? "" : "   \u00B7   " + cat[3]) + when, Charts.catOn(p, cat), Ui.GREEN, () -> {
-                    p.edit().putBoolean(key, !Charts.catOn(p, cat)).apply();
-                    ((TextView) row[0].getTag()).setText(Charts.catOn(p, cat) ? "\u2713" : "");
-                });
-            }
-        }
+    /** Customize > Markets: whether the row shows, and what is in it. */
+    private void marketsGroup(final Runnable from) {
+        start(() -> settingsPage(from, "Markets"));
+        title("Markets");
+        LinearLayout body = scrollBody();
+        final SharedPreferences p = a.prefs();
+        final View[] show = new View[1];
+        show[0] = option(body, "Show Markets on the Daily Brief", p.getBoolean("topic_markets", true), Ui.GREEN, () -> {
+            boolean now = !p.getBoolean("topic_markets", true);
+            p.edit().putBoolean("topic_markets", now).apply();
+            ((TextView) show[0].getTag()).setText(now ? "\u2713" : "");
+        });
+        option(body, "Add to Markets\u2026   \u00B7   stocks, indices, crypto, currencies, gold", false, Ui.GREEN, () -> marketsPage(() -> marketsGroup(from)));
+        focus(show[0]);
+    }
 
-        label(body, "DAILY BRIEF: COUNTRIES");
+    /** Customize > News: the Daily Brief's countries, keywords, topics, the papers and the outlets. */
+    private void newsGroup(final Runnable from) {
+        start(() -> settingsPage(from, "News"));
+        title("News");
+        LinearLayout body = scrollBody();
+        SharedPreferences p = a.prefs();
+        View first = null;
+        label(body, "COUNTRIES");
         for (int c = 0; c < Today.COUNTRIES.length; c++) {
             final int ci = c;
             final String key = "country_" + Today.COUNTRY_IDS[c];
-            option(body, Today.COUNTRIES[c], Today.countryOn(p, c), Ui.GREEN, () -> {
+            View o = option(body, Today.COUNTRIES[c], Today.countryOn(p, c), Ui.GREEN, () -> {
                 p.edit().putBoolean(key, !Today.countryOn(p, ci)).apply();
-                settingsPage(from);
+                newsGroup(from);
             });
+            if (first == null) first = o;
         }
 
         // The viewer's own subjects: each becomes a button on the Daily Brief listing every headline about it.
-        label(body, "DAILY BRIEF: MY KEYWORDS");
+        label(body, "MY KEYWORDS");
         final List<String> words = Today.keywords(p);
         for (final String w : words) {
             option(body, w, true, Ui.GREEN, () -> {            // OK removes it
                 List<String> left = new java.util.ArrayList<>(words);
                 left.remove(w);
                 p.edit().putString("news_keywords", TextUtils.join(",", left)).apply();
-                settingsPage(from);
+                newsGroup(from);
             });
         }
         option(body, "Add a keyword\u2026", false, Ui.GREEN, () -> askText("Add a keyword",
-                "A name or subject (AI, Tesla, cricket)", () -> settingsPage(from), q -> {
+                "A name or subject (AI, Tesla, cricket)", () -> newsGroup(from), q -> {
                     List<String> more = new java.util.ArrayList<>(words);
                     if (!more.contains(q)) more.add(q.replace(",", " "));
                     p.edit().putString("news_keywords", TextUtils.join(",", more)).apply();
-                    settingsPage(from);
+                    newsGroup(from);
                 }));
 
-        label(body, "DAILY BRIEF: TOPICS");
+        label(body, "TOPICS");
         for (int t = 0; t < Today.TOPICS.length; t++) {
             final String key = "topic_" + Today.TOPIC_IDS[t];
             option(body, Today.TOPICS[t], p.getBoolean(key, true), Ui.GREEN, () -> {
                 p.edit().putBoolean(key, !p.getBoolean(key, true)).apply();
-                settingsPage(from);
+                newsGroup(from);
             });
         }
-        // More parts: the markets row, the three papers, and the IPTV Home's sports scores.
-        for (final String[] part : new String[][]{{"topic_markets", "Markets (indices and your stocks)"}, {"topic_papers", "The papers (NYT, WSJ, FT)"},
-                {"sport_on", "Sports scores (on the IPTV Home)"}})
-            option(body, part[1], p.getBoolean(part[0], true), Ui.GREEN, () -> {
-                p.edit().putBoolean(part[0], !p.getBoolean(part[0], true)).apply();
-                settingsPage(from);
-            });
-        option(body, "Add to Markets\u2026", false, Ui.GREEN, () -> marketsPage(() -> settingsPage(from)));
+        final View[] papers = new View[1];
+        papers[0] = option(body, "The papers (NYT, WSJ, FT)", p.getBoolean("topic_papers", true), Ui.GREEN, () -> {
+            boolean now = !p.getBoolean("topic_papers", true);
+            p.edit().putBoolean("topic_papers", now).apply();
+            ((TextView) papers[0].getTag()).setText(now ? "\u2713" : "");
+        });
 
         // One row per country and topic that has a choice of outlets, showing the current outlet's logo.
         for (int c = 0; c < Today.COUNTRIES.length; c++) {
@@ -1169,9 +1172,70 @@ final class Sheet {
         focus(first);
     }
 
+    /** Customize > Watch Next: hide watched, its countries, the viewer's services, the smart picks and genres. */
+    private void watchGroup(final Runnable from) {
+        start(() -> settingsPage(from, "Watch Next"));
+        title("Watch Next");
+        LinearLayout body = scrollBody();
+        final SharedPreferences p = a.prefs();
+        final View[] hide = new View[1];
+        hide[0] = option(body, "Hide what I've watched   \u00B7   in recommendations, charts and IPTV rows", Library.hidesWatched(p), Ui.GREEN, () -> {
+            boolean now = !Library.hidesWatched(p);
+            p.edit().putBoolean("hide_watched", now).apply();
+            ((TextView) hide[0].getTag()).setText(now ? "\u2713" : "");
+        });
+        label(body, "COUNTRIES");
+        for (int c = 0; c < Charts.COUNTRIES.length; c++) {
+            final int ci = c;
+            final String key = "chart_country_" + Charts.COUNTRY_IDS[c];
+            option(body, Charts.COUNTRIES[c], Charts.countryOn(p, c), Ui.GREEN, () -> {
+                p.edit().putBoolean(key, !Charts.countryOn(p, ci)).apply();
+                watchGroup(from);
+            });
+        }
+        // Every service offered in the countries switched on, each listed once.
+        List<String> seen = new java.util.ArrayList<>();
+        boolean svcHeaded = false;
+        for (int c = 0; c < Charts.COUNTRIES.length; c++) {
+            if (!Charts.countryOn(p, c)) continue;
+            for (final String[] s : Charts.SERVICES[c]) {
+                final String key = Charts.serviceKey(s);
+                if (Charts.CINEMA.equals(s[1]) || seen.contains(key)) continue;    // cinemas are a list of their own now
+                seen.add(key);
+                if (!svcHeaded) {
+                    label(body, "MY SERVICES");
+                    svcHeaded = true;
+                }
+                View logo = Today.logoView(a, d, s[2], s[2].isEmpty() ? "\u25B6" : s[0], 22);
+                final View row = iconOption(body, logo, s[0], Charts.serviceOn(p, s), Ui.GREEN, null);
+                row.setOnClickListener(v -> {            // ticks in place: nothing else on the page depends on it
+                    p.edit().putBoolean(key, !Charts.serviceOn(p, s)).apply();
+                    ((TextView) row.getTag()).setText(Charts.serviceOn(p, s) ? "\u2713" : "");
+                });
+            }
+        }
+
+        // Which lists the Watch Next page shows: the smart picks, then the plain genres. Ticked in place.
+        for (String[] group : new String[][]{{"smart", "SMART PICKS"}, {"genre", "GENRES"}}) {
+            label(body, group[1]);
+            for (final String[] cat : Charts.CATS) {
+                if (!group[0].equals(cat[2])) continue;
+                final String key = "cat_" + cat[0];
+                final View[] row = new View[1];
+                String when = cat[6].isEmpty() ? "" : Charts.inSeason(cat) ? "   \u00B7   in season now" : "   \u00B7   seasonal, hidden for now";
+                row[0] = option(body, cat[1] + (cat[3].isEmpty() ? "" : "   \u00B7   " + cat[3]) + when, Charts.catOn(p, cat), Ui.GREEN, () -> {
+                    p.edit().putBoolean(key, !Charts.catOn(p, cat)).apply();
+                    ((TextView) row[0].getTag()).setText(Charts.catOn(p, cat) ? "\u2713" : "");
+                });
+            }
+        }
+
+        focus(hide[0]);
+    }
+
     /** The outlets available for one topic in one country, each with its logo. */
     private void sourcePage(Runnable from, int country, int topic) {
-        start(() -> settingsPage(from));
+        start(() -> newsGroup(from));
         title(Today.TOPICS[topic]);
         blurb(Today.COUNTRIES[country] + ". Choose where these headlines come from.");
         SharedPreferences p = a.prefs();
