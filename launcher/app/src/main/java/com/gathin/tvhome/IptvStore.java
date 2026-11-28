@@ -295,8 +295,22 @@ final class IptvStore {
         return new File(dir, Integer.toHexString(address.hashCode()) + "_" + address.length());
     }
 
-    /** Addresses that gave no picture this session: not asked again, the second source is used at once. */
-    private static final java.util.Set<String> bad = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+    /**
+     * Addresses that gave no picture lately, and until when they are not asked again (the second source is used at
+     * once meanwhile). Only for a while: a slow moment of the network (scrolling fast asks for many at once) must not
+     * leave a poster blank until the app starts again. Where the second source gave the picture, the first is left
+     * alone longer: a dead address holds one of the few loaders for up to 16 seconds each time it is tried.
+     */
+    private static final Map<String, Long> bad = java.util.Collections.synchronizedMap(new java.util.HashMap<String, Long>());
+    private static final long BAD_FOR = 2 * 60_000L, BAD_REPLACED_FOR = 30 * 60_000L;
+
+    private static boolean badNow(String url) {
+        Long until = bad.get(url);
+        if (until == null) return false;
+        if (System.currentTimeMillis() < until) return true;
+        bad.remove(url);
+        return false;
+    }
 
     static void picture(String address, ImageView into, int widthPx) {
         picture(address, into, widthPx, null, null);
@@ -400,18 +414,23 @@ final class IptvStore {
             if (ready != null) {
                 final Bitmap r = ready;
                 into.post(() -> {
-                    if (url.equals(into.getTag(R.id.icon))) into.setImageBitmap(r);
+                    if (!url.equals(into.getTag(R.id.icon))) return;
+                    into.setImageBitmap(r);
+                    into.setAlpha(1f);
                 });
                 return;
             }
-            Bitmap got = real && !bad.contains(url) ? load(c, url, widthPx) : null;
-            if (got == null && real) bad.add(url);
+            boolean wasBad = real && badNow(url);
+            Bitmap got = real && !wasBad ? load(c, url, widthPx) : null;
+            boolean failed = real && !wasBad && got == null;
+            if (failed) bad.put(url, System.currentTimeMillis() + BAD_FOR);
             if (got == null && other != null) {
                 try {
                     String second = other.call();
                     if (second != null && second.startsWith("http")) got = load(c, second, widthPx);
                 } catch (Throwable ignored) {
                 }
+                if (failed && got != null) bad.put(url, System.currentTimeMillis() + BAD_REPLACED_FOR);
             }
             if (got == null) return;
             final Bitmap bmp = got;
@@ -432,6 +451,25 @@ final class IptvStore {
                 into.animate().alpha(1f).setDuration(160).start();
             });
         });
+    }
+
+    /**
+     * Lets the least recently used pictures in memory go until they hold at most `keep` of the allowance (0: all).
+     * Unlike forgetPictures, the addresses that failed lately stay known.
+     */
+    static void trimPictures(float keep) {
+        synchronized (pictures) {
+            if (keep <= 0f) {
+                pictures.clear();
+                held = 0;
+                return;
+            }
+            java.util.Iterator<Map.Entry<String, Bitmap>> it = pictures.entrySet().iterator();
+            while (held > HOLD * keep && it.hasNext()) {
+                held -= it.next().getValue().getByteCount();
+                it.remove();
+            }
+        }
     }
 
     /** Forgets the pictures in memory and on the stick. */

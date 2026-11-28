@@ -1073,7 +1073,7 @@ final class Today {
     private void stills(final List<String[]> titles, int shown, Runnable more) {
         final int cols = 5;
         // The selected title's year and scores, in one line just above the pictures (always on screen with them).
-        final TextView about = text("Select a picture for its year and scores", 12, 0x99FFFFFF);
+        final TextView about = text(ABOUT_HINT, 12, 0x99FFFFFF);
         about.setSingleLine(true);
         about.setEllipsize(TextUtils.TruncateAt.END);
         about.setPadding(px(8), px(10), 0, 0);
@@ -1153,6 +1153,7 @@ final class Today {
             card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).start();
             t.setTextColor(f ? 0xFFFFFFFF : (flags & Library.WATCHED) != 0 ? 0x99FFFFFF : 0xE6FFFFFF);
             if (f) keepInView(card, about);
+            aboutFollows(card, about, f);
             if (f) {
                 about.setTextColor(0xE6FFFFFF);
                 StringBuilder sb = new StringBuilder(item[0]);
@@ -1203,6 +1204,26 @@ final class Today {
         });
     }
 
+    private static final String ABOUT_HINT = "Select a picture for its year and scores";
+
+    /**
+     * A grid's details line belongs to the picture selected in that grid. Once the selector leaves the grid (to a
+     * heading, See all, another grid), the line goes back to its hint instead of keeping the last title's details.
+     * Moving between pictures of the same grid hands the line over at once, with no flash of the hint.
+     */
+    private static void aboutFollows(final View card, final TextView about, boolean f) {
+        if (f) {
+            about.setTag(card);
+            return;
+        }
+        about.post(() -> {
+            if (about.getTag() != card || card.hasFocus()) return;      // another picture of this grid has it now
+            about.setTag(null);
+            about.setTextColor(0x99FFFFFF);
+            about.setText(ABOUT_HINT);
+        });
+    }
+
     /** The last place of a cut grid: how many there are in all; OK shows them all. */
     private View allCard(int all, Runnable more, final TextView about) {
         final LinearLayout card = new LinearLayout(a);
@@ -1222,6 +1243,7 @@ final class Today {
             box.setTextColor(f ? 0xFF16161C : 0xE6FFFFFF);
             card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).start();
             if (f) keepInView(card, about);
+            aboutFollows(card, about, f);
             if (f) {
                 about.setTextColor(0xE6FFFFFF);
                 about.setText("Show all " + all);

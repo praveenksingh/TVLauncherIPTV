@@ -95,7 +95,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) IptvStore.forgetPictures();
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) IptvStore.trimPictures(0f);
         // Watch Next and the Brief keep a little when the home screen just goes behind an app (that happens every
         // time one opens), so their pictures need not all load again on the way back; all go when memory is short.
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE

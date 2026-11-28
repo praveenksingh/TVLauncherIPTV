@@ -64,7 +64,9 @@ public class IptvActivity extends Activity {
     private LinearLayout statusBar;
     private IptvDb db;
     /** Where each library's screen was left: the category, and the place in its list. */
-    private final int[] leftCat = new int[3], leftPos = new int[3];
+    private final int[] leftCat = new int[3];
+    /** Where in each library's list a title was last opened from; -1 when nowhere (0 is its first title). */
+    private final int[] leftPos = {-1, -1, -1};
     private String lastSearch = "";
     private int gen;
 
@@ -86,6 +88,28 @@ public class IptvActivity extends Activity {
                 View next = super.focusSearch(focused, direction);
                 if ((direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT) && content != null && focused != null
                         && within(focused, content) && (next == null || !within(next, content))) return focused;
+                // Up and Down never fall into a section's categories from its list or buttons: past the last row (or
+                // above the first, where nothing of the list is nearer) the categories, slid away but still in their
+                // place, were the nearest thing, so the selector jumped into them and they opened by themselves. The
+                // search is made again without them; with nothing else that way the selector stays. The categories
+                // are reached by Left from a row's first title, or by Back.
+                if ((direction == View.FOCUS_UP || direction == View.FOCUS_DOWN) && next != null && focused != null
+                        && sideList instanceof ViewGroup && sideList.isAttachedToWindow()
+                        && within(next, sideList) && !within(focused, sideList) && focused != sideList) {
+                    ViewGroup s = (ViewGroup) sideList;
+                    int was = s.getDescendantFocusability();
+                    boolean focusable = s.isFocusable(), touch = s.isFocusableInTouchMode();
+                    s.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+                    s.setFocusable(false);
+                    try {
+                        next = super.focusSearch(focused, direction);
+                    } finally {
+                        s.setDescendantFocusability(was);
+                        s.setFocusable(focusable);
+                        s.setFocusableInTouchMode(touch);
+                    }
+                    return next == null || next == sideList || within(next, sideList) ? focused : next;
+                }
                 return next;
             }
         };
@@ -128,13 +152,22 @@ public class IptvActivity extends Activity {
         main.post(watch);
     }
 
-    /** When the screen is no longer in view (the player is up, or another app), the pictures held in memory are let go. */
+    /**
+     * When the screen is no longer in view (the player is up, or another app), the pictures held in memory are let
+     * go. While it is in view and the stick runs low, only the least recently used go (half, or three quarters when
+     * critical): letting all go made every poster scrolled back to blank and load again, and freed little, since the
+     * ones on screen stay held by their views.
+     */
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            IptvStore.forgetPictures();
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            IptvStore.trimPictures(0f);                     // all of memory; what failed lately stays known
             metaNear.evictAll();
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            IptvStore.trimPictures(0.25f);
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            IptvStore.trimPictures(0.5f);
         }
     }
 
@@ -2835,7 +2868,7 @@ public class IptvActivity extends Activity {
     private void newest(int kind) {
         Profiles.prefs(this).edit().putInt("iptv_order" + kind, 0).apply();
         leftCat[kind] = 0;
-        leftPos[kind] = 0;
+        leftPos[kind] = -1;
         intoList = true;
         // The selector goes to the library's own tab first. Left on a card that is about to vanish, it would fall
         // onto whichever tab is first, and that tab would then show its own screen.
@@ -3214,7 +3247,7 @@ public class IptvActivity extends Activity {
         }
 
         final List<View> pinned = new ArrayList<>();             // the buttons above the list: they keep to the screen's right
-        final float[] open = {backing && leftPos[kind] > 0 ? 0f : 1f};   // 1: categories showing, 0: slid away
+        final float[] open = {backing && leftPos[kind] >= 0 ? 0f : 1f};   // 1: categories showing, 0: slid away
         final int[] lastAt = {Math.max(0, leftPos[kind])};
         final Runnable place = () -> {
             float f = open[0];
@@ -3424,7 +3457,7 @@ public class IptvActivity extends Activity {
                             : id.equals("~") ? "Channels you watch will be listed here."
                             : words.isEmpty() ? "Nothing here." : "Nothing here matches: " + words)
                             : String.format(Locale.US, "%s   \u00B7   %,d", label, ids.length) + (words.isEmpty() ? "" : "   \u00B7   " + words));
-                    if (leftPos[kind] > 0 && leftPos[kind] < ids.length) {
+                    if ((leftPos[kind] > 0 || (restore && leftPos[kind] == 0)) && leftPos[kind] < ids.length) {
                         final int at = leftPos[kind];
                         list.scrollToPosition(at);
                         if (restore) list.post(() -> {
@@ -3475,7 +3508,7 @@ public class IptvActivity extends Activity {
                     sub[0] = c == 0 ? null : in.get(c - 1).id;
                     sub[1] = c == 0 ? "" : in.get(c - 1).name;
                     catButton[0].setText(c == 0 ? "Category   \u25BE" : "\u2022  " + sub[1] + "   \u25BE");
-                    leftPos[kind] = 0;
+                    leftPos[kind] = -1;
                     load.run();
                 });
             });
@@ -3506,7 +3539,7 @@ public class IptvActivity extends Activity {
                 sort[0] = orders[choice];
                 store.edit().putInt("iptv_order" + kind, sort[0]).apply();
                 sortButton[0].setText("Sort   \u00B7   " + SHORT_SORTS[sort[0]] + "   \u25BE");
-                leftPos[kind] = 0;
+                leftPos[kind] = -1;
                 load.run();
             });
         });
@@ -3565,14 +3598,14 @@ public class IptvActivity extends Activity {
                         if (openFilter != null) openFilter.run();
                     };
                     final Runnable done = () -> {
-                        leftPos[kind] = 0;
+                        leftPos[kind] = -1;
                         filterLabel.run();
                         load.run();
                         reopen.run();
                     };
                     // A change of language changes the categories too: the whole library is drawn again, then the menu returns.
                     final Runnable again = () -> {
-                        leftPos[kind] = 0;
+                        leftPos[kind] = -1;
                         leftCat[kind] = 0;
                         refill();
                         main.post(reopen);
@@ -3679,7 +3712,7 @@ public class IptvActivity extends Activity {
                     if (resetSub[0] != null) resetSub[0].run();
                     picked[0] = at;
                     leftCat[kind] = at;
-                    leftPos[kind] = 0;
+                    leftPos[kind] = -1;
                     lastAt[0] = 0;
                     load.run();
                     notifyItemChanged(was);
@@ -3717,7 +3750,7 @@ public class IptvActivity extends Activity {
             }
         });
         side.scrollToPosition(picked[0]);
-        restore = backing && leftPos[kind] > 0;
+        restore = backing && leftPos[kind] >= 0;
         place.run();
         if (posters && wantOpen[0]) count.setPadding(0, 0, sideW, 0);
         load.run();
@@ -4764,7 +4797,8 @@ public class IptvActivity extends Activity {
     private void received(String what) {
         IptvStore.forgetPictures();
         metaNear.evictAll();
-        for (int k = 0; k < 3; k++) fQuality[k] = fRating[k] = fYears[k] = leftCat[k] = leftPos[k] = 0;
+        for (int k = 0; k < 3; k++) fQuality[k] = fRating[k] = fYears[k] = leftCat[k] = 0;
+        java.util.Arrays.fill(leftPos, -1);
         stack.clear();
         current = null;
         tab = HOME;
