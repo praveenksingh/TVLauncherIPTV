@@ -490,4 +490,31 @@ public class LogicTest {
         assertEquals("92.98", Markets.price(inr, inr.price));
         assertEquals("Bitcoin", Markets.readyName("BTC-USD"));
     }
+
+    // ---- Weather -------------------------------------------------------------------------------------
+
+    @Test
+    public void rainStartsAtTheFirstLikelyHour() {
+        int R = WeatherIcon.RAIN, C = WeatherIcon.CLOUDY, S = WeatherIcon.STORM;
+        int[] kinds = {C, C, R, R, C}, probs = {10, 40, 55, 80, 20};
+        assertEquals(2, Weather.rainStart(kinds, probs, 0, 24));
+        assertEquals(-1, Weather.rainStart(kinds, probs, 0, 2));          // not within two hours
+        assertEquals(1, Weather.rainStart(new int[]{C, S, C}, new int[]{0, 10, 0}, 0, 24));   // storms count whatever the chance
+        assertEquals(-1, Weather.rainStart(new int[]{C}, new int[]{0}, 0, 24));
+    }
+
+    @Test
+    public void weatherWordsReadWell() {
+        assertEquals("rain after 3 PM", Weather.tomorrowWords(WeatherIcon.RAIN, "3 PM"));
+        assertEquals("snow after 9 AM", Weather.tomorrowWords(WeatherIcon.SNOW, "9 AM"));
+        assertEquals("storms after 6 PM", Weather.tomorrowWords(WeatherIcon.STORM, "6 PM"));
+        assertEquals("Rain now", Weather.rainWords(WeatherIcon.RAIN, 1000, 2000, true));
+        assertTrue(Weather.rainWords(WeatherIcon.SNOW, 5000, 1000, true).startsWith("Snow around "));
+        assertTrue(Weather.rainWords(WeatherIcon.RAIN, 5000, 1000, false).startsWith("Rain from "));
+        assertEquals("Good", Weather.airWords(30));
+        assertEquals("Moderate", Weather.airWords(51));
+        assertEquals("Poor", Weather.airWords(150));
+        assertEquals("Unhealthy", Weather.airWords(151));
+        assertEquals("Very unhealthy", Weather.airWords(300));
+    }
 }

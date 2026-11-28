@@ -3461,36 +3461,98 @@ final class Today {
         }
     }
 
+    private static final int RAIN_BLUE = 0xFF7FB8FF;
+
+    /**
+     * The weather card, in three zones: at the left the place, the day's high and low and when rain begins; across
+     * the middle the coming hours (each rainy hour with its chance, the hour rain begins on a soft blue backing); and
+     * under a thin rule one footer line: tomorrow, sunrise and sunset, and the air.
+     */
     private View weatherStrip() {
         Weather w = a.weather;
         LinearLayout card = new LinearLayout(a);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(px(26), px(16), px(26), px(16));
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(px(26), px(16), px(26), px(14));
         card.setBackground(Frost.glass(card, Ui.MODULE * d, false, Ui.CYAN));
+        LinearLayout top = new LinearLayout(a);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout left = new LinearLayout(a);
+        left.setOrientation(LinearLayout.VERTICAL);
         TextView where = text(w.hasData() ? w.place() + "\nHigh " + w.high() + "°    Low " + w.low() + "°"
                 : "Weather loads when online", 13, 0xF2FFFFFF);
         where.setLineSpacing(0f, 1.35f);
-        card.addView(where, new LinearLayout.LayoutParams(px(190), -2));
+        left.addView(where);
+        String rain = w.hasData() ? w.rainToday() : "";
+        TextView rainLine = text(rain, 12, RAIN_BLUE);            // an empty slot when no rain is due: nothing moves
+        rainLine.setPadding(0, px(3), 0, 0);
+        left.addView(rainLine);
+        top.addView(left, new LinearLayout.LayoutParams(px(190), -2));
         List<Weather.Slot> hs = w.hours();
+        String startLabel = "";
+        long at = w.rainAt();
+        if (at > System.currentTimeMillis() && at - System.currentTimeMillis() < 9 * 3600_000L)
+            startLabel = new java.text.SimpleDateFormat("h a", Locale.US).format(new java.util.Date(at));
         for (int i = 0; i < Math.min(8, hs.size()); i++) {
             Weather.Slot s = hs.get(i);
-            card.addView(slot(s.label.replace(" ", ""), s.kind, s.hi + "°"), new LinearLayout.LayoutParams(0, -2, 1f));
+            top.addView(slot(s.label.replace(" ", ""), s.kind, s.hi + "°", s.rain(), s.label.equals(startLabel)), new LinearLayout.LayoutParams(0, -2, 1f));
         }
-        String warn = w.warning();
-        if (warn.isEmpty()) return card;
-        LinearLayout both = new LinearLayout(a);
-        both.setOrientation(LinearLayout.VERTICAL);
-        both.addView(card);
-        TextView t = text(warn, 12, 0xFFFFC857);
-        t.setPadding(px(6), px(8), 0, 0);
-        both.addView(t);
-        return both;
+        card.addView(top);
+        if (!w.hasData()) return card;
+        // The footer: one line, three labelled parts, under a thin rule.
+        View ruleLine = new View(a);
+        ruleLine.setBackgroundColor(0x33FFFFFF);
+        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, Math.max(1, px(1)));
+        rl.setMargins(0, px(12), 0, px(10));
+        card.addView(ruleLine, rl);
+        LinearLayout foot = new LinearLayout(a);
+        foot.setGravity(Gravity.CENTER_VERTICAL);
+        String[] tm = w.tomorrow();
+        if (tm != null) foot.addView(footPart("TOMORROW", tm[0] + "° / " + tm[1] + "°   \u00B7   " + tm[2], 0), new LinearLayout.LayoutParams(0, -2, 1.5f));
+        if (!w.sunrise().isEmpty())
+            foot.addView(footPart("SUN", "\u2191 " + w.sunrise() + "    \u2193 " + w.sunset(), 0), new LinearLayout.LayoutParams(0, -2, 1.1f));
+        int aqi = w.air();
+        if (aqi >= 0) foot.addView(footPart("AIR", aqi + "   \u00B7   " + Weather.airWords(aqi), Weather.airColor(aqi)), new LinearLayout.LayoutParams(0, -2, 0.9f));
+        card.addView(foot);
+        return card;
     }
 
-    private View slot(String label, int kind, String value) {
+    /** One part of the weather card's footer: a small label, then its words; `dot` puts a coloured dot in front (0: none). */
+    private View footPart(String label, String words, int dot) {
+        LinearLayout part = new LinearLayout(a);
+        part.setGravity(Gravity.CENTER_VERTICAL);
+        TextView l = text(label, 11, 0x99FFFFFF);
+        l.setLetterSpacing(0.12f);
+        part.addView(l);
+        if (dot != 0) {
+            View d0 = new View(a);
+            android.graphics.drawable.GradientDrawable dd = new android.graphics.drawable.GradientDrawable();
+            dd.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            dd.setColor(dot);
+            d0.setBackground(dd);
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(px(8), px(8));
+            dl.setMarginStart(px(10));
+            part.addView(d0, dl);
+        }
+        TextView t = text(words, 13, 0xF2FFFFFF);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setPadding(px(dot != 0 ? 8 : 10), 0, px(10), 0);
+        part.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+        return part;
+    }
+
+    /** One hour (or day) of the weather card; `rain` (percent) shows under it from 30%; `starts` marks the hour rain begins. */
+    private View slot(String label, int kind, String value, int rain, boolean starts) {
         LinearLayout cell = new LinearLayout(a);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        cell.setPadding(0, px(4), 0, px(4));
+        if (starts) {
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0x2E7FB8FF);
+            bg.setCornerRadius(px(10));
+            cell.setBackground(bg);
+        }
         TextView l = text(label, 11, 0xB3FFFFFF);
         l.setLetterSpacing(0.06f);
         l.setSingleLine(true);
@@ -3504,6 +3566,9 @@ final class Today {
         TextView val = text(value, 13, 0xFFFFFFFF);
         val.setSingleLine(true);
         cell.addView(val);
+        TextView chance = text(rain >= 30 ? rain + "%" : "", 11, RAIN_BLUE);       // the slot stays when empty
+        chance.setSingleLine(true);
+        cell.addView(chance);
         return cell;
     }
 

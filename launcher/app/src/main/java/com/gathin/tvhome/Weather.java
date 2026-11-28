@@ -51,10 +51,17 @@ final class Weather {
     private static final long MAX_AGE_MS = 30 * 60_000;
     private static final String SEP = "   ·   ";
 
-    /** One slot of forecast: a label ("3 PM", "Thu"), a WeatherIcon kind, and one or two temperatures. */
+    /**
+     * One slot of forecast: a label ("3 PM", "Thu"), a WeatherIcon kind, and a temperature. A day's slot carries its
+     * low as the fourth number; an hour's carries its chance of rain (or snow) in percent.
+     */
     static final class Slot {
         final String label;
         final int kind, hi, lo;
+
+        int rain() {
+            return lo;
+        }
 
         Slot(String label, int kind, int hi, int lo) {
             this.label = label;
@@ -84,6 +91,7 @@ final class Weather {
     private final LinearLayout homeLine;
     private final List<TextView> inks = new ArrayList<>();
     private volatile boolean fetching;
+    private boolean warned, storm, nowBright;
     private Runnable onUpdate;
 
     Weather(Activity activity, FrameLayout root) {
@@ -102,7 +110,8 @@ final class Weather {
             p.edit().putString("clocks", activity.getString(R.string.second_clock_zone).trim()).apply();
         }
 
-        // Under the clock: current conditions, then the warning line.
+        // Under the clock: current conditions in one line. When rain, snow or storms are due within six hours the
+        // line says so instead of the place, and turns amber (storms: orange-red).
         homeLine = new LinearLayout(activity);
         homeLine.setOrientation(LinearLayout.VERTICAL);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
@@ -117,9 +126,7 @@ final class Weather {
         nlp.setMarginStart(px(8));
         row.addView(now, nlp);
         homeLine.addView(row);
-        alert = text(12, 0xFFFFC857);
-        alert.setPadding(px(2), px(4), 0, 0);
-        homeLine.addView(alert);
+        alert = now;                               // the same line: kept as a name for the contrast picker
         showSaved();
     }
 
@@ -149,6 +156,7 @@ final class Weather {
                 SharedPreferences.Editor e = prefs().edit();
                 fetchWeather(e);
                 e.putLong("wx_at2", System.currentTimeMillis()).apply();
+                fetchAir();
             } catch (Exception ex) {
                 Log.w(TAG, "weather fetch failed: " + ex);
             } finally {
@@ -219,6 +227,7 @@ final class Weather {
                 + "&daily=temperature_2m_max,temperature_2m_min,weather_code,sunrise,sunset"
                 + "&hourly=temperature_2m,precipitation_probability,weather_code,is_day"
                 + "&forecast_days=5&timezone=auto&temperature_unit=" + (fahrenheit() ? "fahrenheit" : "celsius")));
+        long offsetMs = j.optLong("utc_offset_seconds", 0) * 1000L;
         JSONObject cur = j.getJSONObject("current"), daily = j.getJSONObject("daily"), hourly = j.getJSONObject("hourly");
         JSONArray times = hourly.getJSONArray("time"), codes = hourly.getJSONArray("weather_code"),
                 prob = hourly.getJSONArray("precipitation_probability"), temps = hourly.getJSONArray("temperature_2m"),
@@ -230,34 +239,30 @@ final class Weather {
                 .putInt("wx_kind", WeatherIcon.kindOf(cur.getInt("weather_code")) + (cur.optInt("is_day", 1) == 0 ? WeatherIcon.NIGHT : 0))
                 .putInt("wx_hi", (int) Math.round(hi.getDouble(0))).putInt("wx_lo", (int) Math.round(lo.getDouble(0)));
 
-        String hourNow = cur.getString("time").substring(0, 13), warn = "";
+        String hourNow = cur.getString("time").substring(0, 13);
+        int[] kinds = new int[times.length()], probs = new int[times.length()];
+        for (int i = 0; i < times.length(); i++) {
+            kinds[i] = WeatherIcon.kindOf(codes.getInt(i));
+            probs[i] = prob.isNull(i) ? 0 : prob.getInt(i);
+        }
         StringBuilder hs = new StringBuilder();
-        int bestProb = 0;
+        String rain = "";
         for (int i = 0; i < times.length(); i++) {
             if (!times.getString(i).startsWith(hourNow)) continue;
-            // The coming hours, starting with the next full hour.
+            // The coming hours, starting with the next full hour; each with its chance of rain.
             for (int k = i + 1; k < Math.min(i + 9, times.length()); k++) {
                 if (hs.length() > 0) hs.append(';');
                 hs.append(clock(times.getString(k))).append(',')
-                        .append(WeatherIcon.kindOf(codes.getInt(k)) + (light.optInt(k, 1) == 0 ? WeatherIcon.NIGHT : 0))
-                        .append(',').append(Math.round(temps.getDouble(k))).append(",0");
+                        .append(kinds[k] + (light.optInt(k, 1) == 0 ? WeatherIcon.NIGHT : 0))
+                        .append(',').append(Math.round(temps.getDouble(k))).append(',').append(probs[k]);
             }
-            // Rain, snow or storms in the next 6 hours.
-            for (int k = i; k < Math.min(i + 6, times.length()); k++) {
-                int kind = WeatherIcon.kindOf(codes.getInt(k)), pr = prob.isNull(k) ? 0 : prob.getInt(k);
-                if (kind == WeatherIcon.STORM) {
-                    warn = "Storms possible around " + clock(times.getString(k));
-                    break;
-                }
-                if (pr >= 50 && pr > bestProb) {
-                    bestProb = pr;
-                    warn = (kind == WeatherIcon.SNOW ? "Snow" : "Rain") + " likely around " + clock(times.getString(k))
-                            + " (" + pr + "%)";
-                }
-            }
+            // The first hour in the next day with rain, snow or storms likely: one finding, used by the home line,
+            // the hourly strip and the Daily Brief. Saved as kind, the hour's time (ms), its chance.
+            int k = rainStart(kinds, probs, i, 24);
+            if (k >= 0) rain = kinds[k] + "," + (localMs(times.getString(k)) - offsetMs) + "," + probs[k];
             break;
         }
-        e.putString("wx_hours", hs.toString()).putString("wx_alert", warn);
+        e.putString("wx_hours", hs.toString()).putString("wx_rain", rain).remove("wx_alert");
 
         // The coming days. Each day's icon is its most common weather between 7 AM and 7 PM.
         SimpleDateFormat in = new SimpleDateFormat("yyyy-MM-dd", Locale.US), out = new SimpleDateFormat("EEE", Locale.US);
@@ -278,11 +283,67 @@ final class Weather {
                     .append(Math.round(hi.getDouble(d))).append(',').append(Math.round(lo.getDouble(d)));
         }
         e.putString("wx_days", ds.toString());
-        e.putString("wx_sun", "Sun  " + clock(daily.getJSONArray("sunrise").getString(0)) + "  –  "
-                + clock(daily.getJSONArray("sunset").getString(0)));
+        String rise = clock(daily.getJSONArray("sunrise").getString(0)), set = clock(daily.getJSONArray("sunset").getString(0));
+        e.putString("wx_sun", "Sun  " + rise + "  –  " + set).putString("wx_rise", rise).putString("wx_set", set);
+        // Tomorrow in a few words: its high and low, and when rain (or snow, or storms) is likely, else its sky.
+        if (days.length() > 1) {
+            String day = days.getString(1), when = "";
+            int first = -1;
+            for (int i = 0; i < times.length() && first < 0; i++) {
+                String t = times.getString(i);
+                int hour = t.startsWith(day) ? Integer.parseInt(t.substring(11, 13)) : -1;
+                if (hour >= 6 && hour <= 22 && (kinds[i] == WeatherIcon.STORM || probs[i] >= 50)) first = i;
+            }
+            int sky = WeatherIcon.kindOf(dcodes.getInt(1));
+            if (first >= 0) when = tomorrowWords(kinds[first], clock(times.getString(first)));
+            else when = WeatherIcon.name(sky).toLowerCase(Locale.US);
+            e.putString("wx_tomorrow", Math.round(hi.getDouble(1)) + "," + Math.round(lo.getDouble(1)) + "," + when);
+        }
     }
 
     /** "2026-11-25T17:32" -> "5:32 PM" (":00" dropped). */
+    /** Air quality now (US AQI), from Open-Meteo's free air-quality service. Kept as it was on failure. */
+    private void fetchAir() {
+        SharedPreferences p = prefs();
+        try {
+            JSONObject j = new JSONObject(get("https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + p.getString("loc_lat", "0")
+                    + "&longitude=" + p.getString("loc_lon", "0") + "&current=us_aqi"));
+            JSONObject cur = j.optJSONObject("current");
+            if (cur != null && !cur.isNull("us_aqi")) p.edit().putInt("wx_aqi", cur.getInt("us_aqi")).apply();
+        } catch (Exception ex) {
+            Log.w(TAG, "air quality fetch failed: " + ex);
+        }
+    }
+
+    /** The first hour from `from`, within `hours`, with storms, or rain or snow at 50% or more; -1 if none. */
+    static int rainStart(int[] kinds, int[] probs, int from, int hours) {
+        for (int k = Math.max(0, from); k < Math.min(from + hours, kinds.length); k++)
+            if (kinds[k] == WeatherIcon.STORM || probs[k] >= 50) return k;
+        return -1;
+    }
+
+    /** "rain after 3 PM", "snow after 9 AM", "storms after 6 PM". */
+    static String tomorrowWords(int kind, String clock) {
+        return (kind == WeatherIcon.STORM ? "storms" : kind == WeatherIcon.SNOW ? "snow" : "rain") + " after " + clock;
+    }
+
+    /** "Good", "Moderate", "Poor", "Unhealthy", "Very unhealthy" for a US AQI value. */
+    static String airWords(int aqi) {
+        return aqi <= 50 ? "Good" : aqi <= 100 ? "Moderate" : aqi <= 150 ? "Poor" : aqi <= 200 ? "Unhealthy" : "Very unhealthy";
+    }
+
+    /** A colour for the air: green, yellow, orange, red, purple. */
+    static int airColor(int aqi) {
+        return aqi <= 50 ? 0xFF4CD27A : aqi <= 100 ? 0xFFFFD60A : aqi <= 150 ? 0xFFFF9F0A : aqi <= 200 ? 0xFFFF453A : 0xFFBF5AF2;
+    }
+
+    /** "2026-11-27T21:00" read as if it were UTC (the caller takes the place's offset off). */
+    private static long localMs(String iso) throws Exception {
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US);
+        f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        return f.parse(iso).getTime();
+    }
+
     private static String clock(String iso) {
         int h = Integer.parseInt(iso.substring(11, 13)), m = Integer.parseInt(iso.substring(14, 16));
         String ap = h < 12 ? "AM" : "PM";
@@ -316,8 +377,79 @@ final class Weather {
         return prefs().getString("loc_name", "");
     }
 
+    /** Rain due: {kind, time in ms, chance}, or null when none is due in the next day (or it is over). */
+    int[] rainKindChance() {
+        long[] r = rainRaw();
+        return r == null ? null : new int[]{(int) r[0], (int) r[2]};
+    }
+
+    long rainAt() {
+        long[] r = rainRaw();
+        return r == null ? 0 : r[1];
+    }
+
+    private long[] rainRaw() {
+        String[] f = prefs().getString("wx_rain", "").split(",");
+        if (f.length != 3) return null;
+        try {
+            long at = Long.parseLong(f[1]);
+            if (at + 2 * 3600_000L < System.currentTimeMillis()) return null;     // long past: the next fetch will say more
+            return new long[]{Integer.parseInt(f[0]), at, Integer.parseInt(f[2])};
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** "Rain around 9 PM", "Snow now", "Storms around 6 PM": rain due within the next six hours; "" if none. */
     String warning() {
-        return prefs().getString("wx_alert", "");
+        long at = rainAt();
+        int[] kc = rainKindChance();
+        if (kc == null || at - System.currentTimeMillis() > 6 * 3600_000L) return "";
+        return rainWords(kc[0], at, System.currentTimeMillis(), true);
+    }
+
+    /** "Rain from 9 PM" (or "Rain now") when rain is due before midnight; "" if not. For the Daily Brief. */
+    String rainToday() {
+        long at = rainAt();
+        int[] kc = rainKindChance();
+        if (kc == null) return "";
+        java.util.Calendar end = java.util.Calendar.getInstance();
+        end.set(java.util.Calendar.HOUR_OF_DAY, 23);
+        end.set(java.util.Calendar.MINUTE, 59);
+        if (at > end.getTimeInMillis()) return "";
+        return rainWords(kc[0], at, System.currentTimeMillis(), false);
+    }
+
+    boolean stormDue() {
+        int[] kc = rainKindChance();
+        return kc != null && kc[0] == WeatherIcon.STORM && !warning().isEmpty();
+    }
+
+    /** "Rain around 9 PM" / "Rain from 9 PM", or "Rain now" once the hour has come. */
+    static String rainWords(int kind, long at, long now, boolean around) {
+        String what = kind == WeatherIcon.STORM ? "Storms" : kind == WeatherIcon.SNOW ? "Snow" : "Rain";
+        if (at <= now) return what + " now";
+        String t = new SimpleDateFormat("h a", Locale.US).format(new java.util.Date(at));
+        return what + (around ? " around " : " from ") + t;
+    }
+
+    /** {high, low, words} for tomorrow, or null. */
+    String[] tomorrow() {
+        String[] f = prefs().getString("wx_tomorrow", "").split(",", 3);
+        return f.length == 3 ? f : null;
+    }
+
+    String sunrise() {
+        return prefs().getString("wx_rise", "");
+    }
+
+    String sunset() {
+        return prefs().getString("wx_set", "");
+    }
+
+    /** US AQI now, or -1 if not known. */
+    int air() {
+        return prefs().getInt("wx_aqi", -1);
     }
 
     List<Slot> hours() {
@@ -415,13 +547,16 @@ final class Weather {
 
     private void showSaved() {
         boolean has = hasData();
-        String line = has ? temp() + "°   " + WeatherIcon.name(kind()) + (place().isEmpty() ? "" : SEP + place()) : "";
+        String warn = has ? warning() : "";
+        String line = has ? temp() + "°   " + WeatherIcon.name(kind()) + (!warn.isEmpty() ? SEP + warn : place().isEmpty() ? "" : SEP + place()) : "";
         now.setText(line);
         nowIcon.setImageDrawable(has ? new WeatherIcon(kind()) : null);
         ((View) now.getParent()).setVisibility(has ? View.VISIBLE : View.GONE);
-        String warn = warning();
-        alert.setText(warn);
-        alert.setVisibility(warn.isEmpty() ? View.GONE : View.VISIBLE);
+        warned = !warn.isEmpty();
+        storm = warned && stormDue();
+        // The colour: the warning's (deepened on a bright photo), else the ink the contrast picker chose last.
+        if (warned) now.setTextColor(storm ? (nowBright ? 0xFFB3261E : 0xFFFF7A59) : (nowBright ? 0xFF9A5B00 : 0xFFFFC857));
+        else now.setTextColor(nowBright ? 0xF2101216 : 0xF2FFFFFF);
     }
 
     /**
@@ -435,7 +570,7 @@ final class Weather {
         root.getLocationOnScreen(rootAt);
         float rw = Math.max(1, root.getWidth()), rh = Math.max(1, root.getHeight());
         for (TextView v : all) {
-            if (v == alert || v.getWidth() == 0) continue;      // the warning keeps its amber
+            if (v.getWidth() == 0) continue;
             v.getLocationOnScreen(at);
             int x0 = clamp((int) ((at[0] - rootAt[0]) / rw * small.getWidth()), small.getWidth());
             int x1 = clamp((int) ((at[0] - rootAt[0] + v.getWidth()) / rw * small.getWidth()), small.getWidth());
@@ -455,7 +590,10 @@ final class Weather {
             float scrim = fy < 0.5f ? 0.70f - fy * 1.0f : 0.20f + (fy - 0.5f) * 0.40f;
             boolean bright = sum / Math.max(1, n) * (1 - scrim) > 0.52;
             int alpha = v.getCurrentTextColor() & 0xFF000000;
-            v.setTextColor(alpha | (bright ? 0x101216 : 0xFFFFFF));
+            // A warning keeps its colour, deepened on a bright photo (amber, or orange-red for storms).
+            if (v == alert) nowBright = bright;
+            if (v == alert && warned) v.setTextColor(storm ? (bright ? 0xFFB3261E : 0xFFFF7A59) : (bright ? 0xFF9A5B00 : 0xFFFFC857));
+            else v.setTextColor(alpha | (bright ? 0x101216 : 0xFFFFFF));
             v.setShadowLayer(bright ? 6f : 8f, 0f, 1f, bright ? 0x59FFFFFF : 0x99000000);
         }
     }
