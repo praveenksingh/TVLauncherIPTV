@@ -2757,21 +2757,7 @@ final class Today {
         detailList = null;
         if (which[0] == -3) {                    // a mood: five picks, fetched now
             render();
-            final int[] asked = which;
-            Ui.work(() -> {
-                List<String[]> got = null;
-                try {
-                    got = Library.unwatched(a.prefs(), Charts.mood(a.prefs(), asked[1]));
-                } catch (Exception e) {
-                    Log.w(TAG, "mood failed: " + e);
-                }
-                final List<String[]> list = got == null ? new ArrayList<String[]>() : got;
-                a.runOnUiThread(() -> {
-                    if (detail != asked) return;
-                    detailList = list;
-                    if (open == null) render();
-                });
-            });
+            fetchDetail(which, () -> Charts.mood(a.prefs(), which[1]), "mood");
             return;
         }
         if (which[0] < 0) {                      // one of the viewer's own lists: already on the stick
@@ -2780,13 +2766,17 @@ final class Today {
             return;
         }
         render();
-        final int[] asked = which;
+        fetchDetail(which, () -> Charts.full(a.prefs(), which[0], Charts.CATS[which[1]]), "full list");
+    }
+
+    /** Fetches the titles for See all page `asked` off the main thread, unwatched only; `what` names it in the log. */
+    private void fetchDetail(final int[] asked, final java.util.concurrent.Callable<List<String[]>> source, final String what) {
         Ui.work(() -> {
             List<String[]> got = null;
             try {
-                got = Library.unwatched(a.prefs(), Charts.full(a.prefs(), asked[0], Charts.CATS[asked[1]]));
+                got = Library.unwatched(a.prefs(), source.call());
             } catch (Exception e) {
-                Log.w(TAG, "full list failed: " + e);
+                Log.w(TAG, what + " failed: " + e);
             }
             final List<String[]> list = got == null ? new ArrayList<String[]>() : got;
             a.runOnUiThread(() -> {
