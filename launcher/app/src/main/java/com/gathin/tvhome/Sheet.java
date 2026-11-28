@@ -220,7 +220,7 @@ final class Sheet {
         else {
             module(r2, R.drawable.ms_wallpaper, Ui.WALLPAPER, false, "Wallpaper", a::wallpaperLabel, () -> true,
                     "Folders, live preview, rotate or pin a photo.",
-                    () -> wallpaperPage(a.prefs().getInt("wallpaper_folder", 0)), null);
+                    () -> wallpaperPage(a.prefs().getInt("wallpaper_folder", 0)), null);     // range-checked in wallpaperPage
         }
 
         // What the focused button does, right under the buttons it describes.
@@ -883,7 +883,11 @@ final class Sheet {
      * and the sheet turns clear so the preview is not hidden behind tint. OK keeps the photo; leaving without
      * choosing puts the saved wallpaper back.
      */
-    void wallpaperPage(int folder) {
+    /** The wallpapers made small for the picker, kept for the run. */
+    private static final android.graphics.Bitmap[] thumbs = new android.graphics.Bitmap[MainActivity.WALLPAPERS.length];
+
+    void wallpaperPage(int asked) {
+        final int folder = Math.max(0, Math.min(MainActivity.FOLDER_ITEMS.length - 1, asked));   // a saved value from an older layout
         start(() -> {
             Frost.setSheetClear(false);
             a.endWallpaperPreview();
@@ -938,8 +942,12 @@ final class Sheet {
                 r = row(grid, k == 0 ? 0 : 9);
             }
             final int index = items[k];
-            Drawable thumb = new android.graphics.drawable.BitmapDrawable(a.getResources(),
-                    android.graphics.BitmapFactory.decodeResource(a.getResources(), MainActivity.WALLPAPERS[index], small));
+            // Each photo is made small once per run (about 130 KB each), not on every press on this page.
+            if (thumbs[index] == null) {
+                small.inPreferredConfig = android.graphics.Bitmap.Config.RGB_565;
+                thumbs[index] = android.graphics.BitmapFactory.decodeResource(a.getResources(), MainActivity.WALLPAPERS[index], small);
+            }
+            Drawable thumb = new android.graphics.drawable.BitmapDrawable(a.getResources(), thumbs[index]);
             View t = card(r, thumb, true, 0, mode == index, 56, "OK keeps this photo.", () -> a.previewWallpaper(index), () -> {
                 a.prefs().edit().putInt("wallpaper_mode", index).apply();
                 a.endWallpaperPreview();
@@ -1324,6 +1332,7 @@ final class Sheet {
         search.setOnEditorActionListener((v, action, e) -> {
             final String q = search.getText().toString().trim();
             if (q.isEmpty()) return true;
+            final int asked = pageGen;
             Ui.work(() -> {
                 List<Weather.Place> found;
                 try {
@@ -1333,7 +1342,7 @@ final class Sheet {
                 }
                 final List<Weather.Place> f = found;
                 a.runOnUiThread(() -> {
-                    if (panel != null) locationPage(from, f);
+                    if (panel != null && pageGen == asked) locationPage(from, f);     // not over a page opened since
                 });
             });
             return true;

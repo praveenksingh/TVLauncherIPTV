@@ -47,7 +47,8 @@ final class SearchOverlay {
     private static final String TAG = "SearchOverlay";
     private final MainActivity a;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService work = Executors.newSingleThreadExecutor();
+    /** One worker for every search pane (a pane is made per home screen; each used to start a thread of its own). */
+    private static final ExecutorService work = Executors.newSingleThreadExecutor();
     private float d = 2f;
     private FrameLayout layer;
     private EditText box;
@@ -385,7 +386,7 @@ final class SearchOverlay {
             }
             // The same words taken to the two places that have a search of their own. These are named plainly as
             // what they are: the only rows here that leave for an app.
-            if (!looking) {
+            if (!looking && !Profiles.kid(a)) {          // not in a child's profile: these leave the kid filter
                 caption("SEARCH ELSEWHERE");
                 row("more:youtube", "▶", "YouTube: “" + words + "”", "Opens YouTube", () -> {
                     close();

@@ -146,8 +146,15 @@ final class Weather {
         homeLine.setVisibility(lite ? android.view.View.GONE : android.view.View.VISIBLE);
     }
 
+    /** A forced refresh asked for while another was running (the place just changed): run when that one ends. */
+    private volatile boolean again;
+
     void refresh(boolean force) {
-        if (fetching || MainActivity.lite(prefs())) return;
+        if (MainActivity.lite(prefs())) return;
+        if (fetching) {
+            if (force) again = true;
+            return;
+        }
         // Weather saved by an older version lacks tomorrow, the sun and the air: it is fetched again at once.
         if (!force && System.currentTimeMillis() - prefs().getLong("wx_at2", 0) < MAX_AGE_MS && prefs().contains("wx_rise")) return;
         fetching = true;
@@ -165,6 +172,10 @@ final class Weather {
                 activity.runOnUiThread(() -> {
                     showSaved();
                     if (onUpdate != null) onUpdate.run();
+                    if (again) {                 // the place changed while the old one was being fetched
+                        again = false;
+                        refresh(true);
+                    }
                 });
             }
         });

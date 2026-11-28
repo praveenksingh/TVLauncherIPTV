@@ -41,6 +41,10 @@ final class Vpn {
     /** What opens the app, or null when it is not on the stick. */
     static Intent launch(Context c, String[] app) {
         PackageManager pm = c.getPackageManager();
+        // The known package first: no list of every app on the stick (this runs each time the tile is drawn).
+        Intent known = pm.getLeanbackLaunchIntentForPackage(app[1]);
+        if (known == null) known = pm.getLaunchIntentForPackage(app[1]);
+        if (known != null) return known;
         try {
             for (PackageInfo p : pm.getInstalledPackages(0)) {
                 if (!p.packageName.contains(app[2])) continue;

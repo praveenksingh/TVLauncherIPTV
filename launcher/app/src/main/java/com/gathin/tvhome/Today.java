@@ -473,7 +473,11 @@ final class Today {
                     menuOn.get(page.findFocus()).run();
                     break;
                 }
-                if (e.getRepeatCount() == 0) a.sheet.show(() -> a.sheet.settingsPage(a.sheet::close, mode == NEWS ? "News" : "Watch Next"), this::reload);
+                if (e.getRepeatCount() == 0) {
+                    final Runnable open = () -> a.sheet.show(() -> a.sheet.settingsPage(a.sheet::close, mode == NEWS ? "News" : "Watch Next"), this::reload);
+                    if (Profiles.kid(a)) a.picker.askPin(open);          // a child's profile: the grown-up's PIN first
+                    else open.run();
+                }
                 break;
             default:
                 break;
