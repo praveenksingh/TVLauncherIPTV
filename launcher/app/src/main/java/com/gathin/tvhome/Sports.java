@@ -54,6 +54,7 @@ final class Sports {
         String id = "", path = "", leagueName = "", state = "pre", detail = "";
         long start;
         int period;                                // the quarter, half or period ESPN gives (0 before the start)
+        boolean atBreak;                           // between quarters or halves (ESPN: end of period, halftime)
         Team away = new Team(), home = new Team();
         List<String> on = new ArrayList<>();      // broadcasters, as ESPN writes them
         Xtream.Item channel;                       // the IPTV channel showing it, if one was found
@@ -126,11 +127,15 @@ final class Sports {
         return p.getBoolean("sport_auto", false);
     }
 
-    /** The games tracked now: the one chosen with Track, and with auto-track on, every followed team's live game. */
+    /** The games tracked now: the one chosen with Track; with auto-track on, every followed team's game on now or within 15 minutes. */
     static java.util.Set<String> trackedIds(SharedPreferences p, List<Game> games) {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
         String chosen = tracked(p);
-        for (Game g : games) if (g.id.equals(chosen) || (g.live() && autoTrack(p))) out.add(g.id);
+        long now = System.currentTimeMillis();
+        for (Game g : games) {
+            boolean soon = "pre".equals(g.state) && g.start > now && g.start - now < 15 * 60_000L;
+            if (g.id.equals(chosen) || (autoTrack(p) && (g.live() || soon))) out.add(g.id);
+        }
         return out;
     }
 
@@ -140,11 +145,20 @@ final class Sports {
      * each break and at the end, with the score as it stands.
      */
     static String alertKey(Game g) {
-        return alertKey(g.state, g.period, g.away.score, g.home.score, g.path.startsWith("basketball/"));
+        return alertKey(g.state, g.period, g.away.score, g.home.score, g.path.startsWith("basketball/"), g.atBreak);
     }
 
     static String alertKey(String state, int period, String away, String home, boolean basketball) {
-        return state + "|" + (basketball ? "p" + period : away + "-" + home);
+        return alertKey(state, period, away, home, basketball, false);
+    }
+
+    /**
+     * Basketball counts the periods finished: at the break after the first quarter that is 1, and it stays 1 when the
+     * second quarter starts, so there is one note per break (at the break, when ESPN says so; else as the next starts).
+     */
+    static String alertKey(String state, int period, String away, String home, boolean basketball, boolean atBreak) {
+        int finished = atBreak ? period : Math.max(0, period - 1);
+        return state + "|" + (basketball ? "p" + finished : away + "-" + home);
     }
 
     /** The alert's heading for a change between two keys: "Started", "Final", "Update" (a new quarter) or "Score". */
@@ -209,6 +223,8 @@ final class Sports {
             g.state = type.optString("state", "pre");
             g.detail = type.optString("shortDetail", "");
             g.period = st.optInt("period", 0);
+            String nm = type.optString("name", "");
+            g.atBreak = nm.contains("END_PERIOD") || nm.contains("HALFTIME");
             if (type.optBoolean("completed") && "pre".equals(g.state)) g.state = "post";
             if ("STATUS_POSTPONED".equals(type.optString("name")) || "STATUS_CANCELED".equals(type.optString("name"))) g.state = "off";
         }

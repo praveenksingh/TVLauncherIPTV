@@ -433,6 +433,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
     }
 
     private void open(String address) {
+        main.removeCallbacks(reopen);
         say("Loading…");
         lastFrameUs = -1;
         gaps = 0;
@@ -477,7 +478,9 @@ public class IptvPlayer extends Activity implements Player.Listener {
         if (state == Player.STATE_BUFFERING) {
             if (status.getVisibility() != View.VISIBLE) say("Loading…");
         } else if (state == Player.STATE_READY) {
-            if ("Loading…".contentEquals(status.getText())) say("");
+            // Playing again: "Loading…", "Reconnecting…" and a failure that has put itself right all go.
+            String was = status.getText().toString();
+            if (was.equals("Loading…") || was.equals("Reconnecting…") || was.contains("try again")) say("");
             started = true;
         } else if (state == Player.STATE_ENDED && !now.live) {
             remember();
@@ -552,18 +555,25 @@ public class IptvPlayer extends Activity implements Player.Listener {
         if (retries++ >= 2) return false;
         say("Reconnecting…");
         stuckFor = 0;
+        started = false;                         // a reopened stream gets the start-up allowance again
         final long at = player.getCurrentPosition();
+        final Entry was = now;
         // A frozen stream is still "prepared": stopping it first makes prepare() open it again (the item is kept).
         if (player.getPlaybackState() != Player.STATE_IDLE) player.stop();
-        main.postDelayed(() -> {
-            if (player != null) {
-                player.prepare();
-                if (!now.live && at > 0) player.seekTo(at);
-                player.play();
-            }
-        }, 1500);
+        main.removeCallbacks(reopen);
+        reopen = () -> {
+            if (player == null || now != was) return;          // another stream was chosen meanwhile
+            player.prepare();
+            if (!now.live && at > 0) player.seekTo(at);
+            player.play();
+        };
+        main.postDelayed(reopen, 1500);
         return true;
     }
+
+    /** The pending reopen after a failure, so a new stream (or leaving) cancels it. */
+    private Runnable reopen = () -> {
+    };
 
     @Override
     public void onPlayerError(PlaybackException error) {
@@ -798,7 +808,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
     private void prompt(long pos, long dur) {
         String say = skips == null || scrubbing || sheet != null || channels != null || player == null || !player.isPlaying()
                 || nextCard.getVisibility() == View.VISIBLE ? ""
-                : Skips.prompt(skips, pos, dur == C.TIME_UNSET ? 0 : dur, index + 1 < queue.size());
+                : Skips.prompt(skips, pos, dur == C.TIME_UNSET ? 0 : dur, !stopAfter && index + 1 < queue.size());
         if (!say.contentEquals(skipLine.getText())) skipLine.setText(say);
         int want = say.isEmpty() ? View.GONE : View.VISIBLE;
         if (skipLine.getVisibility() != want) skipLine.setVisibility(want);
@@ -843,6 +853,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         bubble.setVisibility(View.GONE);
         preview.setVisibility(View.GONE);
         wantFrame = -1;
+        started = false;                         // buffering after a jump is not a freeze
         player.seekTo(scrubTo);
         player.play();
         showControls(true);
@@ -888,6 +899,10 @@ public class IptvPlayer extends Activity implements Player.Listener {
                         wantFrame = -1;
                         main.removeCallbacks(commit);
                     } else {
+                        // Back pressed while an episode plays near its end, after most of it: the credits begin about
+                        // here. (Only Back counts: the sleep timer, Home or the screensaver teach nothing.)
+                        if (skips != null && player.isPlaying() && player.getDuration() != C.TIME_UNSET
+                                && Skips.learnLeave(skips, player.getCurrentPosition(), player.getDuration())) saveSkips();
                         finish();
                     }
                 }
@@ -903,7 +918,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
                         && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER)) {
                     String what = skipLine.getText().toString();
                     skipLine.setVisibility(View.GONE);
-                    if (what.contains("next episode") && index + 1 < queue.size()) {
+                    if (what.contains("next episode") && !stopAfter && index + 1 < queue.size()) {
                         long dur = player.getDuration();          // this one counts as watched to its end
                         if (dur > 0 && dur != C.TIME_UNSET) IptvStore.mark(this, now.key, now.itemKey, now.title, now.sub, now.icon, dur, dur);
                         play(index + 1);
@@ -911,6 +926,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
                     }
                     long to = Skips.skipTo(skips, player.getCurrentPosition());
                     if (to > 0) {
+                        started = false;
                         player.seekTo(to);
                         flash(what.contains("recap") ? "Recap skipped" : "Intro skipped");
                     }
@@ -1257,8 +1273,10 @@ public class IptvPlayer extends Activity implements Player.Listener {
         } catch (Throwable e) {
             Log.w(TAG, "sound effects not available: " + e);
             releaseEffects();
-            if (say) flash("This stick does not allow sound effects for this stream");
-            sound = 0;
+            if (say) {                           // chosen just now: say so, and fall back to Normal
+                flash("This stick does not allow sound effects for this stream");
+                sound = 0;
+            }
         }
     }
 
@@ -1296,9 +1314,6 @@ public class IptvPlayer extends Activity implements Player.Listener {
     protected void onPause() {
         super.onPause();
         remember();
-        // Leaving an episode near its end, after most of it: the credits begin about here.
-        if (skips != null && player != null && player.getDuration() != C.TIME_UNSET
-                && Skips.learnLeave(skips, player.getCurrentPosition(), player.getDuration())) saveSkips();
         if (player != null) player.pause();
     }
 

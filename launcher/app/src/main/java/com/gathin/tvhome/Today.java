@@ -492,8 +492,6 @@ final class Today {
             y = place[1];
             place = null;
         }
-        View had = page.findFocus();
-        holdMarkets = had != null && had.getTag(R.id.stock_sym) != null;      // a refresh keeps the cards' order under the selector
         items.clear();
         body.removeAllViews();
         renderGen++;
@@ -516,13 +514,16 @@ final class Today {
         else renderMain();
         wayHint();
         // Focus stays where it was; on a page just opened it starts on the first title (or the first button).
-        if (!items.isEmpty()) {
+        boolean sheetUp = a.sheet != null && a.sheet.isOpen();     // a redraw under the sheet must not take its focus
+        if (!items.isEmpty() && !sheetUp) {
             int at = Math.min(items.size() - 1, focusAt);
             for (int i = 0; at < 0 && i < items.size(); i++) if (items.get(i).getTag() instanceof String[]) at = i;
             items.get(Math.max(0, at)).requestFocus();
         }
-        if (focusMarketsAdd && marketsAdd != null && marketsAdd.isAttachedToWindow()) marketsAdd.requestFocus();
-        focusMarketsAdd = false;
+        if (!sheetUp) {
+            if (focusMarketsAdd && marketsAdd != null && marketsAdd.isAttachedToWindow()) marketsAdd.requestFocus();
+            focusMarketsAdd = false;
+        }
         final int toY = y;
         scroll.scrollTo(0, toY);
         scroll.post(() -> scroll.scrollTo(0, toY));
@@ -651,7 +652,7 @@ final class Today {
                     // Films and series apart, each with its own row of pictures; then the viewer's own lists.
                     if (hasPicks) {
                         String why = "Because you like " + p.getString("picks_why", "these");
-                        List<String[]> pf = Charts.picksOf(false), ps = Charts.picksOf(true);
+                        List<String[]> pf = Library.unwatched(p, Charts.picksOf(false)), ps = Library.unwatched(p, Charts.picksOf(true));
                         if (!pf.isEmpty()) pictureBlock("Recommended Films", why, pf, "picks_f", null, 10);
                         if (!ps.isEmpty()) pictureBlock("Recommended Series", why, ps, "picks_s", null, 10);
                     }
@@ -825,7 +826,8 @@ final class Today {
         SharedPreferences p = a.prefs();
         for (String[] t : all) {
             if (out.size() >= n) break;
-            if (seen.contains(t[3]) || (Library.flags(p, t[3]) & Library.DISLIKED) != 0) continue;
+            int fl = Library.flags(p, t[3]);
+            if (seen.contains(t[3]) || (fl & Library.DISLIKED) != 0 || ((fl & Library.WATCHED) != 0 && Library.hidesWatched(p))) continue;
             seen.add(t[3]);
             out.add(t);
         }
@@ -861,7 +863,8 @@ final class Today {
     /** As below, `first` pictures (ten: two rows) until its "All" card is pressed, then every one. */
     private void stills(List<String[]> titles, final String key, int first) {
         // Watched titles leave the grids when the viewer asks; never their own lists (Watchlist, Liked).
-        if (!"saved".equals(key) && !"liked".equals(key) && !key.startsWith("person")) titles = Library.unwatched(a.prefs(), titles);
+        if (!"saved".equals(key) && !"liked".equals(key) && !"episodes".equals(key) && !"again".equals(key) && !key.startsWith("person"))
+            titles = Library.unwatched(a.prefs(), titles);
         if (titles == null) {
             TextView wait = text("Loading\u2026", 13, 0x80FFFFFF);
             wait.setPadding(px(8), px(8), 0, 0);
@@ -1596,6 +1599,7 @@ final class Today {
                     try {
                         a.startActivity(watch);
                     } catch (Exception e) {
+                        stayOpen = false;
                         a.notice("Could not open " + watchName);
                     }
                 });
@@ -1648,6 +1652,7 @@ final class Today {
                             try {
                                 a.startActivity(i);
                             } catch (Exception e) {
+                                stayOpen = false;
                                 a.notice("Could not open " + offer[0]);
                             }
                         });
@@ -2521,7 +2526,7 @@ final class Today {
             for (String[] t : detailList) if (t[3].startsWith("ts") == series) part.add(t);
             if (part.isEmpty()) continue;
             heading(series ? "SERIES" : "FILMS", part.size() + (part.size() == 1 ? " title" : " titles"), null);
-            stills(part, series ? "person_s" : "person_f", 10);      // pictures, as in the rest of Watch Next
+            stills(part, (series ? "person_s_" : "person_f_") + personId, 10);      // pictures, as in the rest of Watch Next
         }
     }
 
@@ -2828,7 +2833,10 @@ final class Today {
                 showStatus();
                 if (page == null) return;
                 stayOpen = true;                     // come back to this list after the trailer
-                if (!Charts.openYouTube(a, address) && status != null) status.setText("YouTube is not installed");
+                if (!Charts.openYouTube(a, address)) {
+                    stayOpen = false;
+                    if (status != null) status.setText("YouTube is not installed");
+                }
             });
         });
     }
@@ -3215,7 +3223,7 @@ final class Today {
 
     /** The cards' order last drawn; kept while the selector is on a card, so a refresh never moves a card under it. */
     private List<String> marketOrder;
-    private boolean holdMarkets, focusMarketsAdd;
+    private boolean focusMarketsAdd;
     private View marketsAdd;
 
     private void marketsRow(final SharedPreferences p) {
@@ -3242,9 +3250,10 @@ final class Today {
         LinearLayout row = new LinearLayout(a);
         row.setClipChildren(false);
         row.setPadding(px(2), px(2), px(20), px(6));
+        // Biggest movers first, sorted when the page is opened; any later redraw (prices arriving, Back from a stock's
+        // news, a card removed) keeps the cards where they were, so nothing moves under the selector.
         List<String> syms = Markets.symbols(p);
-        List<String> order = Markets.order(syms);
-        if (holdMarkets && marketOrder != null && marketOrder.size() == syms.size() && marketOrder.containsAll(syms)) order = marketOrder;
+        List<String> order = fresh || marketOrder == null ? Markets.order(syms) : Markets.keep(marketOrder, syms);
         marketOrder = order;
         for (final String sym : order) row.addView(stockCard(p, sym, detail, keys));
         // The last card adds to the row: a search, and ready lists of indices, crypto, currencies and commodities.
@@ -3326,7 +3335,8 @@ final class Today {
         nameLine.addView(name);
         final TextView price = text(q == null ? "\u2014" : Markets.price(q, q.price), 16, 0xFFFFFFFF);
         price.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        final TextView change = text(q == null ? "Loading\u2026" : String.format(Locale.US, "%s %.2f%%", up ? "\u25B2" : "\u25BC", Math.abs(q.change())), 12,
+        final TextView change = text(q == null ? (Markets.failed(sym) ? "Unavailable" : "Loading\u2026")
+                        : String.format(Locale.US, "%s %.2f%%", up ? "\u25B2" : "\u25BC", Math.abs(q.change())), 12,
                 q == null ? 0x80FFFFFF : tone);
         words.addView(nameLine);
         words.addView(price);
@@ -3390,7 +3400,9 @@ final class Today {
         Ui.work(() -> {
             final List<String[]> got = Markets.news(q);
             a.runOnUiThread(() -> {
-                if (page == null || mode != NEWS) return;
+                // Only if the viewer is still on that stock's card: not after moving on, or opening something else.
+                View on = page == null ? null : page.findFocus();
+                if (page == null || mode != NEWS || deep() || on == null || !q.symbol.equals(on.getTag(R.id.stock_sym))) return;
                 if (got == null || got.isEmpty()) {
                     a.notice("No recent news about " + Markets.label(q));
                     return;
@@ -3514,7 +3526,7 @@ final class Today {
         String startLabel = "";
         long at = w.rainAt();
         if (at > System.currentTimeMillis() && at - System.currentTimeMillis() < 9 * 3600_000L)
-            startLabel = new java.text.SimpleDateFormat("h a", Locale.US).format(new java.util.Date(at));
+            startLabel = w.placeHour(at);
         for (int i = 0; i < Math.min(8, hs.size()); i++) {
             Weather.Slot s = hs.get(i);
             top.addView(slot(s.label.replace(" ", ""), s.kind, s.hi + "°", s.rain(), s.label.equals(startLabel)), new LinearLayout.LayoutParams(0, -2, 1f));

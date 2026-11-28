@@ -413,6 +413,7 @@ public class IptvActivity extends Activity {
         if (current != null && root.getChildCount() > 0 && returning) rebuild();       // back from the player: progress has moved
         returning = false;
         fillScores();
+        inFront = true;
         main.removeCallbacks(sportsWatch);
         main.postDelayed(sportsWatch, 3000);
     }
@@ -420,6 +421,7 @@ public class IptvActivity extends Activity {
     @Override
     protected void onPause() {
         filling = false;
+        inFront = false;
         main.removeCallbacks(sportsWatch);
         stopPreview();
         super.onPause();
@@ -431,6 +433,8 @@ public class IptvActivity extends Activity {
 
     /** What each tracked game's alert last saw (`Sports.alertKey`), so a change can be told; the first look tells nothing. */
     private final java.util.Map<String, String> alertSeen = new java.util.HashMap<>();
+    /** Between onResume and onPause. */
+    private boolean inFront;
     private View scoreNote;
     /** Home's two places for games while Home is showing, and the Home they belong to. */
     private LinearLayout homeTrack, homeTeams;
@@ -460,13 +464,14 @@ public class IptvActivity extends Activity {
                 }
                 final List<Sports.Game> games = got;
                 main.post(() -> {
-                    if (isFinishing()) return;
+                    if (isFinishing() || !inFront) return;          // left meanwhile: onResume starts it again
                     long next = 5 * 60_000L;
                     if (games != null) {
                         java.util.Set<String> tracked = Sports.trackedIds(p, games);
                         for (Sports.Game g : games) {
                             if (g.live() || (g.start > System.currentTimeMillis() && g.start - System.currentTimeMillis() < 15 * 60_000L)) next = 60_000L;
-                            if (!tracked.contains(g.id)) {
+                            // A game that was tracked stays watched until its end, so its Final is told.
+                            if (!tracked.contains(g.id) && !(g.done() && alertSeen.containsKey(g.id))) {
                                 alertSeen.remove(g.id);
                                 continue;
                             }

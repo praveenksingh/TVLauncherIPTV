@@ -615,4 +615,36 @@ public class LogicTest {
         assertEquals(Arrays.asList("^GSPC", "^IXIC", "NVDA", "GC=F"), Markets.added(Arrays.asList("^GSPC", "^IXIC", "NVDA"), "GC=F"));
         assertEquals(Arrays.asList("^GSPC", "^NSEI", "^FTSE", "NVDA"), Markets.added(Arrays.asList("^GSPC", "^NSEI", "NVDA"), "^FTSE"));
     }
+
+    @Test
+    public void creditsAreNotRelearntFromAnOddStop() {
+        Skips.Plan p = Skips.read("", 0);
+        long dur = 44 * MIN;
+        assertTrue(Skips.learnLeave(p, dur - 2 * MIN, dur));
+        assertTrue(!Skips.learnLeave(p, dur - 4 * MIN - 30_000, dur));    // 2.5 minutes away from what is known: ignored
+        assertEquals(2 * MIN, p.credits);
+        assertTrue(Skips.learnLeave(p, dur - 2 * MIN - 20_000, dur));     // close to it: the two are averaged
+        assertEquals(2 * MIN + 10_000, p.credits);
+    }
+
+    @Test
+    public void theCardOrderIsKeptAcrossRedraws() {
+        assertEquals(Arrays.asList("^GSPC", "NVDA", "AAPL", "GC=F"),
+                Markets.keep(Arrays.asList("^GSPC", "NVDA", "TSLA", "AAPL"), Arrays.asList("AAPL", "^GSPC", "GC=F", "NVDA")));
+    }
+
+    @Test
+    public void rainWordsUseThePlacesClock() {
+        long nine = 21 * 3600_000L;                                        // 9 PM UTC on day zero
+        assertEquals("Rain from 9 PM", Weather.rainWords(WeatherIcon.RAIN, nine, 0, false, java.util.TimeZone.getTimeZone("UTC")));
+        assertEquals("Rain from 3 PM", Weather.rainWords(WeatherIcon.RAIN, nine, 0, false, new java.util.SimpleTimeZone(-6 * 3600_000, "CST")));
+    }
+
+    @Test
+    public void basketballBreakNoteComesOnceAtTheBreak() {
+        String q1 = Sports.alertKey("in", 1, "20", "18", true, false), endQ1 = Sports.alertKey("in", 1, "25", "22", true, true),
+                q2 = Sports.alertKey("in", 2, "27", "22", true, false);
+        assertEquals("Update", Sports.alertHead(q1, endQ1));      // at the break
+        assertEquals(endQ1, q2);                                   // not again when the second quarter starts
+    }
 }

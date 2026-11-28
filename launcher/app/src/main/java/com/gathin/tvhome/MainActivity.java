@@ -86,6 +86,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean heroShown;
     private TextView greeting;
     Weather weather;
+    /** When the home screen went behind an app that Watch Next (or the Daily Brief) opened; 0 if it did not. */
+    private long leftForApp;
     TextView btnResume, btnSleep, btnSearch;
     /** One search for apps, the IPTV library, films and series: a clear layer over the home screen. */
     final SearchOverlay search = new SearchOverlay(this);
@@ -424,6 +426,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         weather.refresh(false);
         Today.update(this, false);
         today.stayOpen = false;
+        leftForApp = 0;
         if (guestEnded) {                    // the guest's visit ended with the sleep: back to the main profile
             guestEnded = false;
             Library.reset();
@@ -519,6 +522,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         super.onStop();
         sheet.dismissNow();
         if (!today.stayOpen) today.dismissNow();
+        else leftForApp = System.currentTimeMillis();   // an app opened from Watch Next is in front now
         android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null && !pm.isInteractive()) {
             slept = true;
@@ -562,7 +566,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (intent != null && (intent.getExtras() == null || intent.getExtras().isEmpty())) {
             // Except once: Home pressed in an app that Watch Next (or the Daily Brief) opened comes back to that
             // page, where the viewer left it. Home pressed again, with the page in front, goes to the home screen.
-            boolean backToPage = !resumed && today != null && today.isOpen() && today.stayOpen;
+            boolean backToPage = !resumed && today != null && today.isOpen() && today.stayOpen
+                    && leftForApp > 0 && System.currentTimeMillis() - leftForApp < 6 * 3600_000L;
             if (search.isOpen()) search.close();
             if (sheet != null && sheet.isOpen()) sheet.close();
             if (today != null && today.isOpen() && !backToPage) today.close();

@@ -1063,10 +1063,12 @@ final class Sheet {
         int countries = 0, topics = 0, wnCountries = 0, services = 0;
         for (int c = 0; c < Today.COUNTRIES.length; c++) if (Today.countryOn(p, c)) countries++;
         for (int t = 0; t < Today.TOPICS.length; t++) if (p.getBoolean("topic_" + Today.TOPIC_IDS[t], true)) topics++;
+        java.util.Set<String> counted = new java.util.HashSet<>();      // a service offered in two countries counts once
         for (int c = 0; c < Charts.COUNTRIES.length; c++) {
             if (!Charts.countryOn(p, c)) continue;
             wnCountries++;
-            for (String[] sv : Charts.SERVICES[c]) if (!Charts.CINEMA.equals(sv[1]) && Charts.serviceOn(p, sv)) services++;
+            for (String[] sv : Charts.SERVICES[c])
+                if (!Charts.CINEMA.equals(sv[1]) && Charts.serviceOn(p, sv) && counted.add(Charts.serviceKey(sv))) services++;
         }
         String sep = "   \u00B7   ";
         View[] rowsOf = {
@@ -1370,10 +1372,11 @@ final class Sheet {
         View first = option(body, "Search for a stock, fund or currency\u2026", false, Ui.GREEN, () -> askText("Search markets",
                 "A company, fund, currency or symbol (Apple, NVDA, gold, euro)", () -> marketsPage(from), q -> {
                     blurb("Searching\u2026");
+                    final int asked = pageGen;
                     Ui.work(() -> {
                         final List<String[]> found = Markets.search(q);
                         a.runOnUiThread(() -> {
-                            if (panel != null) stockResults(q, found, from);
+                            if (panel != null && pageGen == asked) stockResults(q, found, from);
                         });
                     });
                 }));
@@ -1467,7 +1470,11 @@ final class Sheet {
     /** True while stepping back to a parent page: the page being left is then forgotten, not remembered. */
     private boolean leaving;
 
+    /** Counts the pages shown, so an answer that arrives late (a search) is not drawn over a page opened since. */
+    private int pageGen;
+
     private void start(Runnable backTo) {
+        pageGen++;
         if (rows.getChildCount() > 0) {
             String key = pageKey();
             java.util.ArrayList<View> fs = new java.util.ArrayList<>();

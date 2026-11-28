@@ -190,13 +190,13 @@ final class Weather {
     }
 
     static void useAutomatic(Context c) {
-        Profiles.prefs(c).edit().putString("loc_mode", "auto").apply();
+        Profiles.prefs(c).edit().putString("loc_mode", "auto").remove("wx_aqi").apply();     // the old place's air goes
     }
 
     static void usePlace(Context c, Place p) {
         Profiles.prefs(c).edit().putString("loc_mode", "manual")
                 .putString("loc_lat", String.valueOf(p.lat)).putString("loc_lon", String.valueOf(p.lon))
-                .putString("loc_name", p.name).apply();
+                .putString("loc_name", p.name).remove("wx_aqi").apply();
     }
 
     /** Up to five places matching a name. Network call: run it off the main thread. */
@@ -229,6 +229,7 @@ final class Weather {
                 + "&hourly=temperature_2m,precipitation_probability,weather_code,is_day"
                 + "&forecast_days=5&timezone=auto&temperature_unit=" + (fahrenheit() ? "fahrenheit" : "celsius")));
         long offsetMs = j.optLong("utc_offset_seconds", 0) * 1000L;
+        e.putLong("wx_off", offsetMs);                 // the place's own clock, for the rain words
         JSONObject cur = j.getJSONObject("current"), daily = j.getJSONObject("daily"), hourly = j.getJSONObject("hourly");
         JSONArray times = hourly.getJSONArray("time"), codes = hourly.getJSONArray("weather_code"),
                 prob = hourly.getJSONArray("precipitation_probability"), temps = hourly.getJSONArray("temperature_2m"),
@@ -401,12 +402,25 @@ final class Weather {
         }
     }
 
+    /** The weather place's own time zone (the forecast's hours are the place's, wherever the stick is). */
+    TimeZone placeZone() {
+        if (!prefs().contains("wx_off")) return TimeZone.getDefault();
+        return new java.util.SimpleTimeZone((int) prefs().getLong("wx_off", 0), "place");
+    }
+
+    /** "9 PM" at the weather place. */
+    String placeHour(long at) {
+        SimpleDateFormat f = new SimpleDateFormat("h a", Locale.US);
+        f.setTimeZone(placeZone());
+        return f.format(new Date(at));
+    }
+
     /** "Rain around 9 PM", "Snow now", "Storms around 6 PM": rain due within the next six hours; "" if none. */
     String warning() {
         long at = rainAt();
         int[] kc = rainKindChance();
         if (kc == null || at - System.currentTimeMillis() > 6 * 3600_000L) return "";
-        return rainWords(kc[0], at, System.currentTimeMillis(), true);
+        return rainWords(kc[0], at, System.currentTimeMillis(), true, placeZone());
     }
 
     /** "Rain from 9 PM" (or "Rain now") when rain is due before midnight; "" if not. For the Daily Brief. */
@@ -414,11 +428,11 @@ final class Weather {
         long at = rainAt();
         int[] kc = rainKindChance();
         if (kc == null) return "";
-        java.util.Calendar end = java.util.Calendar.getInstance();
+        java.util.Calendar end = java.util.Calendar.getInstance(placeZone());     // midnight at the place
         end.set(java.util.Calendar.HOUR_OF_DAY, 23);
         end.set(java.util.Calendar.MINUTE, 59);
         if (at > end.getTimeInMillis()) return "";
-        return rainWords(kc[0], at, System.currentTimeMillis(), false);
+        return rainWords(kc[0], at, System.currentTimeMillis(), false, placeZone());
     }
 
     boolean stormDue() {
@@ -428,9 +442,15 @@ final class Weather {
 
     /** "Rain around 9 PM" / "Rain from 9 PM", or "Rain now" once the hour has come. */
     static String rainWords(int kind, long at, long now, boolean around) {
+        return rainWords(kind, at, now, around, TimeZone.getDefault());
+    }
+
+    static String rainWords(int kind, long at, long now, boolean around, TimeZone zone) {
         String what = kind == WeatherIcon.STORM ? "Storms" : kind == WeatherIcon.SNOW ? "Snow" : "Rain";
         if (at <= now) return what + " now";
-        String t = new SimpleDateFormat("h a", Locale.US).format(new java.util.Date(at));
+        SimpleDateFormat f = new SimpleDateFormat("h a", Locale.US);
+        f.setTimeZone(zone);
+        String t = f.format(new java.util.Date(at));
         return what + (around ? " around " : " from ") + t;
     }
 

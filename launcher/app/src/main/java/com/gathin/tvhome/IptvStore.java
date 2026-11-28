@@ -389,7 +389,18 @@ final class IptvStore {
         into.setImageDrawable(null);
         final Context c = into.getContext().getApplicationContext();
         fetch.execute(() -> {
-            if (!url.equals(into.getTag(R.id.icon))) return;          // scrolled away before its turn came
+            if (!url.equals(into.getTag(R.id.icon)) || !into.isAttachedToWindow()) return;   // scrolled away or redrawn meanwhile
+            Bitmap ready;
+            synchronized (pictures) {
+                ready = pictures.get(url);          // the same picture asked for twice: the first load serves both
+            }
+            if (ready != null) {
+                final Bitmap r = ready;
+                into.post(() -> {
+                    if (url.equals(into.getTag(R.id.icon))) into.setImageBitmap(r);
+                });
+                return;
+            }
             Bitmap got = real && !bad.contains(url) ? load(c, url, widthPx) : null;
             if (got == null && real) bad.add(url);
             if (got == null && other != null) {
@@ -402,7 +413,8 @@ final class IptvStore {
             if (got == null) return;
             final Bitmap bmp = got;
             synchronized (pictures) {
-                pictures.put(url, bmp);
+                Bitmap old = pictures.put(url, bmp);
+                if (old != null) held -= old.getByteCount();
                 held += bmp.getByteCount();
                 java.util.Iterator<Map.Entry<String, Bitmap>> it = pictures.entrySet().iterator();
                 while (held > HOLD && it.hasNext()) {

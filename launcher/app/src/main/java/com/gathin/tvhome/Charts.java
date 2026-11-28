@@ -667,7 +667,8 @@ final class Charts {
         if (id == null || id.isEmpty() || content == null) return;
         JSONArray b = content.optJSONArray("backdrops");
         if (b == null) return;
-        String u = b.length() == 0 ? "" : b.optJSONObject(0).optString("backdropUrl", "");
+        JSONObject first = b.length() == 0 ? null : b.optJSONObject(0);
+        String u = first == null ? "" : first.optString("backdropUrl", "");
         wide.put(id, u.isEmpty() ? "" : "https://images.justwatch.com" + u.replace("{profile}", "s1440").replace("{format}", "webp"));
     }
 
@@ -695,6 +696,7 @@ final class Charts {
             if (!u.isEmpty()) out = "https://images.justwatch.com" + u.replace("{profile}", "s1440").replace("{format}", "webp");
         } catch (Exception e) {
             Log.w(TAG, "backdrop failed: " + e);
+            return out;                          // not kept: a failed lookup is tried again next time
         }
         wide.put(item[3], out);
         return out;
@@ -985,6 +987,9 @@ final class Charts {
         }
     });
 
+    /** Whether the saved runtimes and pictures were read back in this run (once, before anything saves them). */
+    private static boolean storesRestored;
+
     static void noteMinutes(String id, int m) {
         if (id != null && !id.isEmpty() && m > 0) minutes.put(id, m);
     }
@@ -1020,13 +1025,15 @@ final class Charts {
             int sp = one.indexOf(' ');
             if (sp <= 0) continue;
             String u = one.substring(sp + 1);
-            wide.put(one.substring(0, sp), u.isEmpty() ? "" : "https://images.justwatch.com" + u);
+            String key = one.substring(0, sp);
+            if (!wide.containsKey(key)) wide.put(key, u.isEmpty() ? "" : "https://images.justwatch.com" + u);
         }
         for (String one : p.getString("chart_minutes", "").split(",")) {
             int c = one.indexOf(':');
             if (c <= 0) continue;
             try {
-                minutes.put(one.substring(0, c), Integer.parseInt(one.substring(c + 1)));
+                String key = one.substring(0, c);
+                if (!minutes.containsKey(key)) minutes.put(key, Integer.parseInt(one.substring(c + 1)));
             } catch (NumberFormatException ignored) {
             }
         }
@@ -1117,15 +1124,13 @@ final class Charts {
     static List<String[]> lookup(SharedPreferences p, String words) throws Exception {
         String cc = COUNTRY_IDS[mainCountry(p)];
         String q = "query { l: popularTitles(country: " + cc + ", first: 8, sortBy: POPULAR, filter: {searchQuery: " + JSONObject.quote(words) + "})"
-                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title originalReleaseYear runtime backdrops(profile: S1440, format: WEBP) { backdropUrl } posterUrl scoring { tomatoMeter imdbScore } } } } } }";
+                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title originalReleaseYear posterUrl scoring { tomatoMeter imdbScore } } } } } }";
         JSONArray edges = new JSONObject(post("https://apis.justwatch.com/graphql", new JSONObject().put("query", q).toString()))
                 .getJSONObject("data").getJSONObject("l").getJSONArray("edges");
         List<String[]> out = new ArrayList<>();
         for (int i = 0; i < edges.length(); i++) {
             JSONObject node = edges.getJSONObject(i).getJSONObject("node"), content = node.getJSONObject("content");
             JSONObject scoring = content.optJSONObject("scoring");
-            noteMinutes(node.optString("id"), content.optInt("runtime"));
-            noteBackdrop(node.optString("id"), content);
             out.add(new String[]{content.getString("title"),
                     content.isNull("originalReleaseYear") ? "" : String.valueOf(content.optInt("originalReleaseYear")),
                     scoring == null || scoring.isNull("tomatoMeter") ? "" : String.valueOf(scoring.optInt("tomatoMeter")),
@@ -1192,7 +1197,10 @@ final class Charts {
                     .remove("charts_cache3").remove("charts_at3")
                     .remove("charts_cache4").remove("charts_at4").apply();   // older formats
             fetchedAt = p.getLong("charts_at5", 0);
-            if (minutes.isEmpty()) restoreMinutes(p);
+            if (!storesRestored) {
+                storesRestored = true;
+                restoreMinutes(p);
+            }
             JSONObject all = new JSONObject(p.getString("charts_cache5", "{}"));
             for (java.util.Iterator<String> it = all.keys(); it.hasNext(); ) {
                 String k = it.next();

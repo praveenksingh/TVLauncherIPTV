@@ -181,6 +181,22 @@ final class Markets {
         return idx;
     }
 
+    /** The order drawn last, with symbols taken off removed and new ones at the end. */
+    static List<String> keep(List<String> last, List<String> symbols) {
+        List<String> out = new ArrayList<>();
+        for (String s : last) if (symbols.contains(s)) out.add(s);
+        for (String s : symbols) if (!out.contains(s)) out.add(s);
+        return out;
+    }
+
+    /** Symbols whose last fetch failed, and when: not asked again for two minutes, and shown as unavailable. */
+    private static final Map<String, Long> failedAt = new ConcurrentHashMap<>();
+
+    static boolean failed(String symbol) {
+        Long t = failedAt.get(symbol);
+        return t != null && System.currentTimeMillis() - t < 2 * 60_000L;
+    }
+
     static List<String> order(List<String> symbols) {
         return order(symbols, quotes);
     }
@@ -192,6 +208,7 @@ final class Markets {
         long now = System.currentTimeMillis();
         for (String s : symbols(p)) {
             Quote q = quotes.get(s);
+            if (failed(s)) continue;                       // tried a moment ago; the next refresh asks again
             if (q == null) {
                 want.add(s);
                 continue;
@@ -209,12 +226,14 @@ final class Markets {
                     Quote q = fetch(s);
                     if (q != null) {
                         quotes.put(s, q);
-                        any = true;
-                    }
+                        failedAt.remove(s);
+                    } else if (quotes.get(s) == null) failedAt.put(s, System.currentTimeMillis());
+                    any = true;                    // a card changes either way: a price, or "Unavailable"
                 }
             } finally {
                 busy = false;
             }
+            // Drawn again either way; the redraw asks for anything added meanwhile (the refresh skipped it as busy).
             if (any && done != null) new android.os.Handler(android.os.Looper.getMainLooper()).post(done);
         });
     }

@@ -92,7 +92,10 @@ final class Skips {
     static boolean learnLeave(Plan p, long pos, long dur) {
         if (dur <= 0 || pos <= 0 || pos >= dur) return false;
         if (dur - pos <= CREDITS_WITHIN && pos >= dur * 0.85 && dur - pos >= 20_000) {
-            p.credits = dur - pos;
+            // A first value is taken; later ones only when they agree within a minute (one early stop teaches nothing).
+            long c = dur - pos;
+            if (p.credits > 0 && Math.abs(c - p.credits) > 60_000) return false;
+            p.credits = p.credits > 0 ? (p.credits + c) / 2 : c;
             return true;
         }
         return false;
