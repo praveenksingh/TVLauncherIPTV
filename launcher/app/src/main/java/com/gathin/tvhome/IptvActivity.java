@@ -3650,7 +3650,7 @@ public class IptvActivity extends Activity {
                         final List<String> all = new ArrayList<>(genres);
                         all.add(0, "Any genre");
                         // Films' genres are filled in as their scores are looked up: the heading says how far that has got.
-                        String genreHead = kind == Xtream.MOVIES ? String.format(Locale.US, "Genre   \u00B7   %,d films known so far", filmsKnown) : "Genre";
+                        String genreHead = kind == Xtream.MOVIES ? String.format(Locale.US, "Genre   \u00B7   %,d %s known so far", filmsKnown, filmsKnown == 1 ? "film" : "films") : "Genre";
                         menu(genreHead, all.toArray(new String[0]), Math.max(0, all.indexOf(fGenre[kind])), c -> {
                             fGenre[kind] = c == 0 ? "" : all.get(c);
                             done.run();
@@ -3898,16 +3898,24 @@ public class IptvActivity extends Activity {
     private final java.util.concurrent.ExecutorService lookups = java.util.concurrent.Executors.newFixedThreadPool(2);
 
     /**
-     * What Watch Next's source says about a title: {IMDb score, Tomatometer, poster address}, each possibly
+     * What Watch Next's source says about a title: {IMDb score, Tomatometer, poster address, genres}, each possibly
      * empty. Looked up once per title and kept on the stick. May use the network: call it off the main thread.
      * Null when the lookup could not be made (offline): nothing is remembered then, so it is tried again.
      */
     private String[] meta(Xtream.Item x) {
+        return meta(x, false);
+    }
+
+    /**
+     * As above. `forGenres` (the background score filler only): a film looked up before genres were kept is asked
+     * once more, so it can be found by genre; its saved scores stay if that cannot be done or finds nothing now.
+     */
+    private String[] meta(Xtream.Item x, boolean forGenres) {
         String key = titleKey(x);
         String[] had = metaNear.get(key);
         if (had == null) had = db.meta(key);
-        // A film looked up before genres were kept: asked once more, so it can be found by genre.
-        if (had != null && x.kind == Xtream.MOVIES && had.length > 3 && had[3] == null) had = null;
+        final String[] old = had;
+        if (forGenres && had != null && x.kind == Xtream.MOVIES && had.length > 3 && had[3] == null) had = null;
         if (had == null) {
             try {
                 String[] h = pick(x, x.clean, Charts.lookup(Profiles.prefs(this), x.clean));
@@ -3916,10 +3924,14 @@ public class IptvActivity extends Activity {
                     String shorter = withoutLanguage(x.clean);
                     if (shorter != null) h = pick(x, shorter, Charts.lookup(Profiles.prefs(this), shorter));
                 }
-                had = h == null ? new String[]{"", "", "", ""} : new String[]{h[5], h[2], h.length > 6 ? h[6] : "", h.length > 7 ? h[7] : ""};
+                if (h != null) had = new String[]{h[5], h[2], h.length > 6 ? h[6] : "", h.length > 7 ? h[7] : ""};
+                else if (old != null) had = new String[]{old[0], old[1], old[2], ""};     // no match now: the old scores stay
+                else had = new String[]{"", "", "", ""};
                 db.saveMeta(key, had[0], had[1], had[2], had[3]);
             } catch (Exception e) {
-                return null;
+                // Could not be asked (offline, slowed down): a screen keeps what was known; the filler is told it
+                // failed (null), so it backs off instead of asking again at once.
+                return forGenres ? null : old;
             }
         }
         metaNear.put(key, had);
@@ -4007,7 +4019,7 @@ public class IptvActivity extends Activity {
                     if (next.isEmpty()) break;
                     for (Xtream.Item x : next) {
                         if (!filling || run != fillRun.get() || failed >= 3) break;
-                        failed = meta(x) == null ? failed + 1 : 0;   // null: the lookup could not be made (offline, or asked to slow down)
+                        failed = meta(x, true) == null ? failed + 1 : 0;   // null: the lookup could not be made (offline, or asked to slow down)
                         Thread.sleep(1100);
                     }
                 }

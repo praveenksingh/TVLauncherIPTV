@@ -451,7 +451,6 @@ final class IptvDb extends SQLiteOpenHelper {
         return out;
     }
 
-    /** The genres a library's titles carry, most common first (series only: films are not listed with one). */
     /** The genres the looked-up titles of a library have, most common first ({name, count}), and how many have any. */
     List<String[]> lookedUpGenres(int kind, int most) {
         final Map<String, Integer> counts = new HashMap<>();
@@ -476,6 +475,7 @@ final class IptvDb extends SQLiteOpenHelper {
         return out;
     }
 
+    /** The genres a library's titles carry, most common first (series only: films are not listed with one). */
     List<String> genres(int kind, int most) {
         final Map<String, Integer> counts = new HashMap<>();
         try (Cursor c = getReadableDatabase().rawQuery("SELECT genre FROM item WHERE kind=" + kind + " AND genre<>''", null)) {
