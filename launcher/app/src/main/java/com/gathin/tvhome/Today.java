@@ -272,6 +272,19 @@ final class Today {
         return choices[Math.min(p.getInt("src_" + COUNTRY_IDS[country] + "_" + TOPIC_IDS[topic], 0), choices.length - 1)];
     }
 
+    /** The outlets switched on, country by country then topic by topic; an outlet on twice is listed twice. */
+    static List<String[]> sourcesOn(SharedPreferences p) {
+        List<String[]> out = new ArrayList<>();
+        for (int c = 0; c < COUNTRIES.length; c++) {
+            if (!countryOn(p, c)) continue;
+            for (int t = 0; t < TOPICS.length; t++) {
+                String[] src = source(p, c, t);
+                if (src != null && p.getBoolean("topic_" + TOPIC_IDS[t], true)) out.add(src);
+            }
+        }
+        return out;
+    }
+
     /** The small logo of an outlet's site, if it has been fetched. */
     static Bitmap logo(String site) {
         return logos.get(site);
@@ -3177,30 +3190,26 @@ final class Today {
         Map<String, java.util.Set<String>> feeds = new HashMap<>();
         java.util.Set<String> lower = new java.util.HashSet<>(), seenTitles = new java.util.HashSet<>();
         Pattern word = Pattern.compile("[A-Za-z][A-Za-z\\u2019']{3,}");
-        for (int c = 0; c < COUNTRIES.length; c++) {
-            if (!countryOn(p, c)) continue;
-            for (int t = 0; t < TOPICS.length; t++) {
-                String[] src = source(p, c, t);
-                List<Headline> items = src == null || !p.getBoolean("topic_" + TOPIC_IDS[t], true) ? null : cache.get(src[1]);
-                if (items == null) continue;
-                for (Headline h : items) {
-                    if (!seenTitles.add(h.title)) continue;
-                    java.util.Set<String> inThis = new java.util.HashSet<>();
-                    Matcher m = word.matcher(h.title);
-                    while (m.find()) {
-                        String w = m.group().replace("\u2019s", "").replace("'s", "");
-                        if (Character.isLowerCase(w.charAt(0))) {
-                            lower.add(w.toLowerCase(Locale.US));         // seen in lower case somewhere: an ordinary word
-                            continue;
-                        }
-                        if (w.length() < 4 || COMMON.contains(w.toLowerCase(Locale.US)) || !inThis.add(w)) continue;
-                        if (!hits.containsKey(w)) {
-                            hits.put(w, new ArrayList<Object[]>());
-                            feeds.put(w, new java.util.HashSet<String>());
-                        }
-                        hits.get(w).add(new Object[]{h, src[0]});
-                        feeds.get(w).add(src[1]);
+        for (String[] src : sourcesOn(p)) {
+            List<Headline> items = cache.get(src[1]);
+            if (items == null) continue;
+            for (Headline h : items) {
+                if (!seenTitles.add(h.title)) continue;
+                java.util.Set<String> inThis = new java.util.HashSet<>();
+                Matcher m = word.matcher(h.title);
+                while (m.find()) {
+                    String w = m.group().replace("\u2019s", "").replace("'s", "");
+                    if (Character.isLowerCase(w.charAt(0))) {
+                        lower.add(w.toLowerCase(Locale.US));         // seen in lower case somewhere: an ordinary word
+                        continue;
                     }
+                    if (w.length() < 4 || COMMON.contains(w.toLowerCase(Locale.US)) || !inThis.add(w)) continue;
+                    if (!hits.containsKey(w)) {
+                        hits.put(w, new ArrayList<Object[]>());
+                        feeds.put(w, new java.util.HashSet<String>());
+                    }
+                    hits.get(w).add(new Object[]{h, src[0]});
+                    feeds.get(w).add(src[1]);
                 }
             }
         }
@@ -3229,13 +3238,9 @@ final class Today {
     /** The n-th headline across the feeds switched on, as {headline, outlet}; null when there are none yet. */
     static String[] headline(SharedPreferences p, int n) {
         List<String[]> all = new ArrayList<>();
-        for (int c = 0; c < COUNTRIES.length; c++) {
-            if (!countryOn(p, c)) continue;
-            for (int t = 0; t < TOPICS.length; t++) {
-                String[] src = source(p, c, t);
-                List<Headline> items = src == null || !p.getBoolean("topic_" + TOPIC_IDS[t], true) ? null : cache.get(src[1]);
-                if (items != null && !items.isEmpty()) all.add(new String[]{items.get(0).title, src[0]});
-            }
+        for (String[] src : sourcesOn(p)) {
+            List<Headline> items = cache.get(src[1]);
+            if (items != null && !items.isEmpty()) all.add(new String[]{items.get(0).title, src[0]});
         }
         return all.isEmpty() ? null : all.get(Math.abs(n) % all.size());
     }
@@ -3260,14 +3265,10 @@ final class Today {
         row.addView(l);
         java.util.Set<String> seenTitles = new java.util.HashSet<>();
         final List<Object[]> all = new ArrayList<>();
-        for (int c = 0; c < COUNTRIES.length; c++) {
-            if (!countryOn(p, c)) continue;
-            for (int t = 0; t < TOPICS.length; t++) {
-                String[] src = source(p, c, t);
-                List<Headline> items = src == null || !p.getBoolean("topic_" + TOPIC_IDS[t], true) ? null : cache.get(src[1]);
-                if (items == null) continue;
-                for (Headline h : items) if (seenTitles.add(h.title)) all.add(new Object[]{h, src[0]});
-            }
+        for (String[] src : sourcesOn(p)) {
+            List<Headline> items = cache.get(src[1]);
+            if (items == null) continue;
+            for (Headline h : items) if (seenTitles.add(h.title)) all.add(new Object[]{h, src[0]});
         }
         for (final String w : words) {
             final List<Object[]> rows = new ArrayList<>();
@@ -3813,15 +3814,10 @@ final class Today {
         if (fetching || !enabled(p)) return;
         if (!force && System.currentTimeMillis() - fetchedAt < MAX_AGE_MS) return;
         final List<String[]> feeds = new ArrayList<>();
-        for (int c = 0; c < COUNTRIES.length; c++) {
-            if (!countryOn(p, c)) continue;
-            for (int t = 0; t < TOPICS.length; t++) {
-                String[] src = source(p, c, t);
-                if (src == null || !p.getBoolean("topic_" + TOPIC_IDS[t], true)) continue;
-                boolean dup = false;
-                for (String[] f : feeds) if (f[1].equals(src[1])) dup = true;
-                if (!dup) feeds.add(src);
-            }
+        for (String[] src : sourcesOn(p)) {
+            boolean dup = false;
+            for (String[] f : feeds) if (f[1].equals(src[1])) dup = true;
+            if (!dup) feeds.add(src);
         }
         if (p.getBoolean("topic_papers", true)) for (String[] src : PAPERS) {
             boolean dup = false;
