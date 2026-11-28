@@ -1085,6 +1085,14 @@ final class Today {
                 body.addView(row);
             }
             View card = i < n ? still(titles.get(i), about) : allCard(titles.size(), more, about);
+            if (i < n && rankPictures && card instanceof ViewGroup && ((ViewGroup) card).getChildAt(0) instanceof FrameLayout) {
+                TextView place = text(String.valueOf(i + 1), 20, 0xF2FFFFFF);
+                place.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
+                place.setShadowLayer(8f, 0f, 2f, 0xB3000000);
+                FrameLayout.LayoutParams ql = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+                ql.setMargins(px(8), px(2), 0, 0);
+                ((FrameLayout) ((ViewGroup) card).getChildAt(0)).addView(place, ql);
+            }
             LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, -2, 1f);
             cl.setMargins(px(6), 0, px(6), px(6));
             row.addView(card, cl);
@@ -1130,7 +1138,8 @@ final class Today {
         rim.setBackground(r);
         rim.setVisibility(View.INVISIBLE);
         frame.addView(rim, new FrameLayout.LayoutParams(-1, -1));
-        int flags = Library.flags(a.prefs(), item[3]);
+        // On one of the viewer's own lists its own mark is left out (every title on Watched has it).
+        int flags = Library.flags(a.prefs(), item[3]) & ~omitMark;
         String marks = ((flags & Library.WATCHED) != 0 ? "  \u2713" : "") + ((flags & Library.LIKED) != 0 ? "  \u2665\uFE0E" : "")
                 + ((flags & Library.WATCHLIST) != 0 ? "  +" : "");
         final TextView t = text(item[0] + marks, 12, (flags & Library.WATCHED) != 0 ? 0x99FFFFFF : 0xE6FFFFFF);
@@ -2999,7 +3008,9 @@ final class Today {
                 body.addView(none);
                 return;
             }
+            omitMark = detail[1];
             allPictures(kindChoice(mine));
+            omitMark = 0;
             return;
         }
         String[] cat = Charts.CATS[detail[1]];
@@ -3022,8 +3033,14 @@ final class Today {
             body.addView(wait);
             return;
         }
+        rankPictures = "top".equals(cat[2]);       // a chart's See all keeps its places, 1 to 60
         allPictures(kindChoice(pick(detailList, new java.util.HashSet<String>(), Charts.SEE_ALL)));
+        rankPictures = false;
     }
+
+    /** While a page is drawn: the mark its pictures leave out (the list's own), and whether they show their place. */
+    private int omitMark;
+    private boolean rankPictures;
 
     /** Which kind a See all page shows: 0 both, 1 films, 2 series. Chosen on the page; a new page starts with both. */
     private int detailKind;
