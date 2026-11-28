@@ -202,18 +202,12 @@ final class Charts {
         for (int i = 0; i < ids.size(); i++) {
             JSONObject node = data.optJSONObject("n" + i), content = node == null ? null : node.optJSONObject("content");
             if (content == null || content.optString("title").isEmpty()) continue;
-            JSONObject scoring = content.optJSONObject("scoring");
             String genres = "";
             JSONArray gs = content.optJSONArray("genres");
             for (int g = 0; gs != null && g < gs.length(); g++) genres += (g > 0 ? "," : "") + gs.getJSONObject(g).optString("shortName");
             noteMinutes(node.optString("id"), content.optInt("runtime"));
             noteBackdrop(node.optString("id"), content);
-            out.add(new String[]{content.getString("title"),
-                    content.isNull("originalReleaseYear") ? "" : String.valueOf(content.optInt("originalReleaseYear")),
-                    scoring == null || scoring.isNull("tomatoMeter") ? "" : String.valueOf(scoring.optInt("tomatoMeter")),
-                    node.optString("id"), cc,
-                    scoring == null || scoring.isNull("imdbScore") ? "" : String.format(java.util.Locale.US, "%.1f", scoring.optDouble("imdbScore")),
-                    genres});
+            out.add(row(node, content, cc, genres));
         }
         return out;
     }
@@ -499,16 +493,24 @@ final class Charts {
         List<String[]> titles = new ArrayList<>();
         for (int i = 0; i < edges.length(); i++) {
             JSONObject node = edges.getJSONObject(i).getJSONObject("node"), content = node.getJSONObject("content");
-            JSONObject scoring = content.optJSONObject("scoring");
             noteMinutes(node.optString("id"), content.optInt("runtime"));
             noteBackdrop(node.optString("id"), content);
-            titles.add(new String[]{content.getString("title"),
-                    content.isNull("originalReleaseYear") ? "" : String.valueOf(content.optInt("originalReleaseYear")),
-                    scoring == null || scoring.isNull("tomatoMeter") ? "" : String.valueOf(scoring.optInt("tomatoMeter")),
-                    node.optString("id"), cc,
-                    scoring == null || scoring.isNull("imdbScore") ? "" : String.format(java.util.Locale.US, "%.1f", scoring.optDouble("imdbScore"))});
+            titles.add(row(node, content, cc));
         }
         return titles;
+    }
+
+    /** A list item's six fields (as parse gives them), then `more`. */
+    private static String[] row(JSONObject node, JSONObject content, String cc, String... more) throws Exception {
+        JSONObject scoring = content.optJSONObject("scoring");
+        String[] six = {content.getString("title"),
+                content.isNull("originalReleaseYear") ? "" : String.valueOf(content.optInt("originalReleaseYear")),
+                scoring == null || scoring.isNull("tomatoMeter") ? "" : String.valueOf(scoring.optInt("tomatoMeter")),
+                node.optString("id"), cc,
+                scoring == null || scoring.isNull("imdbScore") ? "" : String.format(java.util.Locale.US, "%.1f", scoring.optDouble("imdbScore"))};
+        String[] r = java.util.Arrays.copyOf(six, 6 + more.length);
+        System.arraycopy(more, 0, r, 6, more.length);
+        return r;
     }
 
     /** The key under which recommendations sit in the cache, and the genre names behind them. */
@@ -1130,7 +1132,6 @@ final class Charts {
         List<String[]> out = new ArrayList<>();
         for (int i = 0; i < edges.length(); i++) {
             JSONObject node = edges.getJSONObject(i).getJSONObject("node"), content = node.getJSONObject("content");
-            JSONObject scoring = content.optJSONObject("scoring");
             // Its genres by name ("Action, Drama"), for the IPTV Genre filter.
             StringBuilder gs = new StringBuilder();
             JSONArray gl = content.optJSONArray("genres");
@@ -1139,13 +1140,9 @@ final class Charts {
                 String name = one == null ? null : genreName(one.optString("shortName"));
                 if (name != null) gs.append(gs.length() > 0 ? ", " : "").append(name);
             }
-            out.add(new String[]{content.getString("title"),
-                    content.isNull("originalReleaseYear") ? "" : String.valueOf(content.optInt("originalReleaseYear")),
-                    scoring == null || scoring.isNull("tomatoMeter") ? "" : String.valueOf(scoring.optInt("tomatoMeter")),
-                    node.optString("id"), cc,
-                    scoring == null || scoring.isNull("imdbScore") ? "" : String.format(java.util.Locale.US, "%.1f", scoring.optDouble("imdbScore")),
+            out.add(row(node, content, cc,
                     content.isNull("posterUrl") ? "" : "https://images.justwatch.com" + content.optString("posterUrl").replace("{profile}", "s332").replace("{format}", "webp"),
-                    gs.toString()});
+                    gs.toString()));
         }
         return out;
     }
