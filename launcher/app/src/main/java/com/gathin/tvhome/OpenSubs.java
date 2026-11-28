@@ -125,9 +125,20 @@ final class OpenSubs {
         }
         byte[] body = get(link);
         if (body.length == 0) throw new Exception("The subtitle file was empty");
+        // Written beside the old one first and put in its place only when whole: a failed write never leaves half a
+        // file, and a subtitle kept before stays until the new one is complete.
         File out = file(c, itemKey);
-        try (OutputStream o = new FileOutputStream(out)) {
+        File part = new File(out.getPath() + ".part");
+        try (OutputStream o = new FileOutputStream(part)) {
             o.write(body);
+        } catch (Exception e) {
+            part.delete();
+            throw e;
+        }
+        out.delete();
+        if (!part.renameTo(out)) {
+            part.delete();
+            throw new Exception("The subtitle could not be kept on this TV");
         }
         rememberLeft(c, r);
         return out;

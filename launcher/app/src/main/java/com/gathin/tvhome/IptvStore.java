@@ -389,7 +389,9 @@ final class IptvStore {
         into.setImageDrawable(null);
         final Context c = into.getContext().getApplicationContext();
         fetch.execute(() -> {
-            if (!url.equals(into.getTag(R.id.icon)) || !into.isAttachedToWindow()) return;   // scrolled away or redrawn meanwhile
+            // Scrolled away or redrawn meanwhile. Not "is it on screen": a card built before it is added, or a row the
+            // list prepares ahead, is not attached yet and still wants its picture (post() waits for it to attach).
+            if (!url.equals(into.getTag(R.id.icon))) return;
             Bitmap ready;
             synchronized (pictures) {
                 ready = pictures.get(url);          // the same picture asked for twice: the first load serves both

@@ -449,6 +449,10 @@ public class IptvPlayer extends Activity implements Player.Listener {
     /** A subtitle just downloaded: the stream opened again with it, at the same place, its subtitles on. */
     private void attachSubtitle() {
         long at = player.getCurrentPosition();
+        // The stream opened again has its tracks renamed, so the kept audio is picked again for it (choiceFor), and a
+        // kept "subtitles off" goes: the viewer has just asked for subtitles, and it would hide this one next time.
+        choiceFor = "";
+        Profiles.prefs(this).edit().remove("iptv_track_s_" + now.itemKey).apply();
         player.setMediaItem(mediaFor(now.url), at);
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build());
         player.prepare();
@@ -632,11 +636,14 @@ public class IptvPlayer extends Activity implements Player.Listener {
         try {
             androidx.media3.common.TrackSelectionParameters.Builder b = player.getTrackSelectionParameters().buildUpon();
             boolean changed = false;
+            // A subtitle found on OpenSubtitles for this one was asked for, so it is shown even if "Off" was kept.
+            boolean ownSub = !now.live && OpenSubs.saved(this, now.key) != null;
             for (int type : new int[]{C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT}) {
                 String kept = Profiles.prefs(this).getString("iptv_track_" + (type == C.TRACK_TYPE_TEXT ? "s_" : "a_") + now.itemKey, null);
+                if (type == C.TRACK_TYPE_TEXT && ownSub && kept != null && kept.endsWith("\t-1")) kept = null;
                 if (kept == null || kept.indexOf('\t') < 0) {
                     // No choice kept for this title: subtitles follow Settings again (an earlier title may have switched them off).
-                    if (type == C.TRACK_TYPE_TEXT && !Profiles.prefs(this).getString("iptv_sub_lang", "").isEmpty()
+                    if (type == C.TRACK_TYPE_TEXT && (ownSub || !Profiles.prefs(this).getString("iptv_sub_lang", "").isEmpty())
                             && player.getTrackSelectionParameters().disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
                         b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false);
                         changed = true;
@@ -781,15 +788,25 @@ public class IptvPlayer extends Activity implements Player.Listener {
         // A film or episode that never got going (no length known yet) is not recorded: it would push the title
         // out of Continue Watching as a "channel".
         if (!now.live && (dur <= 0 || dur == C.TIME_UNSET)) return;
+        // An "Up next" episode left in its first seconds stays "Up next": written over with a few seconds, it would
+        // count as not started and the series would drop out of Continue Watching.
+        if (!now.live && pos < 30_000) {
+            IptvStore.Seen was = IptvStore.seen(this, now.key);
+            if (was != null && was.pos == IptvStore.UP_NEXT) return;
+        }
         IptvStore.mark(this, now.key, now.itemKey, now.title, now.sub, now.icon, pos,
                 now.live || dur == C.TIME_UNSET ? 0 : dur);
         // An episode watched to its end: the series stays in Continue Watching, on the episode after it ("Up next").
-        if (!now.live && dur > 0 && dur != C.TIME_UNSET && pos > dur * 0.93 && index + 1 < queue.size()) {
-            Entry next = queue.get(index + 1);
-            // Only when nothing is known of the next one yet: a rewatch must not wipe its progress or Watched mark.
-            if (next.itemKey.equals(now.itemKey) && !next.key.equals(now.key) && IptvStore.seen(this, next.key) == null)
-                IptvStore.mark(this, next.key, next.itemKey, next.title, next.sub, next.icon, IptvStore.UP_NEXT, 1);
-        }
+        if (!now.live && dur > 0 && dur != C.TIME_UNSET && pos > dur * 0.93) markUpNext();
+    }
+
+    /** The episode after this one, put in Continue Watching as "Up next" for the series. */
+    private void markUpNext() {
+        if (index + 1 >= queue.size()) return;
+        Entry next = queue.get(index + 1);
+        // Only when nothing is known of the next one yet: a rewatch must not wipe its progress or Watched mark.
+        if (next.itemKey.equals(now.itemKey) && !next.key.equals(now.key) && IptvStore.seen(this, next.key) == null)
+            IptvStore.mark(this, next.key, next.itemKey, next.title, next.sub, next.icon, IptvStore.UP_NEXT, 1);
     }
 
     // ---- the next episode ------------------------------------------------------------------------------
@@ -1045,7 +1062,10 @@ public class IptvPlayer extends Activity implements Player.Listener {
                     skipLine.setVisibility(View.GONE);
                     if (what.contains("next episode") && !stopAfter && index + 1 < queue.size()) {
                         long dur = player.getDuration();          // this one counts as watched to its end
-                        if (dur > 0 && dur != C.TIME_UNSET) IptvStore.mark(this, now.key, now.itemKey, now.title, now.sub, now.icon, dur, dur);
+                        if (dur > 0 && dur != C.TIME_UNSET) {
+                            IptvStore.mark(this, now.key, now.itemKey, now.title, now.sub, now.icon, dur, dur);
+                            markUpNext();          // as at the end: leaving the next one at once keeps the series going
+                        }
                         play(index + 1);
                         return true;
                     }
@@ -1246,8 +1266,10 @@ public class IptvPlayer extends Activity implements Player.Listener {
                     none.setPadding(px(14), px(4), 0, 0);
                     body.addView(none);
                 }
-                // Films and episodes: subtitles from OpenSubtitles (one found before is already among the tracks).
-                if (!now.live && OpenSubs.saved(this, now.key) == null) row(body, "Find subtitles   \u00B7   OpenSubtitles", false, this::findSubtitles);
+                // Films and episodes: subtitles from OpenSubtitles. One found before is already among the tracks; the
+                // row stays so a wrong one can be replaced.
+                if (!now.live) row(body, (OpenSubs.saved(this, now.key) != null ? "Find other subtitles" : "Find subtitles")
+                        + "   \u00B7   OpenSubtitles", false, this::findSubtitles);
             }
             int n = 0;
             for (final Object[] f : found) {
