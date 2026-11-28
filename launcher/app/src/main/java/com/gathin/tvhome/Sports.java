@@ -357,10 +357,6 @@ final class Sports {
         return k.getTimeInMillis();
     }
 
-    private static long endOfToday() {
-        return startOfToday() + 86_400_000L;
-    }
-
     // ---- where to watch -----------------------------------------------------------------------------
 
     /** Streaming services: {what ESPN calls it (lower case, start of the name), the name to show, the Fire TV app}. */
@@ -551,16 +547,6 @@ final class Sports {
             return true;
         } catch (Exception e) {
             Log.w(TAG, "could not open " + g.app + ": " + e);
-            return false;
-        }
-    }
-
-    static boolean appInstalled(Context c, Game g) {
-        if (g.appPkg.isEmpty()) return false;
-        try {
-            c.getPackageManager().getPackageInfo(g.appPkg, 0);
-            return true;
-        } catch (Exception e) {
             return false;
         }
     }

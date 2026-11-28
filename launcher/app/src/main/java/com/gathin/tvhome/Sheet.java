@@ -1871,37 +1871,6 @@ final class Sheet {
         return Color.HSVToColor(hsv);
     }
 
-    /** A glass module holding a real app icon and its name (the Utilities page). */
-    private View appTile(LinearLayout parent, Drawable icon, String name, String helpText, Runnable press) {
-        LinearLayout tile = new LinearLayout(a);
-        tile.setOrientation(LinearLayout.VERTICAL);
-        tile.setGravity(Gravity.CENTER);
-        tile.setFocusable(true);
-        tile.setClickable(true);
-        ImageView art = new ImageView(a);
-        art.setImageDrawable(icon);
-        tile.addView(art, new LinearLayout.LayoutParams(px(34), px(34)));
-        TextView labelView = text(name, 11, 0xFFFFFFFF);
-        labelView.setPadding(px(6), px(6), px(6), 0);
-        labelView.setSingleLine(true);
-        labelView.setEllipsize(TextUtils.TruncateAt.END);
-        labelView.setGravity(Gravity.CENTER);
-        tile.addView(labelView, new LinearLayout.LayoutParams(-1, -2));
-        final Runnable paint = () -> tile.setBackground(Frost.glass(tile, Ui.MODULE * d, tile.isFocused(), Ui.FOCUS));
-        tile.setOnFocusChangeListener((v, f) -> {
-            paint.run();
-            tile.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).start();
-            if (f) say(helpText);
-        });
-        tile.setOnClickListener(v -> press.run());
-        tile.setOnKeyListener(keys);
-        paint.run();
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, px(84), 1f);
-        lp.setMarginEnd(px(10));
-        parent.addView(tile, lp);
-        return tile;
-    }
-
     /** Pads a row to `columns` equal cells, so every item in the sheet is the same size. */
     private void pad(LinearLayout r, int columns) {
         for (int i = r.getChildCount(); i < columns; i++) {

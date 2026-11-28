@@ -1267,39 +1267,6 @@ final class Today {
         return c;
     }
 
-    /** One smart or genre list: its name, what it holds, "See all", then its titles in two columns. */
-    private View catBlock(int country, String[] cat, int index, List<String[]> titles) {
-        LinearLayout c = new LinearLayout(a);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(px(2), px(14), 0, px(6));
-        LinearLayout head = new LinearLayout(a);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView tn = text(titleCase(cat[1]), 15, 0xFFFFFFFF);
-        tn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        tn.setPadding(0, 0, px(10), 0);
-        head.addView(tn);
-        tn.setSingleLine(true);
-        TextView nt = text(cat[3], 11, 0x99FFFFFF);
-        nt.setSingleLine(true);
-        nt.setEllipsize(TextUtils.TruncateAt.END);
-        nt.setMaxWidth(px(170));          // a long note is cut short, so the heading never crowds out "See all"
-        head.addView(nt);
-        header(head, new int[]{country, index});
-        c.addView(head, new LinearLayout.LayoutParams(-2, -2));
-        if (titles == null) {
-            TextView wait = text("Loading\u2026", 13, 0x80FFFFFF);
-            wait.setPadding(px(6), px(8), 0, 0);
-            c.addView(wait);
-            return c;
-        }
-        int n = titles.size(), half = (n + 1) / 2;
-        LinearLayout cols = new LinearLayout(a);
-        cols.addView(ranked("", titles, 0, half), new LinearLayout.LayoutParams(0, -2, 1f));
-        cols.addView(ranked("", titles, half, n), new LinearLayout.LayoutParams(0, -2, 1f));
-        c.addView(cols);
-        return c;
-    }
-
     /** Blocks two to a row, a faint rule between rows and between the two columns. */
     private void grid(List<View> blocks) {
         for (int i = 0; i < blocks.size(); i += 2) {
@@ -1531,30 +1498,6 @@ final class Today {
         searched = (String) s[13];
         placeKey = (String) s[14];
         detailKind = (Integer) s[15];
-    }
-
-    /** One of the viewer's own lists as a block: a name, a note, then the titles. */
-    private View listBlock(String name, String note, List<String[]> titles) {
-        LinearLayout c = new LinearLayout(a);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(px(2), px(14), 0, px(6));
-        LinearLayout head = new LinearLayout(a);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView tn = text(titleCase(name), 15, 0xFFFFFFFF);      // a block's own name: clearly a heading
-        tn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        tn.setPadding(px(6), 0, px(10), 0);
-        head.addView(tn);
-        TextView nt = text(note, 11, 0x99FFFFFF);
-        nt.setSingleLine(true);
-        nt.setEllipsize(TextUtils.TruncateAt.END);
-        head.addView(nt);
-        c.addView(head);
-        int n = Math.min(titles.size(), Charts.PER_LIST), half = (n + 1) / 2;
-        LinearLayout cols = new LinearLayout(a);
-        cols.addView(ranked("", titles, 0, half), new LinearLayout.LayoutParams(0, -2, 1f));
-        cols.addView(ranked("", titles, half, n), new LinearLayout.LayoutParams(0, -2, 1f));
-        c.addView(cols);
-        return c;
     }
 
     /** Opens a title's own page: what it is, the trailer, the viewer's marks, and where to watch it. */

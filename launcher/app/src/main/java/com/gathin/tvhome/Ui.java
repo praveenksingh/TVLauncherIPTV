@@ -26,7 +26,6 @@ final class Ui {
     static final int WALLPAPER = TEAL;      // appearance
     static final int EDIT = BLUE;           // the home screen itself; also the default focus light
     static final int UTILITIES = GREY;      // general, system
-    static final int HIDDEN = PINK;
     /** The colour of focus light. Set from the chosen theme when the home screen starts. */
     static int FOCUS = BLUE;
 

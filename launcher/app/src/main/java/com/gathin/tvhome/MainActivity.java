@@ -39,7 +39,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.dynamicanimation.animation.DynamicAnimation;
@@ -1398,13 +1397,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         return h == 0 ? "Off" : h == NIGHT_NOW ? "On" : (h - 12) + " PM";
     }
 
-    private void nextNightChoice() {
-        int h = prefs().getInt("night_hour", 0), next = 0;
-        for (int i = 0; i < NIGHT_HOURS.length; i++) if (NIGHT_HOURS[i] == h) next = NIGHT_HOURS[(i + 1) % NIGHT_HOURS.length];
-        prefs().edit().putInt("night_hour", next).apply();
-        updateNightVeil();
-    }
-
     /** Between the chosen hour and 6 AM the home screen gets a warm, darker veil. Other apps are not affected. */
     void updateNightVeil() {
         int from = prefs().getInt("night_hour", 0), hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
@@ -1647,14 +1639,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             return true;
         }
         return super.onKeyDown(keyCode, event);
-    }
-
-    /** True on a television with switchable inputs (HDMI ports, AV); false on a stick or box. */
-    private boolean hasTvInputs() {
-        TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
-        if (tim == null) return false;
-        for (TvInputInfo info : tim.getTvInputList()) if (info.isPassthroughInput()) return true;
-        return false;
     }
 
     /** A menu panel with the frosted-glass background. */

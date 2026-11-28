@@ -17,7 +17,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.animation.OvershootInterpolator;
-import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -308,26 +307,6 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     /** System apps that stay in the grid rather than the Utilities folder. */
     private static final Set<String> KEEP_IN_GRID = new HashSet<>(Arrays.asList(
             "com.amazon.firebat"));
-
-    /** Folder tile art: up to four of the apps' icons in a row on dark glass. */
-    private Drawable folderArt(List<Entry> apps) {
-        int w = 320, h = 180, size = 58, gap = 14, n = Math.min(4, apps.size());
-        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(b);
-        c.drawColor(0xFF2B2B30);
-        int x = (w - (n * size + (n - 1) * gap)) / 2, y = (h - size) / 2;
-        for (int i = 0; i < n; i++) {
-            Drawable live = apps.get(i).icon;
-            if (live == null) continue;
-            Drawable d = live.getConstantState() != null ? live.getConstantState().newDrawable().mutate() : live;
-            Rect saved = new Rect(d.getBounds());
-            d.setBounds(x, y, x + size, y + size);
-            d.draw(c);
-            d.setBounds(saved);
-            x += size + gap;
-        }
-        return new android.graphics.drawable.BitmapDrawable(ctx.getResources(), b);
-    }
 
     /** The colour at the middle of the art's left edge, used to extend square art across a wide tile. */
     private static int edgeColor(Drawable live) {
