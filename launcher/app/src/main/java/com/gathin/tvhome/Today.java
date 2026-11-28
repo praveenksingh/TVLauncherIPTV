@@ -251,6 +251,7 @@ final class Today {
     /** Slides from one page to the other. */
     private void switchTo(int next) {
         if (page == null) return;
+        keepPlace();                             // the page left keeps its place, as when it is closed
         // The page being left slides off one side while the other slides in from the opposite side, together.
         final View old = page;
         page = null;
@@ -285,13 +286,14 @@ final class Today {
         // Opened again soon after it was closed (by Back, Home or an app), by the same person, on the same page: it
         // comes back exactly where it was left: the page underneath, the walk that led there, the scroll and the
         // selected thing. Otherwise it starts at the top.
-        boolean resume = keptAt > 0 && which == keptMode && System.currentTimeMillis() - keptAt < KEEP_MS
-                && Profiles.current(a)[0].equals(keptProfile);
-        keptAt = 0;
+        Object[] k = kept.remove(which);
+        boolean resume = k != null && System.currentTimeMillis() - (Long) k[0] < KEEP_MS && Profiles.current(a)[0].equals(k[1]);
         mode = which;
+        stageFor = "";                           // a new stage: a kept title's picture is fetched again
         if (resume) {
-            place = new int[]{keptFocus, keptY};
-            placeKey = keptKey;
+            restoreState((Object[]) k[5]);
+            place = new int[]{(Integer) k[2], (Integer) k[4]};
+            placeKey = (String) k[3];
         } else {
             expanded.clear();
             detail = null;
@@ -409,22 +411,57 @@ final class Today {
         a.setHomeHidden(false, 0);
     }
 
-    /** Where the page was when it last closed, so opening it again soon returns there (see show()). */
+    /**
+     * Where each page (Watch Next, the Daily Brief) was when it last closed or was switched away from, so opening
+     * it again soon returns there (see show()): {when, whose profile, selected index, selected key, scroll, state}.
+     */
     private static final long KEEP_MS = 3 * 3600_000L;
-    private long keptAt;
-    private int keptMode, keptFocus, keptY;
-    private String keptKey, keptProfile = "";
+    private final Map<Integer, Object[]> kept = new HashMap<>();
     /** With `place`: the selected thing itself, found first; its position in the page is only the fallback. */
     private String placeKey;
 
     private void keepPlace() {
         View f = page.findFocus();
-        keptFocus = items.indexOf(f);
-        keptKey = keyOf(f);
-        keptY = scroll.getScrollY();
-        keptMode = mode;
-        keptProfile = Profiles.current(a)[0];
-        keptAt = System.currentTimeMillis();
+        kept.put(mode, new Object[]{System.currentTimeMillis(), Profiles.current(a)[0], items.indexOf(f), keyOf(f), scroll.getScrollY(), saveState()});
+    }
+
+    /** A page opened from outside (Tonight, the IPTV player) starts its own walk, not on top of an old one. */
+    private void forgetKept(int which) {
+        kept.remove(which);
+    }
+
+    /** Everything that says which page is showing and the walk that led to it. */
+    private Object[] saveState() {
+        return new Object[]{open, info, infoFailed, detail, detailList, newsOpen, listTitle, listNote, personName, personId,
+                personRole, personInfo, searched, detailKind, new ArrayList<>(backs), new java.util.HashSet<>(expanded)};
+    }
+
+    @SuppressWarnings("unchecked")
+    private void restoreState(Object[] s) {
+        // A title's details or a list that arrived after the page closed are kept (they came for this same page).
+        boolean sameTitle = s[0] != null && open == s[0], sameList = s[3] != null && detail == s[3];
+        Charts.Info came = sameTitle ? info : null;
+        boolean cameFailed = sameTitle && infoFailed;
+        List<String[]> cameList = sameList ? detailList : null;
+        String[] cameWho = sameList ? personInfo : null;
+        open = (String[]) s[0];
+        info = s[1] != null ? (Charts.Info) s[1] : came;
+        infoFailed = (Boolean) s[2] || cameFailed;
+        detail = (int[]) s[3];
+        detailList = s[4] != null ? (List<String[]>) s[4] : cameList;
+        newsOpen = (Object[]) s[5];
+        listTitle = (String) s[6];
+        listNote = (String) s[7];
+        personName = (String) s[8];
+        personId = (String) s[9];
+        personRole = (String) s[10];
+        personInfo = s[11] != null ? (String[]) s[11] : cameWho;
+        searched = (String) s[12];
+        detailKind = (Integer) s[13];
+        backs.clear();
+        backs.addAll((List<Object[]>) s[14]);
+        expanded.clear();
+        expanded.addAll((java.util.Set<String>) s[15]);
     }
 
     /**
@@ -575,6 +612,7 @@ final class Today {
         wayHint();
         // Focus stays where it was; on a page just opened it starts on the first title (or the first button).
         boolean sheetUp = a.sheet != null && a.sheet.isOpen();     // a redraw under the sheet must not take its focus
+        boolean moved = false;                   // the selected thing is now somewhere else on the page
         if (!items.isEmpty() && !sheetUp) {
             int at = Math.min(items.size() - 1, focusAt);
             // The same thing again, wherever it is now; of several with the same words ("See all"), the nearest.
@@ -582,7 +620,10 @@ final class Today {
                 int best = -1;
                 for (int i = 0; i < items.size(); i++)
                     if (wantKey.equals(keyOf(items.get(i))) && (best < 0 || Math.abs(i - focusAt) < Math.abs(best - focusAt))) best = i;
-                if (best >= 0) at = best;
+                if (best >= 0) {
+                    moved = best != focusAt && focusAt >= 0;
+                    at = best;
+                }
             }
             for (int i = 0; at < 0 && i < items.size(); i++) if (items.get(i).getTag() instanceof String[]) at = i;
             items.get(Math.max(0, at)).requestFocus();
@@ -591,9 +632,19 @@ final class Today {
             if (focusMarketsAdd && marketsAdd != null && marketsAdd.isAttachedToWindow()) marketsAdd.requestFocus();
             focusMarketsAdd = false;
         }
-        final int toY = y;
-        scroll.scrollTo(0, toY);
-        scroll.post(() -> scroll.scrollTo(0, toY));
+        if (moved) {
+            // Not back to the old height: the selected thing has moved, so the page goes to where it is now.
+            final View f = page.findFocus();
+            if (f != null) scroll.post(() -> {
+                android.graphics.Rect r = new android.graphics.Rect();
+                f.getDrawingRect(r);
+                f.requestRectangleOnScreen(r, true);
+            });
+        } else {
+            final int toY = y;
+            scroll.scrollTo(0, toY);
+            scroll.post(() -> scroll.scrollTo(0, toY));
+        }
         showStatus();
     }
 
@@ -1500,7 +1551,10 @@ final class Today {
     /** Opens a title's own page: what it is, the trailer, the viewer's marks, and where to watch it. */
     /** Opens a title's page straight from the home screen (the Tonight button). */
     void openTitleNow(String[] item) {
-        if (page == null) show(MOVIES, false);
+        if (page == null) {
+            forgetKept(MOVIES);
+            show(MOVIES, false);
+        }
         if (page != null) openTitle(item);
     }
 
@@ -1520,7 +1574,7 @@ final class Today {
             }
             final Charts.Info result = got;
             a.runOnUiThread(() -> {
-                if (page == null || open != item) return;
+                if (open != item) return;               // kept even while the page is closed: it may be opened again
                 info = result;
                 infoFailed = result == null;
                 render();
@@ -2070,6 +2124,7 @@ final class Today {
 
     /** From the IPTV player: a director's or actor's page, opened on Watch Next. `who` is {name, role, id}. */
     void openPersonFromOutside(String[] who) {
+        if (page == null) forgetKept(MOVIES);
         if (who == null || who.length < 3) return;
         if (page == null) show(MOVIES, false);
         if (page != null) openPerson(who);
@@ -2077,13 +2132,19 @@ final class Today {
 
     /** Opens one of the viewer's own lists (the watchlist, liked, watched) as a page, from anywhere. */
     void openList(int which) {
-        if (page == null) show(MOVIES, false);
+        if (page == null) {
+            forgetKept(MOVIES);
+            show(MOVIES, false);
+        }
         if (page != null) openDetail(new int[]{-1, which});
     }
 
     /** For checking from a computer: opens one of the viewer's own pages (-7 taste, -8 year, -9 share). */
     void showOwn(int which, int part) {
-        if (page == null) show(MOVIES, false);
+        if (page == null) {
+            forgetKept(MOVIES);
+            show(MOVIES, false);
+        }
         if (page != null) openDetail(new int[]{which, part});
     }
 
@@ -2593,7 +2654,7 @@ final class Today {
             final List<String[]> list = got == null ? new ArrayList<String[]>() : got;
             final String[] whoIs = who;
             a.runOnUiThread(() -> {
-                if (page == null || detail != asked) return;
+                if (detail != asked) return;
                 personInfo = whoIs;
                 detailList = list;
                 if (open == null) render();
@@ -2787,7 +2848,7 @@ final class Today {
                 }
                 final List<String[]> list = got == null ? new ArrayList<String[]>() : got;
                 a.runOnUiThread(() -> {
-                    if (page == null || detail != asked) return;
+                    if (detail != asked) return;
                     detailList = list;
                     if (open == null) render();
                 });
@@ -2810,7 +2871,7 @@ final class Today {
             }
             final List<String[]> list = got == null ? new ArrayList<String[]>() : got;
             a.runOnUiThread(() -> {
-                if (page == null || detail != asked) return;
+                if (detail != asked) return;
                 detailList = list;
                 if (open == null) render();
             });
