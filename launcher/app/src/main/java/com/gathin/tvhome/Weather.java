@@ -148,7 +148,8 @@ final class Weather {
 
     void refresh(boolean force) {
         if (fetching || MainActivity.lite(prefs())) return;
-        if (!force && System.currentTimeMillis() - prefs().getLong("wx_at2", 0) < MAX_AGE_MS) return;
+        // Weather saved by an older version lacks tomorrow, the sun and the air: it is fetched again at once.
+        if (!force && System.currentTimeMillis() - prefs().getLong("wx_at2", 0) < MAX_AGE_MS && prefs().contains("wx_rise")) return;
         fetching = true;
         Ui.work(() -> {
             try {

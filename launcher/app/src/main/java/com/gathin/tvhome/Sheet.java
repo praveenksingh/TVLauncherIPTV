@@ -1366,7 +1366,8 @@ final class Sheet {
         title("Add to Markets");
         blurb("Switch on what to follow in the Daily Brief's markets row. Menu on a card there takes it off.");
         final SharedPreferences p = a.prefs();
-        View first = option(rows, "Search for a stock, fund or currency\u2026", false, Ui.GREEN, () -> askText("Search markets",
+        LinearLayout body = scrollBody();
+        View first = option(body, "Search for a stock, fund or currency\u2026", false, Ui.GREEN, () -> askText("Search markets",
                 "A company, fund, currency or symbol (Apple, NVDA, gold, euro)", () -> marketsPage(from), q -> {
                     blurb("Searching\u2026");
                     Ui.work(() -> {
@@ -1381,12 +1382,12 @@ final class Sheet {
         for (final String sym : Markets.symbols(p)) {
             if (Markets.readyName(sym) != null) continue;
             if (!ownHeading) {
-                label(rows, "YOUR STOCKS");
+                label(body, "YOUR STOCKS");
                 ownHeading = true;
             }
             Markets.Quote q = Markets.get(sym);
             final View[] r = new View[1];
-            r[0] = option(rows, (q == null ? sym : Markets.label(q)) + "   \u00B7   " + sym, true, Ui.GREEN, () -> {
+            r[0] = option(body, (q == null ? sym : Markets.label(q)) + "   \u00B7   " + sym, true, Ui.GREEN, () -> {
                 boolean on = !Markets.has(p, sym);
                 if (on) Markets.add(p, sym);
                 else Markets.remove(p, sym);
@@ -1397,10 +1398,10 @@ final class Sheet {
         for (final String[] ready : Markets.READY) {
             if (!ready[0].equals(group)) {
                 group = ready[0];
-                label(rows, group);
+                label(body, group);
             }
             final View[] r = new View[1];
-            r[0] = option(rows, ready[2], Markets.has(p, ready[1]), Ui.GREEN, () -> {
+            r[0] = option(body, ready[2], Markets.has(p, ready[1]), Ui.GREEN, () -> {
                 boolean on = !Markets.has(p, ready[1]);
                 if (on) Markets.add(p, ready[1]);
                 else Markets.remove(p, ready[1]);
@@ -1416,16 +1417,17 @@ final class Sheet {
         blurb(found.isEmpty() ? "Nothing found for \u201C" + q + "\u201D. Try the company's name or its symbol."
                 : "OK adds it to the markets row in the Daily Brief.");
         View first = null;
+        LinearLayout body = scrollBody();
         for (final String[] x : found) {
             boolean have = Markets.has(a.prefs(), x[0]);
-            View o = option(rows, x[1] + "   \u00B7   " + x[0] + (x[2].isEmpty() ? "" : "   \u00B7   " + x[2]), have, Ui.GREEN, () -> {
+            View o = option(body, x[1] + "   \u00B7   " + x[0] + (x[2].isEmpty() ? "" : "   \u00B7   " + x[2]), have, Ui.GREEN, () -> {
                 Markets.add(a.prefs(), x[0]);
                 say(x[1] + " added to Markets");
                 marketsPage(from);
             });
             if (first == null) first = o;
         }
-        if (first == null) first = option(rows, "Search again", false, Ui.GREEN, () -> marketsPage(from));
+        if (first == null) first = option(body, "Search again", false, Ui.GREEN, () -> marketsPage(from));
         focus(first);
     }
 

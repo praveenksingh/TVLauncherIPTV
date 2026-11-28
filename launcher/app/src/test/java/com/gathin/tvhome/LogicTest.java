@@ -607,4 +607,12 @@ public class LogicTest {
         assertEquals(15_000, Skips.freezeLimit(false, true));
         assertEquals(25_000, Skips.freezeLimit(true, false));
     }
+
+    @Test
+    public void aSwitchedOnIndexGoesBackAmongTheIndices() {
+        assertEquals(Arrays.asList("^GSPC", "^IXIC", "^DJI", "^NSEI", "NVDA"),
+                Markets.added(Arrays.asList("^IXIC", "^DJI", "^NSEI", "NVDA"), "^GSPC"));
+        assertEquals(Arrays.asList("^GSPC", "^IXIC", "NVDA", "GC=F"), Markets.added(Arrays.asList("^GSPC", "^IXIC", "NVDA"), "GC=F"));
+        assertEquals(Arrays.asList("^GSPC", "^NSEI", "^FTSE", "NVDA"), Markets.added(Arrays.asList("^GSPC", "^NSEI", "NVDA"), "^FTSE"));
+    }
 }

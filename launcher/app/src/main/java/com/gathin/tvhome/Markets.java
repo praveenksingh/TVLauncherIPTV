@@ -104,9 +104,34 @@ final class Markets {
     }
 
     static void add(SharedPreferences p, String symbol) {
-        List<String> all = symbols(p);
-        if (!all.contains(symbol)) all.add(symbol);
-        p.edit().putString(PREF, android.text.TextUtils.join(",", all)).apply();
+        p.edit().putString(PREF, android.text.TextUtils.join(",", added(symbols(p), symbol))).apply();
+    }
+
+    /**
+     * The list with `symbol` in it. An index from the ready lists goes back among the indices in the ready lists'
+     * order (S&P 500 first); anything else goes at the end.
+     */
+    static List<String> added(List<String> all, String symbol) {
+        List<String> out = new ArrayList<>(all);
+        if (out.contains(symbol)) return out;
+        int rank = readyIndex(symbol);
+        if (rank >= 0) {
+            for (int i = 0; i < out.size(); i++) {
+                int r = readyIndex(out.get(i));
+                if (r < 0 || r > rank) {
+                    out.add(i, symbol);
+                    return out;
+                }
+            }
+        }
+        out.add(symbol);
+        return out;
+    }
+
+    /** Where an index stands in the ready lists, or -1 for anything that is not a ready index. */
+    private static int readyIndex(String symbol) {
+        for (int i = 0; i < READY.length; i++) if ("INDICES".equals(READY[i][0]) && READY[i][1].equals(symbol)) return i;
+        return -1;
     }
 
     static void remove(SharedPreferences p, String symbol) {

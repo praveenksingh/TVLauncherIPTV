@@ -521,6 +521,8 @@ final class Today {
             for (int i = 0; at < 0 && i < items.size(); i++) if (items.get(i).getTag() instanceof String[]) at = i;
             items.get(Math.max(0, at)).requestFocus();
         }
+        if (focusMarketsAdd && marketsAdd != null && marketsAdd.isAttachedToWindow()) marketsAdd.requestFocus();
+        focusMarketsAdd = false;
         final int toY = y;
         scroll.scrollTo(0, toY);
         scroll.post(() -> scroll.scrollTo(0, toY));
@@ -3203,7 +3205,8 @@ final class Today {
 
     /** The cards' order last drawn; kept while the selector is on a card, so a refresh never moves a card under it. */
     private List<String> marketOrder;
-    private boolean holdMarkets;
+    private boolean holdMarkets, focusMarketsAdd;
+    private View marketsAdd;
 
     private void marketsRow(final SharedPreferences p) {
         // The heading line: MARKETS, then what the selected card means in words (its market's state, the price after
@@ -3238,7 +3241,12 @@ final class Today {
         final TextView add = text("+  Add to Markets", 13, 0xE6FFFFFF);
         add.setGravity(Gravity.CENTER);
         add.setFocusable(true);
-        add.setTag((Runnable) () -> a.sheet.show(a.sheet::marketsPage, this::render));
+        // When the sheet closes the selector comes back to this card (not to the first card of the page).
+        add.setTag((Runnable) () -> {
+            focusMarketsAdd = true;
+            a.sheet.show(a.sheet::marketsPage, this::render);
+        });
+        marketsAdd = add;
         add.setBackground(Frost.glass(add, px(14), false, Ui.GREEN));
         add.setOnFocusChangeListener((v, f) -> {
             add.setBackground(Frost.glass(add, px(14), f, Ui.GREEN));
@@ -3301,7 +3309,8 @@ final class Today {
             dl.setMarginEnd(px(6));
             nameLine.addView(dot, dl);
         }
-        final TextView name = text(q == null ? sym.replace("^", "") : Markets.label(q), 12, 0xCCFFFFFF);
+        final String shownName = q != null ? Markets.label(q) : Markets.readyName(sym) != null ? Markets.readyName(sym) : sym.replace("^", "");
+        final TextView name = text(shownName, 12, 0xCCFFFFFF);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
         nameLine.addView(name);
@@ -3337,7 +3346,7 @@ final class Today {
             range.dark = f;
             range.invalidate();
             if (f) {
-                detail.setText(q == null ? sym.replace("^", "") + "   \u00B7   loading" : marketWords(q));
+                detail.setText(q == null ? shownName + "   \u00B7   loading" : marketWords(q));
                 keys.setText("OK: news   \u00B7   Menu: remove");
             } else if (!(page != null && page.findFocus() != null && page.findFocus().getTag(R.id.stock_sym) != null)) {
                 detail.setText("");
@@ -3501,7 +3510,9 @@ final class Today {
             top.addView(slot(s.label.replace(" ", ""), s.kind, s.hi + "°", s.rain(), s.label.equals(startLabel)), new LinearLayout.LayoutParams(0, -2, 1f));
         }
         card.addView(top);
-        if (!w.hasData()) return card;
+        String[] tm = w.tomorrow();
+        int aqi = w.air();
+        if (!w.hasData() || (tm == null && w.sunrise().isEmpty() && aqi < 0)) return card;     // nothing for the footer yet
         // The footer: one line, three labelled parts, under a thin rule.
         View ruleLine = new View(a);
         ruleLine.setBackgroundColor(0x33FFFFFF);
@@ -3510,11 +3521,9 @@ final class Today {
         card.addView(ruleLine, rl);
         LinearLayout foot = new LinearLayout(a);
         foot.setGravity(Gravity.CENTER_VERTICAL);
-        String[] tm = w.tomorrow();
         if (tm != null) foot.addView(footPart("TOMORROW", tm[0] + "° / " + tm[1] + "°   \u00B7   " + tm[2], 0), new LinearLayout.LayoutParams(0, -2, 1.5f));
         if (!w.sunrise().isEmpty())
             foot.addView(footPart("SUN", "\u2191 " + w.sunrise() + "    \u2193 " + w.sunset(), 0), new LinearLayout.LayoutParams(0, -2, 1.1f));
-        int aqi = w.air();
         if (aqi >= 0) foot.addView(footPart("AIR", aqi + "   \u00B7   " + Weather.airWords(aqi), Weather.airColor(aqi)), new LinearLayout.LayoutParams(0, -2, 0.9f));
         card.addView(foot);
         return card;
