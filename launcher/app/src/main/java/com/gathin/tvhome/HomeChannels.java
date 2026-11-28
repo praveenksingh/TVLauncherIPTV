@@ -152,7 +152,11 @@ final class HomeChannels {
             final Context app = c.getApplicationContext();
             Ui.work(() -> {
                 boolean any = false;
-                for (String[] ch : missing) any |= IptvStore.fetch(app, ch[2], 240) != null;
+                // Only a logo now kept on the stick counts: one too large to keep would be fetched again forever.
+                for (String[] ch : missing) {
+                    IptvStore.fetch(app, ch[2], 240);
+                    any |= IptvStore.stored(app, ch[2], 240) != null;
+                }
                 if (any) new android.os.Handler(android.os.Looper.getMainLooper()).post(logosArrived);
             });
         }

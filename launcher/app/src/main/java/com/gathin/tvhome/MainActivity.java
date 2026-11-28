@@ -158,6 +158,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        if (!watchingScreen) {
+            watchingScreen = true;
+            getApplicationContext().registerReceiver(new android.content.BroadcastReceiver() {
+                @Override
+                public void onReceive(Context c, Intent i) {
+                    slept = true;
+                    if (Profiles.endGuest(c)) guestEnded = true;
+                }
+            }, new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF));
+        }
         super.onCreate(savedInstanceState);
         UiAudit.attach(this);
         HomeWatchService.setEnabled(this, true);   // Home always opens this launcher
@@ -521,6 +531,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     protected void onStop() {
         super.onStop();
         sheet.dismissNow();
+        closeVpnAsk();
         if (!today.stayOpen) today.dismissNow();
         else leftForApp = System.currentTimeMillis();   // an app opened from Watch Next is in front now
         android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
@@ -569,6 +580,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             boolean backToPage = !resumed && today != null && today.isOpen() && today.stayOpen
                     && leftForApp > 0 && System.currentTimeMillis() - leftForApp < 6 * 3600_000L;
             if (search.isOpen()) search.close();
+            closeVpnAsk();
             if (sheet != null && sheet.isOpen()) sheet.close();
             if (today != null && today.isOpen() && !backToPage) today.close();
             if (editMode) stopEdit();
@@ -911,7 +923,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * thread. Says `done` when it worked; runs `otherwise` on the main thread when the service is off or refuses.
      */
     void runShell(final String command, final String done, final Runnable otherwise) {
-        if (LocalAdb.state < 0) {               // this stick refuses its own debugging connections: no point waiting
+        if (LocalAdb.refused()) {               // this stick refused its own debugging connection just now: no point waiting
             otherwise.run();
             return;
         }
@@ -1404,6 +1416,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     void armQuiet() {
         handler.removeCallbacks(goQuiet);
+        if (!resumed) return;                    // not while an app is in front: onResume arms it again
         if (prefs().getBoolean("quiet_mode", true)) handler.postDelayed(goQuiet, prefs().getInt("quiet_seconds", 25) * 1000L);
     }
 
@@ -1712,9 +1725,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         glance.addView(t);
     }
     /** Set on a morning wake when the Morning screen extra is on: the Daily Brief opens once the picker is done. */
-    private boolean morning;
+    private static boolean morning;
     /** Set when a guest was active as the TV went to sleep: the home screen is rebuilt for the main profile. */
-    private boolean guestEnded;
+    private static boolean guestEnded;
+    /** The screen going off anywhere (also inside another app) counts as sleep: "Who's watching?" next time, a guest's visit ends. */
+    private static boolean watchingScreen;
 
     /** The "Who's watching?" screen was dismissed without changing profile. */
     /** The home screen's entrance after a profile is chosen: it comes forward out of the dark and settles. */
@@ -1796,7 +1811,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** True until the home screen has been shown once in this process (not after a rebuild for a profile switch). */
     private static boolean firstShow = true;
     /** Set when the stick went to sleep with the launcher up: the next time it shows, it asks who is watching. */
-    private boolean slept;
+    private static boolean slept;           // kept across recreate() (the end of a guest's visit)
 
     /**
      * Clears the home screen for a side page (or brings it back): apps, tray, top-bar buttons and the weather
@@ -1814,6 +1829,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             btnResume.setFocusable(false);
             btnProfile.setFocusable(false);
             btnTonight.setFocusable(false);
+            if (btnSearch != null) btnSearch.setFocusable(false);
             grid.animate().alpha(0f).translationX(shiftDp * density).setDuration(260)
                     .setInterpolator(new DecelerateInterpolator(1.6f)).start();
             dockTray.animate().alpha(0f).setDuration(200).start();
@@ -1826,6 +1842,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             btnResume.setFocusable(true);
             btnProfile.setFocusable(true);
             btnTonight.setFocusable(true);
+            if (btnSearch != null) btnSearch.setFocusable(true);
             grid.animate().alpha(1f).translationX(0f).setDuration(260).setInterpolator(new DecelerateInterpolator(1.6f))
                     .withEndAction(this::updateTray).start();
             bar.animate().alpha(1f).setDuration(220).start();

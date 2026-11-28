@@ -42,6 +42,14 @@ final class LocalAdb {
     /** Runs one shell command as the adb shell user and returns its output. */
     /** Whether the TV's ADB service accepts this app: 0 not yet known, 1 yes, -1 it hangs up (Fire OS 6.7.1.1). */
     static volatile int state;
+    /** When `state` last became -1: a refusal is believed for ten minutes, then a connection is tried again. */
+    static volatile long refusedAt;
+
+    /** True while the last try was refused recently (a computer held the connection, or the approval timed out). */
+    static boolean refused() {
+        if (state < 0 && System.currentTimeMillis() - refusedAt > 10 * 60_000L) state = 0;
+        return state < 0;
+    }
 
     static String shell(Context ctx, String command, int approvalTimeoutMs) throws Exception {
         Exception last = null;
@@ -68,6 +76,7 @@ final class LocalAdb {
             }
         }
         state = -1;
+        refusedAt = System.currentTimeMillis();
         throw last;
     }
 
@@ -154,7 +163,8 @@ final class LocalAdb {
         return m;
     }
 
-    private static KeyPair keys(Context ctx) throws Exception {
+    /** One pair, made once: two first callers at the same moment must not save halves of two different pairs. */
+    private static synchronized KeyPair keys(Context ctx) throws Exception {
         File priv = new File(ctx.getFilesDir(), "adbkey.pk8"), pub = new File(ctx.getFilesDir(), "adbkey.x509");
         KeyFactory kf = KeyFactory.getInstance("RSA");
         if (priv.exists() && pub.exists()) {

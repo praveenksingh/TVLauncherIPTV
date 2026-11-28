@@ -117,7 +117,7 @@ public class PhotoDream extends DreamService {
         incoming.setTranslationY((random.nextFloat() * 2 - 1) * room0 * h);
         incoming.setAlpha(0f);
         incoming.bringToFront();
-        incoming.animate().alpha(1f).setDuration(FADE_MS).start();
+        incoming.animate().setStartDelay(0).alpha(1f).setDuration(FADE_MS).start();   // the delay sticks from its last turn as outgoing
         incoming.animate().scaleX(s1).scaleY(s1)
                 .translationX((random.nextFloat() * 2 - 1) * room1 * w)
                 .translationY((random.nextFloat() * 2 - 1) * room1 * h)
