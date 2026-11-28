@@ -497,7 +497,27 @@ public class IptvPlayer extends Activity implements Player.Listener {
                 label(body, new Locale(lang).getDisplayLanguage(Locale.US).toUpperCase(Locale.US) + "   \u00B7   MOST DOWNLOADED FIRST");
                 View first = null;
                 for (final String[] f : found) {
-                    View v = row(body, f[1] + (f[3].isEmpty() ? "" : "   \u00B7   for the hard of hearing"), false, () -> {
+                    View v = row(body, f[1] + (f[3].isEmpty() ? "" : "   \u00B7   for the hard of hearing"), false, () -> confirmDownload(f, asked));
+                    if (first == null) first = v;
+                }
+                if (first != null) first.requestFocus();
+            });
+        });
+    }
+
+    /** Before a download: are you sure, with how many are left today (a free key has only five). */
+    private void confirmDownload(final String[] f, final Entry asked) {
+        if (sheet != null) root.removeView(sheet);
+        sheet = panel(true, "Download this subtitle?");
+        LinearLayout body = listIn(sheet);
+        TextView what = text(f[1], 13, 0xE6FFFFFF);
+        what.setPadding(px(14), px(4), px(14), px(6));
+        body.addView(what);
+        TextView left = text(OpenSubs.leftWords(this) + ". It is kept on this TV for this " + (asked.season > 0 ? "episode." : "film."), 12, 0xB3FFFFFF);
+        left.setPadding(px(14), 0, px(14), px(10));
+        body.addView(left);
+        View yes = row(body, "Yes, download it", false, () -> {
+                        closePanels();
                         flash("Downloading the subtitle\u2026");
                         Ui.work(() -> {
                             String err = null;
@@ -513,17 +533,13 @@ public class IptvPlayer extends Activity implements Player.Listener {
                                     flash(e2);
                                     return;
                                 }
-                                closePanels();
                                 attachSubtitle();
-                                flash("Subtitles on   \u00B7   kept for next time");
+                                flash("Subtitles on   \u00B7   kept for next time   \u00B7   " + OpenSubs.leftWords(this));
                             });
                         });
-                    });
-                    if (first == null) first = v;
-                }
-                if (first != null) first.requestFocus();
-            });
         });
+        row(body, "Not now", false, this::closePanels);
+        yes.requestFocus();
     }
 
     private void open(String address) {

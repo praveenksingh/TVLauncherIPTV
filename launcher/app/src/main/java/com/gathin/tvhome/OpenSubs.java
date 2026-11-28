@@ -20,11 +20,11 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Subtitles for films and episodes that have none, from OpenSubtitles (opensubtitles.com, REST API v1). The viewer
- * types their own API key, and if they like their username and password, into IPTV Settings on the TV; they are kept
- * only in this app's private storage on the stick and sent only to OpenSubtitles. A subtitle downloaded once is
- * kept on the stick for that film or episode, so it never costs a second download (free accounts get about 20 a day,
- * 5 without signing in).
+ * Subtitles for films and episodes that have none, from OpenSubtitles (opensubtitles.com, REST API v1). Each profile
+ * types its own API key into IPTV Settings on the TV (a free key gets 5 downloads a day; a paid one more). The key is
+ * kept only with that profile on the stick and sent only to OpenSubtitles. Nothing is downloaded by itself: the
+ * viewer picks a subtitle and confirms, seeing how many downloads are left today. A subtitle downloaded once is kept
+ * on the stick for that film or episode, so it never costs a second download.
  */
 final class OpenSubs {
     private OpenSubs() {
@@ -34,34 +34,43 @@ final class OpenSubs {
     private static final String BASE = "https://api.opensubtitles.com/api/v1";
     /** OpenSubtitles asks every app to name itself. */
     private static final String AGENT = "TVHome v1.0";
+    /** What a free key allows in a day. */
+    static final int FREE_A_DAY = 5;
 
+    /** The current profile's settings: each person has their own key. */
     private static SharedPreferences prefs(Context c) {
-        return c.getApplicationContext().getSharedPreferences("opensubs", Context.MODE_PRIVATE);
+        return Profiles.prefs(c);
     }
 
     static boolean ready(Context c) {
-        return !prefs(c).getString("key", "").trim().isEmpty();
+        return !prefs(c).getString("os_key", "").trim().isEmpty();
     }
 
-    static boolean signedIn(Context c) {
-        return !prefs(c).getString("user", "").isEmpty() && !prefs(c).getString("pass", "").isEmpty();
-    }
-
-    /** Saves what the viewer typed; an empty username or password leaves the account out (5 downloads a day). */
-    static void save(Context c, String key, String user, String pass) {
-        prefs(c).edit().putString("key", key.trim()).putString("user", user.trim()).putString("pass", pass)
-                .remove("token").remove("token_at").apply();
-    }
-
-    /** As typed on the settings page: an empty box keeps what was saved (the key and password are never shown again). */
-    static void saveTyped(Context c, String key, String user, String pass) {
-        SharedPreferences p = prefs(c);
-        save(c, key.isEmpty() ? p.getString("key", "") : key, user.isEmpty() ? p.getString("user", "") : user,
-                pass.isEmpty() ? p.getString("pass", "") : pass);
+    /** Saves the key typed on the settings page (an empty box keeps the one saved). */
+    static void saveTyped(Context c, String key) {
+        if (!key.trim().isEmpty()) prefs(c).edit().putString("os_key", key.trim()).remove("os_left").remove("os_reset").apply();
     }
 
     static void forget(Context c) {
-        prefs(c).edit().clear().apply();
+        prefs(c).edit().remove("os_key").remove("os_left").remove("os_reset").apply();
+    }
+
+    /**
+     * How many downloads are left today, as OpenSubtitles said after the last one; -1 when not known yet (none
+     * downloaded since the day's count started again).
+     */
+    static int left(Context c) {
+        SharedPreferences p = prefs(c);
+        long reset = p.getLong("os_reset", 0);
+        if (reset == 0 || System.currentTimeMillis() >= reset) return -1;
+        return p.getInt("os_left", -1);
+    }
+
+    /** "You have 3 of 5 left today" / "A free key gets 5 a day": for the question before a download. */
+    static String leftWords(Context c) {
+        int n = left(c);
+        return n >= 0 ? "You have " + n + (n == 1 ? " download" : " downloads") + " left today"
+                : "A free key gets " + FREE_A_DAY + " downloads a day (a paid key more)";
     }
 
     /** One subtitle that matched: {file id, its name, how many downloaded it, "hi" when it is for the hard of hearing}. */
@@ -74,7 +83,7 @@ final class OpenSubs {
             q.append("&type=movie");
             if (year != null && year.matches("\\d{4}")) q.append("&year=").append(year);
         }
-        JSONArray data = new JSONObject(call(c, "GET", q.toString(), null, false)).optJSONArray("data");
+        JSONArray data = new JSONObject(call(c, "GET", q.toString(), null)).optJSONArray("data");
         List<String[]> out = new ArrayList<>();
         for (int i = 0; data != null && i < data.length() && out.size() < 12; i++) {
             JSONObject at = data.getJSONObject(i).optJSONObject("attributes");
@@ -107,9 +116,10 @@ final class OpenSubs {
      * day's downloads used up, the key refused). Network: off the main thread.
      */
     static File download(Context c, String fileId, String itemKey) throws Exception {
-        JSONObject r = new JSONObject(call(c, "POST", BASE + "/download", new JSONObject().put("file_id", Long.parseLong(fileId)).toString(), true));
+        JSONObject r = new JSONObject(call(c, "POST", BASE + "/download", new JSONObject().put("file_id", Long.parseLong(fileId)).toString()));
         String link = r.optString("link", "");
         if (link.isEmpty()) {
+            rememberLeft(c, r);
             String why = r.optString("message", "");
             throw new Exception(why.isEmpty() ? "OpenSubtitles gave no file" : why);
         }
@@ -119,52 +129,42 @@ final class OpenSubs {
         try (OutputStream o = new FileOutputStream(out)) {
             o.write(body);
         }
-        Log.i(TAG, "subtitle kept; downloads left today: " + r.optInt("remaining", -1));
+        rememberLeft(c, r);
         return out;
     }
 
-    /** Checks the key (and the account) and says how it stands: "Signed in · 20 downloads a day" or what is wrong. */
+    /** Keeps what OpenSubtitles said is left today, and when the count starts again (an hour from now if not said). */
+    private static void rememberLeft(Context c, JSONObject r) {
+        if (!r.has("remaining")) return;
+        long reset = System.currentTimeMillis() + 3600_000L;
+        String at = r.optString("reset_time_utc", "");
+        try {
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
+            f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            if (at.length() >= 19) reset = f.parse(at.substring(0, 19)).getTime();
+        } catch (Exception ignored) {
+        }
+        prefs(c).edit().putInt("os_left", Math.max(0, r.optInt("remaining", 0))).putLong("os_reset", reset).apply();
+    }
+
+    /** Checks the key: "Key works" or what is wrong. Network: off the main thread. */
     static String check(Context c) {
         try {
-            if (!signedIn(c)) {
-                call(c, "GET", BASE + "/infos/formats", null, false);
-                return "Key works   ·   about 5 downloads a day without an account";
-            }
-            String token = token(c, true);
-            JSONObject u = new JSONObject(call(c, "GET", BASE + "/infos/user", null, true)).optJSONObject("data");
-            int allowed = u == null ? -1 : u.optInt("allowed_downloads", -1), left = u == null ? -1 : u.optInt("remaining_downloads", -1);
-            return token.isEmpty() ? "Signed in" : "Signed in   ·   " + (left >= 0 ? left + " of " + allowed + " downloads left today" : "ready");
+            call(c, "GET", BASE + "/infos/formats", null);
+            return "Key works   \u00B7   " + leftWords(c);
         } catch (Exception e) {
             return e.getMessage() == null ? "Could not reach OpenSubtitles" : e.getMessage();
         }
     }
 
-    /** The account's token, signing in again when there is none or it is over 12 hours old. "" without an account. */
-    private static String token(Context c, boolean fresh) throws Exception {
-        SharedPreferences p = prefs(c);
-        if (!signedIn(c)) return "";
-        String have = p.getString("token", "");
-        if (!fresh && !have.isEmpty() && System.currentTimeMillis() - p.getLong("token_at", 0) < 12 * 3600_000L) return have;
-        JSONObject r = new JSONObject(call(c, "POST", BASE + "/login",
-                new JSONObject().put("username", p.getString("user", "")).put("password", p.getString("pass", "")).toString(), false));
-        String t = r.optString("token", "");
-        if (t.isEmpty()) throw new Exception("OpenSubtitles did not accept the username or password");
-        p.edit().putString("token", t).putLong("token_at", System.currentTimeMillis()).apply();
-        return t;
-    }
-
-    private static String call(Context c, String method, String address, String json, boolean withToken) throws Exception {
+    private static String call(Context c, String method, String address, String json) throws Exception {
         HttpURLConnection h = (HttpURLConnection) new URL(address).openConnection();
         h.setConnectTimeout(10_000);
         h.setReadTimeout(15_000);
         h.setRequestMethod(method);
-        h.setRequestProperty("Api-Key", prefs(c).getString("key", "").trim());
+        h.setRequestProperty("Api-Key", prefs(c).getString("os_key", "").trim());
         h.setRequestProperty("User-Agent", AGENT);
         h.setRequestProperty("Accept", "application/json");
-        if (withToken) {
-            String t = token(c, false);
-            if (!t.isEmpty()) h.setRequestProperty("Authorization", "Bearer " + t);
-        }
         if (json != null) {
             h.setDoOutput(true);
             h.setRequestProperty("Content-Type", "application/json");
@@ -176,7 +176,7 @@ final class OpenSubs {
         InputStream in = code >= 400 ? h.getErrorStream() : h.getInputStream();
         String body = in == null ? "" : new String(read(in), "UTF-8");
         h.disconnect();
-        if (code == 401 || code == 403) throw new Exception("OpenSubtitles refused the key or the account");
+        if (code == 401 || code == 403) throw new Exception("OpenSubtitles did not accept this key");
         if (code == 406 || code == 429) {
             String why = "";
             try {

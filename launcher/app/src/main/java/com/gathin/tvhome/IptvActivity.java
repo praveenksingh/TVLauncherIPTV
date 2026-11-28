@@ -1623,44 +1623,42 @@ public class IptvActivity extends Activity {
      */
     private void openSubsPage() {
         LinearLayout col = page("Subtitles from OpenSubtitles", "Back: done");
-        TextView say = text("For films and episodes with no subtitles: Find subtitles in the player's options (Menu) looks them up on OpenSubtitles. "
-                + "Make a free account at opensubtitles.com, then create a key under your profile, API Consumers, and type it here. "
-                + "With your username and password too, you get about 20 downloads a day (about 5 with the key alone). "
-                + "Each subtitle is kept on this TV, so the same episode never counts twice.", 13, 0xD9FFFFFF);
+        TextView say = text("For films and episodes with no subtitles: Find subtitles in the player's options (Menu) looks them up on OpenSubtitles, "
+                + "and asks before each download. Each person sets up their own: make an account at opensubtitles.com, create a key under "
+                + "your profile, API Consumers, and type it here while your profile is the one watching. A free key gets "
+                + OpenSubs.FREE_A_DAY + " downloads a day; a paid plan on OpenSubtitles gets more with the same key. "
+                + "A subtitle is kept on this TV, so the same episode never counts twice.", 13, 0xD9FFFFFF);
         say.setLineSpacing(0f, 1.25f);
         say.setPadding(0, px(14), px(300), px(16));
         col.addView(say);
-        final EditText key = field("API key", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        final EditText user = field("Username (optional)", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        final EditText pass = field(OpenSubs.signedIn(this) ? "Password (kept; type only to change it)" : "Password (optional)", InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        final EditText key = field(OpenSubs.ready(this) ? "Your key is saved (type a new one to change it)" : "API key", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         key.setTag("first");
-        for (EditText e : new EditText[]{key, user, pass}) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(520), px(48));
-            lp.bottomMargin = px(10);
-            col.addView(e, lp);
-        }
-        final TextView state = text(OpenSubs.ready(this) ? "A key is saved on this TV." : "", 13, 0xD9FFFFFF);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(520), px(48));
+        lp.bottomMargin = px(10);
+        col.addView(key, lp);
+        final TextView state = text(OpenSubs.ready(this) ? OpenSubs.leftWords(this) : "", 13, 0xD9FFFFFF);
         LinearLayout acts = new LinearLayout(this);
         acts.setClipChildren(false);
         acts.setPadding(0, px(10), 0, px(14));
         acts.addView(button("Save and check", () -> {
-            String k = key.getText().toString().trim(), u = user.getText().toString().trim(), pw = pass.getText().toString();
+            String k = key.getText().toString().trim();
             if (k.isEmpty() && !OpenSubs.ready(this)) {
                 state.setText("Type the API key first.");
                 return;
             }
-            OpenSubs.saveTyped(this, k, u, pw);
+            OpenSubs.saveTyped(this, k);
             key.setText("");
-            pass.setText("");
+            key.setHint("Your key is saved (type a new one to change it)");
             state.setText("Checking with OpenSubtitles\u2026");
             Ui.work(() -> {
                 final String said = OpenSubs.check(this);
                 main.post(() -> state.setText(said));
             });
         }));
-        acts.addView(button("Forget", () -> {
+        acts.addView(button("Remove my key", () -> {
             OpenSubs.forget(this);
-            state.setText("The key and account are gone from this TV.");
+            key.setHint("API key");
+            state.setText("Your key is gone from this TV.");
         }));
         col.addView(acts);
         col.addView(state);
@@ -4485,7 +4483,7 @@ public class IptvActivity extends Activity {
                 value(subRow[0], c == 0 ? "Off" : capitalised(java.util.Collections.singletonList(langNames.get(c - 1))));
             });
         });
-        setting(body, "Subtitles from OpenSubtitles", OpenSubs.ready(this) ? (OpenSubs.signedIn(this) ? "Key and account set" : "Key set") : "Not set up",
+        setting(body, "Subtitles from OpenSubtitles", OpenSubs.ready(this) ? "Your key is set" : "Not set up",
                 () -> go(this::openSubsPage));
         setting(body, "Clear Continue Watching", "", () -> {
             store.edit().remove("iptv_seen").apply();
