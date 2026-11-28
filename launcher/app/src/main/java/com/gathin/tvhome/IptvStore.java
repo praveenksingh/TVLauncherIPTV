@@ -344,19 +344,24 @@ final class IptvStore {
                     }
                 }
             }
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(all, 0, all.length, o);
-            o.inSampleSize = 1;
-            while (o.outWidth / (o.inSampleSize * 2) >= widthPx) o.inSampleSize *= 2;
-            o.inJustDecodeBounds = false;
-            o.inPreferredConfig = Bitmap.Config.RGB_565;
-            Bitmap got = BitmapFactory.decodeByteArray(all, 0, all.length, o);
+            Bitmap got = decode(all, widthPx);
             if (got == null) f.delete();                               // not a picture: do not keep it
             return got;
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    /** Decodes a picture halved while it stays at least `widthPx` wide, in RGB_565; null if it is not one. */
+    static Bitmap decode(byte[] data, int widthPx) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        o.inSampleSize = 1;
+        while (o.outWidth / (o.inSampleSize * 2) >= widthPx) o.inSampleSize *= 2;
+        o.inJustDecodeBounds = false;
+        o.inPreferredConfig = Bitmap.Config.RGB_565;
+        return BitmapFactory.decodeByteArray(data, 0, data.length, o);
     }
 
     /**

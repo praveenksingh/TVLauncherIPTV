@@ -1573,7 +1573,6 @@ final class Today {
             into.setImageBitmap(have);
             return;
         }
-        into.setTag(address);
         Ui.work(() -> {
             try {
                 HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
@@ -1587,15 +1586,7 @@ final class Today {
                 } finally {
                     c.disconnect();
                 }
-                byte[] data = buf.toByteArray();
-                BitmapFactory.Options o = new BitmapFactory.Options();
-                o.inJustDecodeBounds = true;
-                BitmapFactory.decodeByteArray(data, 0, data.length, o);
-                o.inSampleSize = 1;
-                while (o.outWidth / (o.inSampleSize * 2) >= targetPx) o.inSampleSize *= 2;
-                o.inJustDecodeBounds = false;
-                o.inPreferredConfig = Bitmap.Config.RGB_565;
-                final Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                final Bitmap b = IptvStore.decode(buf.toByteArray(), targetPx);
                 if (b == null) return;
                 a.runOnUiThread(() -> {
                     posters.put(address, b);
