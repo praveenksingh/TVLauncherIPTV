@@ -560,9 +560,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // Started again with nothing attached: that is the Home button (or this app's own tile). Home means the
         // home screen itself, so whatever page or panel is open slides away.
         if (intent != null && (intent.getExtras() == null || intent.getExtras().isEmpty())) {
+            // Except once: Home pressed in an app that Watch Next (or the Daily Brief) opened comes back to that
+            // page, where the viewer left it. Home pressed again, with the page in front, goes to the home screen.
+            boolean backToPage = !resumed && today != null && today.isOpen() && today.stayOpen;
             if (search.isOpen()) search.close();
             if (sheet != null && sheet.isOpen()) sheet.close();
-            if (today != null && today.isOpen()) today.close();
+            if (today != null && today.isOpen() && !backToPage) today.close();
             if (editMode) stopEdit();
         }
         if (intent != null && intent.getBooleanExtra("edit", false)) grid.postDelayed(this::startEdit, 400);
