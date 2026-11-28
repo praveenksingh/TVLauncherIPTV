@@ -469,7 +469,8 @@ public class IptvActivity extends Activity {
                     if (games != null) {
                         java.util.Set<String> tracked = Sports.trackedIds(p, games);
                         for (Sports.Game g : games) {
-                            if (g.live() || (g.start > System.currentTimeMillis() && g.start - System.currentTimeMillis() < 15 * 60_000L)) next = 60_000L;
+                            // Also a game past its listed start but not begun yet (a late kick-off), so its start is told.
+                            if (g.live() || Sports.aboutToStart(g.state, g.start, System.currentTimeMillis())) next = 60_000L;
                             // A game that was tracked stays watched until its end, so its Final is told.
                             if (!tracked.contains(g.id) && !(g.done() && alertSeen.containsKey(g.id))) {
                                 alertSeen.remove(g.id);
@@ -527,6 +528,8 @@ public class IptvActivity extends Activity {
 
     /** Every half second while lists are being fetched: how far it has got, and a redraw when it finishes. */
     private boolean wasBusy;
+    /** The lists finished while a drop-down was open: drawn again once it closes (the old rows point at deleted ones). */
+    private boolean redrawDue;
     private final Runnable watch = new Runnable() {
         @Override
         public void run() {
@@ -540,8 +543,14 @@ public class IptvActivity extends Activity {
             if (wasBusy && !Xtream.busy) {
                 notice(Xtream.problem.isEmpty() ? "Your lists are up to date" : Xtream.problem);
                 // Drawn again with the new lists, unless a drop-down is open or something is being typed.
+                // A drop-down only puts it off until it closes; typing (the Search tab) keeps what is there.
                 View f = root.findFocus();
-                if (stack.isEmpty() && current != null && menuView == null && !(f instanceof EditText)) rebuild();
+                if (stack.isEmpty() && current != null && !(f instanceof EditText)) {
+                    if (menuView == null) rebuild();
+                    else redrawDue = true;
+                }
+            } else if (redrawDue && stack.isEmpty() && current != null && menuView == null && !(root.findFocus() instanceof EditText)) {
+                rebuild();
             }
             wasBusy = Xtream.busy;
             main.postDelayed(this, 500);
@@ -652,6 +661,7 @@ public class IptvActivity extends Activity {
     }
 
     private void rebuild() {
+        redrawDue = false;
         gen++;
         if (menuView != null) {                  // a drop-down of the old screen must not keep taking the keys
             menuView = null;
@@ -2440,7 +2450,7 @@ public class IptvActivity extends Activity {
         });
         card.setOnClickListener(v -> watchGame(g));
         boolean tracking = g.id.equals(Sports.tracked(Profiles.prefs(this)));
-        tip(card, () -> tracking ? "Stop tracking" : "Track: pull this game to the top");
+        tip(card, () -> tracking ? "Stop tracking" : autoTracked(g) ? "Tracked: Track live games is on" : "Track: pull this game to the top");
         card.setOnKeyListener((v, code, e) -> {
             if (code != KeyEvent.KEYCODE_MENU) return false;
             if (e.getAction() == KeyEvent.ACTION_UP) gameMenu(g);
@@ -2503,18 +2513,32 @@ public class IptvActivity extends Activity {
         notice(g.on.isEmpty() ? "No TV listing for this game yet" : "None of your channels shows this game (on " + TextUtils.join(", ", g.on) + ")");
     }
 
+    /** Whether a game is tracked only because "Track live games" is on (not chosen with Track). */
+    private boolean autoTracked(Sports.Game g) {
+        SharedPreferences p = Profiles.prefs(this);
+        if (g.id.equals(Sports.tracked(p)) || lastGames == null) return false;
+        return Sports.trackedIds(p, lastGames).contains(g.id);
+    }
+
     /** Menu on a game: track it (pull it to the top of Home), where to watch it, edit teams. */
     private void gameMenu(final Sports.Game g) {
         final SharedPreferences p = Profiles.prefs(this);
         final boolean tracking = g.id.equals(Sports.tracked(p));
         final List<String> words = new ArrayList<>();
         final List<Runnable> acts = new ArrayList<>();
-        words.add(tracking ? "Stop tracking" : "Track this game");
-        acts.add(() -> {
-            Sports.track(p, tracking ? null : g);
-            notice(tracking ? "No longer tracking" : "Tracking " + g.away.name + " at " + g.home.name + ": it is at the top of Home");
-            rebuild();
-        });
+        if (!tracking && autoTracked(g)) {
+            // Tracked by the setting, not by Track: "Track this game" would change nothing, and Stop could not stop it.
+            words.add("Tracked because Track live games is on (IPTV Settings)");
+            acts.add(() -> {
+            });
+        } else {
+            words.add(tracking ? "Stop tracking" : "Track this game");
+            acts.add(() -> {
+                Sports.track(p, tracking ? null : g);
+                notice(tracking ? "No longer tracking" : "Tracking " + g.away.name + " at " + g.home.name + ": it is at the top of Home");
+                rebuild();
+            });
+        }
         if (g.channel != null) {
             words.add("Watch on " + g.channel.name);
             acts.add(() -> activate(g.channel, null));
@@ -3320,10 +3344,29 @@ public class IptvActivity extends Activity {
                 final Xtream.Item x = pager.at(position);
                 if (x == null) {
                     // Not loaded yet (or gone in a refresh): an empty cell, never a recycled one's title and action.
+                    // Its keys, Menu tip, in-place rewrites and late picture or score go with it.
                     h.itemView.setOnClickListener(null);
-                    if (h.name != null) h.name.setText("");
+                    h.itemView.setOnKeyListener(null);
+                    tips.remove(h.itemView);
+                    if (h.name != null) {
+                        rowNames.remove(h.name);
+                        h.name.setText("");
+                        h.name.setAlpha(1f);
+                    }
                     if (h.sub != null) h.sub.setText("");
-                    if (h.picture != null) h.picture.setImageDrawable(null);
+                    if (h.number != null) h.number.setText("");
+                    if (h.blank != null) h.blank.setText("");
+                    if (h.score != null) {
+                        h.score.setTag(null);
+                        h.score.setText("");
+                        h.score.setVisibility(View.GONE);
+                    }
+                    if (h.picture != null) {
+                        h.picture.setTag(R.id.icon, null);
+                        h.picture.setImageDrawable(null);
+                    }
+                    // A channel row still shows it is selected, but no longer opens a guide or a preview.
+                    if (!posters) h.itemView.setOnFocusChangeListener((v, f) -> v.setBackground(f ? lit(v, 12, Ui.FOCUS) : clear()));
                     return;
                 }
                 if (posters) {

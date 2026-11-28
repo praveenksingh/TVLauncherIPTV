@@ -1,6 +1,7 @@
 package com.gathin.tvhome;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -646,6 +647,15 @@ public class LogicTest {
                 q2 = Sports.alertKey("in", 2, "27", "22", true, false);
         assertEquals("Update", Sports.alertHead(q1, endQ1));      // at the break
         assertEquals(endQ1, q2);                                   // not again when the second quarter starts
+    }
+
+    @Test
+    public void aLateKickOffIsStillWatchedForItsStart() {
+        long now = 1_000_000_000L;
+        assertTrue(Sports.aboutToStart("pre", now + 10 * 60_000L, now));     // starts in ten minutes
+        assertTrue(Sports.aboutToStart("pre", now - 5 * 60_000L, now));      // listed start passed, not begun yet
+        assertFalse(Sports.aboutToStart("pre", now + 20 * 60_000L, now));    // too far ahead
+        assertFalse(Sports.aboutToStart("in", now - 5 * 60_000L, now));      // on now: live, not "about to"
     }
 
     @Test

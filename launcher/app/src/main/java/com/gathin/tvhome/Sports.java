@@ -132,11 +132,17 @@ final class Sports {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
         String chosen = tracked(p);
         long now = System.currentTimeMillis();
-        for (Game g : games) {
-            boolean soon = "pre".equals(g.state) && g.start > now && g.start - now < 15 * 60_000L;
-            if (g.id.equals(chosen) || (autoTrack(p) && (g.live() || soon))) out.add(g.id);
-        }
+        for (Game g : games)
+            if (g.id.equals(chosen) || (autoTrack(p) && (g.live() || aboutToStart(g.state, g.start, now)))) out.add(g.id);
         return out;
+    }
+
+    /**
+     * A game not begun yet that starts within 15 minutes, or whose listed start has passed (a late kick-off): watched
+     * every minute, so its start is told.
+     */
+    static boolean aboutToStart(String state, long start, long now) {
+        return "pre".equals(state) && start - now < 15 * 60_000L;
     }
 
     /**
@@ -303,13 +309,18 @@ final class Sports {
     static List<Game> load(Context c) {
         final SharedPreferences p = Profiles.prefs(c);
         List<java.util.concurrent.Future<Game>> jobs = new ArrayList<>();
+        List<String> keys = new ArrayList<>();
         java.util.Set<String> clubs = new java.util.HashSet<>();
         for (final String[] t : teams(p)) {
             if (t[0].startsWith("soccer/") && !clubs.add(t[1])) continue;     // a club's page lists every competition
             jobs.add(NET.submit(() -> teamNext(p, t)));
+            keys.add(t[0] + "/" + t[1]);
         }
         long now = System.currentTimeMillis();
         LinkedHashMap<String, Game> mine = new LinkedHashMap<>();
+        // Whether every team asked has been read at least once (and answered in time this load): until then a
+        // missing game may only be a failed fetch.
+        boolean allKnown = true;
         for (java.util.concurrent.Future<Game> j : jobs) {
             try {
                 Game g = j.get(25, java.util.concurrent.TimeUnit.SECONDS);
@@ -318,15 +329,18 @@ final class Sports {
                     mine.put(g.id, g);
             } catch (Exception e) {
                 Log.w(TAG, "team: " + e);
+                allKnown = false;
             }
         }
+        for (String k : keys) allKnown &= nextAt.containsKey(k);
         List<Game> a = new ArrayList<>(mine.values());
         Collections.sort(a, (x, y) -> x.live() != y.live() ? (x.live() ? -1 : 1) : x.done() != y.done() ? (x.done() ? 1 : -1) : Long.compare(x.start, y.start));
         IptvDb db = IptvDb.get(c);
         for (Game g : a) where(c, db, g);
-        // A tracked game that has finished and whose day is over is let go.
+        // A tracked game that has finished and whose day is over is let go; not while a team's page has never come
+        // (a cold start without the network), as its game would only be missing.
         String t = tracked(p);
-        if (!t.isEmpty()) {
+        if (!t.isEmpty() && allKnown) {
             boolean still = false;
             for (Game g : a) still |= g.id.equals(t);
             if (!still) track(p, null);
