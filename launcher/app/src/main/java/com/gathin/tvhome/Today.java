@@ -282,13 +282,25 @@ final class Today {
 
     void show(int which, boolean fromRight) {
         if (page != null) return;
+        // Opened again soon after it was closed (by Back, Home or an app), by the same person, on the same page: it
+        // comes back exactly where it was left: the page underneath, the walk that led there, the scroll and the
+        // selected thing. Otherwise it starts at the top.
+        boolean resume = keptAt > 0 && which == keptMode && System.currentTimeMillis() - keptAt < KEEP_MS
+                && Profiles.current(a)[0].equals(keptProfile);
+        keptAt = 0;
         mode = which;
-        expanded.clear();
-        detail = null;
-        open = null;
-        newsOpen = null;
-        backs.clear();
-        place = null;
+        if (resume) {
+            place = new int[]{keptFocus, keptY};
+            placeKey = keptKey;
+        } else {
+            expanded.clear();
+            detail = null;
+            open = null;
+            newsOpen = null;
+            backs.clear();
+            place = null;
+            placeKey = null;
+        }
         FrameLayout root = new FrameLayout(a);
         page = root;
         root.setBackground(Frost.page(root));
@@ -377,6 +389,7 @@ final class Today {
 
     void close() {
         if (page == null) return;
+        keepPlace();
         final View p = page;
         p.animate().translationX(-a.root.getWidth()).setDuration(Ui.SLIDE_OUT_MS + 40)
                 .setInterpolator(new AccelerateInterpolator(1.3f)).withLayer().withEndAction(() -> {
@@ -389,10 +402,56 @@ final class Today {
     /** Removes the page at once (the launcher is leaving the screen). */
     void dismissNow() {
         if (page == null) return;
+        keepPlace();
         page.animate().cancel();
         ((ViewGroup) a.findViewById(android.R.id.content)).removeView(page);
         page = null;
         a.setHomeHidden(false, 0);
+    }
+
+    /** Where the page was when it last closed, so opening it again soon returns there (see show()). */
+    private static final long KEEP_MS = 3 * 3600_000L;
+    private long keptAt;
+    private int keptMode, keptFocus, keptY;
+    private String keptKey, keptProfile = "";
+    /** With `place`: the selected thing itself, found first; its position in the page is only the fallback. */
+    private String placeKey;
+
+    private void keepPlace() {
+        View f = page.findFocus();
+        keptFocus = items.indexOf(f);
+        keptKey = keyOf(f);
+        keptY = scroll.getScrollY();
+        keptMode = mode;
+        keptProfile = Profiles.current(a)[0];
+        keptAt = System.currentTimeMillis();
+    }
+
+    /**
+     * What a selectable thing is, independent of its position: a title by its id, a list button by its target,
+     * anything else by its words. Null for nothing selected.
+     */
+    private static String keyOf(View v) {
+        if (v == null) return null;
+        Object t = v.getTag();
+        if (t instanceof String[] && ((String[]) t).length > 3) return "t:" + ((String[]) t)[3];
+        if (t instanceof int[]) return "i:" + java.util.Arrays.toString((int[]) t);
+        Object sym = v.getTag(R.id.stock_sym);
+        if (sym != null) return "s:" + sym;
+        CharSequence words = v instanceof TextView ? ((TextView) v).getText() : firstWords(v);
+        return words == null || words.length() == 0 ? null : "w:" + words;
+    }
+
+    private static CharSequence firstWords(View v) {
+        if (v instanceof TextView) return ((TextView) v).getText();
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                CharSequence w = firstWords(g.getChildAt(i));
+                if (w != null && w.length() > 0) return w;
+            }
+        }
+        return null;
     }
 
     /** Called after Customize closes: the choices may have changed, so redraw and fetch anything new. */
@@ -431,14 +490,8 @@ final class Today {
                 break;
             case KeyEvent.KEYCODE_BACK:
                 if (e.getRepeatCount() > 0) break;
-                if (scroll.getScrollY() > px(80)) {                         // first to the top of this page
-                    scroll.smoothScrollTo(0, 0);
-                    for (View v : items) if (v.isShown()) {
-                        v.requestFocus();
-                        break;
-                    }
-                    break;
-                }
+                // One step of the walk at a time: the page this one was opened from, exactly where it was left;
+                // on the page's own level, to the apps (the page keeps its place for when it is opened again).
                 if (deep()) {                                                // one page back, to where it was
                     open = null;
                     newsOpen = null;
@@ -491,10 +544,13 @@ final class Today {
     void render() {
         if (page == null) return;
         int y = scroll.getScrollY(), focusAt = items.indexOf(page.findFocus());
+        String wantKey = keyOf(page.findFocus());
         if (place != null) {
             focusAt = place[0];
             y = place[1];
+            wantKey = placeKey;
             place = null;
+            placeKey = null;
         }
         items.clear();
         body.removeAllViews();
@@ -521,6 +577,13 @@ final class Today {
         boolean sheetUp = a.sheet != null && a.sheet.isOpen();     // a redraw under the sheet must not take its focus
         if (!items.isEmpty() && !sheetUp) {
             int at = Math.min(items.size() - 1, focusAt);
+            // The same thing again, wherever it is now; of several with the same words ("See all"), the nearest.
+            if (wantKey != null) {
+                int best = -1;
+                for (int i = 0; i < items.size(); i++)
+                    if (wantKey.equals(keyOf(items.get(i))) && (best < 0 || Math.abs(i - focusAt) < Math.abs(best - focusAt))) best = i;
+                if (best >= 0) at = best;
+            }
             for (int i = 0; at < 0 && i < items.size(); i++) if (items.get(i).getTag() instanceof String[]) at = i;
             items.get(Math.max(0, at)).requestFocus();
         }
@@ -1316,8 +1379,10 @@ final class Today {
     /** Remembers where this page is, and starts the next one at its top. */
     private void push() {
         backs.add(new Object[]{new int[]{items.indexOf(page.findFocus()), scroll.getScrollY()}, open, info, infoFailed,
-                detail, detailList, newsOpen, listTitle, listNote, personName, personId, personRole, personInfo, searched});
+                detail, detailList, newsOpen, listTitle, listNote, personName, personId, personRole, personInfo, searched,
+                keyOf(page.findFocus())});
         place = new int[]{-1, 0};
+        placeKey = null;
         // The next page starts clean: a list opened from a title's page is shown instead of that title.
         open = null;
         info = null;
@@ -1341,6 +1406,7 @@ final class Today {
         personRole = (String) s[11];
         personInfo = (String[]) s[12];
         searched = (String) s[13];
+        placeKey = (String) s[14];
     }
 
     /** One of the viewer's own lists as a block: a name, a note, then the titles. */
