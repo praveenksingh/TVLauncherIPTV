@@ -6,7 +6,6 @@ import android.content.SharedPreferences;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -184,7 +183,7 @@ final class OpenSubs {
         }
         int code = h.getResponseCode();
         InputStream in = code >= 400 ? h.getErrorStream() : h.getInputStream();
-        String body = in == null ? "" : new String(read(in), "UTF-8");
+        String body = in == null ? "" : new String(Kit.readAll(in, 5_000_000), "UTF-8");
         h.disconnect();
         if (code == 401 || code == 403) throw new Exception("OpenSubtitles did not accept this key");
         if (code == 406 || code == 429) {
@@ -205,17 +204,10 @@ final class OpenSubs {
         h.setReadTimeout(20_000);
         h.setRequestProperty("User-Agent", AGENT);
         try (InputStream in = h.getInputStream()) {
-            return read(in);
+            return Kit.readAll(in, 5_000_000);
         } finally {
             h.disconnect();
         }
-    }
-
-    private static byte[] read(InputStream in) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] b = new byte[16384];
-        for (int n; (n = in.read(b)) > 0 && out.size() < 5_000_000; ) out.write(b, 0, n);
-        return out.toByteArray();
     }
 
     /** The two-letter code OpenSubtitles uses for a language name or code ("english" → "en"). */

@@ -22,7 +22,6 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -656,10 +655,7 @@ final class Weather {
         c.setReadTimeout(10_000);
         c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV) tvhome");
         try (InputStream in = c.getInputStream()) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
-            return out.toString("UTF-8");
+            return new String(Kit.readAll(in, Integer.MAX_VALUE), "UTF-8");
         } finally {
             c.disconnect();
         }

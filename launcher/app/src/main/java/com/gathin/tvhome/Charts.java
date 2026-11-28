@@ -1181,10 +1181,7 @@ final class Charts {
                 o.write(body.getBytes(StandardCharsets.UTF_8));
             }
             try (InputStream in = c.getInputStream()) {
-                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
-                byte[] b = new byte[4096];
-                for (int n; (n = in.read(b)) > 0; ) buf.write(b, 0, n);
-                return buf.toString("UTF-8");
+                return new String(Kit.readAll(in, Integer.MAX_VALUE), "UTF-8");
             }
         } finally {
             c.disconnect();

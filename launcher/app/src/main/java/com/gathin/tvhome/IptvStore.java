@@ -334,10 +334,7 @@ final class IptvStore {
                 h.setConnectTimeout(6000);
                 h.setReadTimeout(10000);
                 try (InputStream in = h.getInputStream()) {
-                    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
-                    byte[] b = new byte[16384];
-                    for (int n; (n = in.read(b)) > 0 && buf.size() < 3_000_000; ) buf.write(b, 0, n);
-                    all = buf.toByteArray();
+                    all = Kit.readAll(in, 3_000_000);
                 } finally {
                     h.disconnect();
                 }

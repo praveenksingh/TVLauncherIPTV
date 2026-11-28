@@ -14,6 +14,9 @@ import android.widget.TextView;
 
 import androidx.recyclerview.widget.RecyclerView;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.Locale;
 
 /** The pieces the home screen's pages and IPTV both draw the same way: badges and round faces. */
@@ -102,6 +105,14 @@ final class Kit {
         lp.setMarginEnd(px(c, 10));
         v.setLayoutParams(lp);
         return v;
+    }
+
+    /** All of a stream, stopping once `cap` bytes are in (Integer.MAX_VALUE: no limit). */
+    static byte[] readAll(InputStream in, int cap) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] b = new byte[16384];
+        for (int n; (n = in.read(b)) > 0 && out.size() < cap; ) out.write(b, 0, n);
+        return out.toByteArray();
     }
 
     // ---- small helpers for the pieces below --------------------------------------------------------------

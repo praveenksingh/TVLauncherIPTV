@@ -623,10 +623,7 @@ final class Xtream {
     private static String text(String address) throws Exception {
         HttpURLConnection c = open(address);
         try (InputStream in = c.getInputStream()) {
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            byte[] b = new byte[16384];
-            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
-            return out.toString("UTF-8");
+            return new String(Kit.readAll(in, Integer.MAX_VALUE), "UTF-8");
         } finally {
             c.disconnect();
         }
