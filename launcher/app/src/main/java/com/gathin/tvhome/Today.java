@@ -606,6 +606,9 @@ final class Today {
             // rest a frame later, so the slide-in starts without waiting for two hundred rows.
             final List<Runnable> sections = new ArrayList<>();
             final java.util.Set<String> seen = new java.util.HashSet<>();     // titles already shown higher up
+            // The Jump to row: {its words, the heading it goes to}, filled in below as the sections are made.
+            final List<String[]> jumps = new ArrayList<>();
+            final int[] built = {0};                                          // how many sections are on the page so far
 
             // The viewer's own lists and the recommendations drawn from them.
             final List<String[]> saved = Library.list(p, Library.WATCHLIST), liked = Library.list(p, Library.LIKED),
@@ -650,6 +653,25 @@ final class Today {
                     if (share) you.addView(pill("Share watchlist", new int[]{-9, 0}));
                     body.addView(you);
                 }
+                if (jumps.size() > 1) {
+                    // Jump to: one press to a section further down, as on the IPTV home (no scrolling past the rest).
+                    HorizontalScrollView hs = new HorizontalScrollView(a);
+                    hs.setHorizontalScrollBarEnabled(false);
+                    hs.setClipChildren(false);
+                    hs.setClipToPadding(false);
+                    LinearLayout row = new LinearLayout(a);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(px(2), px(10), px(20), 0);
+                    row.setClipChildren(false);
+                    row.setClipToPadding(false);
+                    TextView l = text("JUMP TO", 11, 0xB3FFFFFF);
+                    l.setLetterSpacing(0.14f);
+                    l.setPadding(0, 0, px(12), 0);
+                    row.addView(l);
+                    for (final String[] j : jumps) row.addView(pill(j[0] + "  \u2193", (Runnable) () -> jumpTo(j[1], sections, built)));
+                    hs.addView(row);
+                    body.addView(hs);
+                }
                 if (Extras.on(p, "x_moods") && !Charts.kid) {
                     // Mood buttons (an extra): five picks for how the evening feels, new ones on every press.
                     LinearLayout moods = new LinearLayout(a);
@@ -668,6 +690,7 @@ final class Today {
             final List<String[]> theirs = Extras.on(p, "x_people") ? Charts.cached(Charts.PEOPLE) : null;
             final List<String[]> people = Extras.on(p, "x_people") ? Charts.followed(p) : new ArrayList<String[]>();
             if (!people.isEmpty()) {
+                jumps.add(new String[]{"People", "FROM PEOPLE YOU FOLLOW"});
                 sections.add(() -> {
                     heading("FROM PEOPLE YOU FOLLOW", people.size() + " followed  \u00B7  Menu on a name unfollows", null);
                     // Who is followed, one capsule each: OK opens their page, where Following can be switched off.
@@ -702,18 +725,21 @@ final class Today {
             }
             final List<String[]> left = Extras.on(p, "x_unfinished") ? Charts.unfinished(p) : new ArrayList<String[]>();
             if (!left.isEmpty()) {
+                jumps.add(new String[]{"Pick up again", "PICK UP AGAIN"});
                 sections.add(() -> {
                     heading("PICK UP AGAIN", "Started a while ago", null);
                     stills(left, "again", 10);
                 });
             }
             if (!newOnes.isEmpty()) {
+                jumps.add(new String[]{"New episodes", "NEW EPISODES"});
                 sections.add(() -> {
                     heading("NEW EPISODES", "Series you follow", null);
                     stills(newOnes, "episodes", 10);
                 });
             }
             if (!saved.isEmpty() || !liked.isEmpty() || hasPicks) {
+                jumps.add(new String[]{"For you", "FOR YOU"});
                 sections.add(() -> {
                     heading("FOR YOU", "Your lists", null);
                     // Films and series apart, each with its own row of pictures; then the viewer's own lists.
@@ -740,6 +766,7 @@ final class Today {
                     final int at = i;
                     if (!"top".equals(cat[2]) || !Charts.shows(p, c, cat)) continue;
                     any = true;
+                    addJump(jumps, cat[1], cat[1].toUpperCase(Locale.US));
                     final List<String[]> shown = pick(Charts.list(c, cat), seen, Charts.TOP_SHOWN);
                     sections.add(() -> {
                         heading(cat[1].toUpperCase(Locale.US), Charts.COUNTRIES[c], new int[]{c, at});
@@ -755,6 +782,9 @@ final class Today {
                     }
                     if (blocks.isEmpty()) continue;
                     any = true;
+                    String groupHead = "kid".equals(group) ? "FOR " + Profiles.current(a)[1].toUpperCase(Locale.US)
+                            : "smart".equals(group) ? "SMART PICKS" : "GENRES";
+                    addJump(jumps, titleCase(groupHead), groupHead);
                     sections.add(() -> heading("kid".equals(group) ? "FOR " + Profiles.current(a)[1].toUpperCase(Locale.US)
                             : "smart".equals(group) ? "SMART PICKS" : "GENRES", Charts.COUNTRIES[c], null));
                     // Two blocks to a section, so each step of the build stays small.
@@ -780,17 +810,15 @@ final class Today {
                 });
             }
             int now = fresh ? Math.min(3, sections.size()) : sections.size();
-            for (int i = 0; i < now; i++) sections.get(i).run();
+            while (built[0] < now) sections.get(built[0]++).run();
             if (now < sections.size()) {
-                final int gen = renderGen, from = now;
+                final int gen = renderGen;
                 body.postDelayed(new Runnable() {
-                    int at = from;
-
                     @Override
                     public void run() {
                         if (gen != renderGen || page == null) return;        // the page was redrawn or closed meanwhile
-                        for (int n = 0; n < 3 && at < sections.size(); n++) sections.get(at++).run();
-                        if (at < sections.size()) body.post(this);
+                        for (int n = 0; n < 3 && built[0] < sections.size(); n++) sections.get(built[0]++).run();
+                        if (built[0] < sections.size()) body.post(this);
                     }
                 }, Ui.SLIDE_IN_MS + 100);
             }
@@ -837,6 +865,39 @@ final class Today {
         }
     }
 
+    /** One Jump to target per heading (a second country's "Genres" is not offered twice). */
+    private static void addJump(List<String[]> jumps, String words, String head) {
+        for (String[] j : jumps) if (j[1].equals(head)) return;
+        jumps.add(new String[]{words, head});
+    }
+
+    /**
+     * Jump to: the sections not built yet are built now, then the page scrolls to the heading and the selector
+     * goes to the first thing under it.
+     */
+    private void jumpTo(String head, List<Runnable> sections, int[] built) {
+        while (built[0] < sections.size()) sections.get(built[0]++).run();
+        View h = null;
+        for (int i = 0; i < body.getChildCount() && h == null; i++) if (head.equals(body.getChildAt(i).getTag(R.id.section_head))) h = body.getChildAt(i);
+        if (h == null) return;
+        final View target = h;
+        final int at = body.indexOfChild(h);
+        body.post(() -> {
+            if (page == null || !target.isAttachedToWindow()) return;
+            View first = null;
+            for (View v : items) {
+                View top = v;
+                while (top != null && top.getParent() != body) top = top.getParent() instanceof View ? (View) top.getParent() : null;
+                if (top != null && body.indexOfChild(top) >= at) {
+                    first = v;
+                    break;
+                }
+            }
+            if (first != null) first.requestFocus();
+            scroll.smoothScrollTo(0, Math.max(0, target.getTop() - px(10)));
+        });
+    }
+
     /** A section heading ("NEWS  ·  INDIA": the kind in white, the country quieter) with a rule under it. */
     private void heading(String kind, String country) {
         heading(kind, country, null);
@@ -862,6 +923,7 @@ final class Today {
         }
         if (seeAll != null) header(words, seeAll);
         h.addView(words, new LinearLayout.LayoutParams(-2, -2));
+        h.setTag(R.id.section_head, kind);       // found again by the Jump to row
         body.addView(h);
     }
 
