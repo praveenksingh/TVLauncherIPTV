@@ -2898,7 +2898,25 @@ final class Today {
             Headline h = items.get(i);
             LinearLayout line = new LinearLayout(a);
             line.setPadding(0, px(i == 0 ? 10 : 8), 0, 0);
-            // The lead story is larger and carries its picture when the feed has one.
+            // Each story carries its picture when the feed has one, as in Apple News: the lead's is larger, the
+            // others a small one at the left of the headline.
+            if (i > 0 && !h.image.isEmpty()) {
+                ImageView pic = new Art(a);
+                pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                pic.setBackgroundColor(0x1FFFFFFF);
+                pic.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override
+                    public void getOutline(View v, android.graphics.Outline o) {
+                        o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(6));
+                    }
+                });
+                pic.setClipToOutline(true);
+                LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(px(64), px(40));
+                pl.setMarginEnd(px(12));
+                line.addView(pic, pl);
+                line.setGravity(Gravity.CENTER_VERTICAL);
+                loadImage(h.image, pic, px(64));
+            }
             if (i == 0 && !h.image.isEmpty()) {
                 ImageView pic = new Art(a);
                 pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -3109,7 +3127,7 @@ final class Today {
             Headline h = (Headline) rows.get(i)[0];
             LinearLayout line = new LinearLayout(a);
             line.setPadding(px(2), px(14), 0, 0);
-            if (!h.image.isEmpty() && i % half < 6) {            // pictures for the first few of each column
+            if (!h.image.isEmpty() && i % half < 12) {           // pictures for the first dozen of each column
                 ImageView pic = new Art(a);
                 pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 pic.setBackgroundColor(0x1FFFFFFF);

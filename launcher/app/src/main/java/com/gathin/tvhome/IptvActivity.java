@@ -381,6 +381,10 @@ public class IptvActivity extends Activity {
             if (can) menuRows.get(pickRow).performClick();
         }, 300);
         if (i.getBooleanExtra("closemenu", false)) main.post(this::closeMenu);
+        if (i.getBooleanExtra("score_alert", false)) Ui.work(() -> {          // for checking: how an alert looks
+            final List<Sports.Game> gs = Sports.load(getApplicationContext());
+            if (!gs.isEmpty()) main.postDelayed(() -> scoreAlert(gs.get(0), "Score"), 1500);
+        });
         final int section = i.getIntExtra("section", -1);
         final String find = i.getStringExtra("find");
         if (find != null) lastSearch = find;
@@ -409,16 +413,94 @@ public class IptvActivity extends Activity {
         if (current != null && root.getChildCount() > 0 && returning) rebuild();       // back from the player: progress has moved
         returning = false;
         fillScores();
+        main.removeCallbacks(scoreWatch);
+        main.postDelayed(scoreWatch, 5000);
     }
 
     @Override
     protected void onPause() {
         filling = false;
+        main.removeCallbacks(scoreWatch);
         stopPreview();
         super.onPause();
     }
 
     private boolean returning;
+
+    // ---- Score alert: while this app is open (never over a video), a note when a tracked game's score moves ----
+
+    /** The tracked game's state and score as last seen, so a change can be told. */
+    private String lastScore = "";
+    private View scoreNote;
+
+    private final Runnable scoreWatch = new Runnable() {
+        @Override
+        public void run() {
+            final SharedPreferences p = Profiles.prefs(IptvActivity.this);
+            final String tracked = Sports.tracked(p);
+            if (tracked.isEmpty() || !p.getBoolean("sport_on", true)) {
+                lastScore = "";
+                main.postDelayed(this, 5 * 60_000L);
+                return;
+            }
+            final Runnable again = this;
+            Ui.work(() -> {
+                Sports.Game found = null;
+                try {
+                    for (Sports.Game g : Sports.load(getApplicationContext())) if (g.id.equals(tracked)) found = g;
+                } catch (Exception ignored) {
+                }
+                final Sports.Game g = found;
+                main.post(() -> {
+                    if (isFinishing()) return;
+                    long next = 5 * 60_000L;
+                    if (g != null) {
+                        String now = tracked + "|" + g.state + "|" + g.away.score + "|" + g.home.score;
+                        String[] was = lastScore.split("\\|", -1);
+                        if (!lastScore.isEmpty() && lastScore.startsWith(tracked + "|") && !lastScore.equals(now)) {
+                            String head = !was[1].equals(g.state) ? (g.live() ? "Started" : g.done() ? "Final" : "Update") : "Score";
+                            scoreAlert(g, head);
+                        }
+                        lastScore = now;
+                        if (g.live() || (g.start - System.currentTimeMillis()) < 15 * 60_000L) next = 60_000L;
+                    }
+                    main.postDelayed(again, next);
+                });
+            });
+        }
+    };
+
+    /** A small note at the lower right for six seconds: "SCORE · Tennessee 21 – 14 Louisville · 2nd 4:12". */
+    private void scoreAlert(Sports.Game g, String head) {
+        if (scoreNote != null) root.removeView(scoreNote);
+        LinearLayout n = new LinearLayout(this);
+        n.setOrientation(LinearLayout.VERTICAL);
+        n.setPadding(px(20), px(12), px(22), px(12));
+        n.setBackground(Frost.panel(n, px(16)));
+        TextView k = text((g.live() ? "\u25CF  " : "") + head.toUpperCase(Locale.US) + "   \u00B7   " + g.leagueName.toUpperCase(Locale.US), 10,
+                g.live() ? LIVE_RED : 0xB3FFFFFF);
+        k.setLetterSpacing(0.1f);
+        n.addView(k);
+        boolean scored = g.live() || g.done();
+        TextView m = text(scored ? g.away.name + "  " + g.away.score + "  \u2013  " + g.home.score + "  " + g.home.name
+                : g.away.name + "  at  " + g.home.name, 16, 0xFFFFFFFF);
+        m.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        m.setPadding(0, px(4), 0, 0);
+        n.addView(m);
+        TextView d = text(Sports.when(g) + (g.channel != null ? "   \u00B7   " + g.channel.name : !g.app.isEmpty() ? "   \u00B7   " + g.app : ""), 12, 0xB3FFFFFF);
+        d.setPadding(0, px(2), 0, 0);
+        n.addView(d);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        lp.setMargins(0, 0, px(40), px(30));
+        root.addView(n, lp);
+        scoreNote = n;
+        n.setAlpha(0f);
+        n.setTranslationX(px(30));
+        n.animate().alpha(1f).translationX(0f).setDuration(Ui.REVEAL_MS).start();
+        main.postDelayed(() -> {
+            if (scoreNote == n) n.animate().alpha(0f).setDuration(Ui.REVEAL_MS).withEndAction(() -> root.removeView(n)).start();
+        }, 6000);
+    }
 
     /** Every half second while lists are being fetched: how far it has got, and a redraw when it finishes. */
     private boolean wasBusy;
