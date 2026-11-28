@@ -8,6 +8,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -113,6 +114,15 @@ final class Kit {
         byte[] b = new byte[16384];
         for (int n; (n = in.read(b)) > 0 && out.size() < cap; ) out.write(b, 0, n);
         return out.toByteArray();
+    }
+
+    /** A sideways-scrolling row with no scroll bar that lets selected pieces grow past its edges. */
+    static HorizontalScrollView strip(Context c) {
+        HorizontalScrollView hs = new HorizontalScrollView(c);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.setClipChildren(false);
+        hs.setClipToPadding(false);
+        return hs;
     }
 
     // ---- small helpers for the pieces below --------------------------------------------------------------

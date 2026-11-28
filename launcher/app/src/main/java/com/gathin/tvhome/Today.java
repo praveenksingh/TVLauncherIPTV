@@ -719,10 +719,7 @@ final class Today {
                 }
                 if (jumps.size() > 1) {
                     // Jump to: one press to a section further down, as on the IPTV home (no scrolling past the rest).
-                    HorizontalScrollView hs = new HorizontalScrollView(a);
-                    hs.setHorizontalScrollBarEnabled(false);
-                    hs.setClipChildren(false);
-                    hs.setClipToPadding(false);
+                    HorizontalScrollView hs = Kit.strip(a);
                     LinearLayout row = new LinearLayout(a);
                     row.setGravity(Gravity.CENTER_VERTICAL);
                     row.setPadding(px(2), px(10), px(20), 0);
@@ -758,10 +755,7 @@ final class Today {
                 sections.add(() -> {
                     heading("FROM PEOPLE YOU FOLLOW", people.size() + " followed  \u00B7  Menu on a name unfollows", null);
                     // Who is followed, one capsule each: OK opens their page, where Following can be switched off.
-                    HorizontalScrollView hs = new HorizontalScrollView(a);
-                    hs.setHorizontalScrollBarEnabled(false);
-                    hs.setClipChildren(false);
-                    hs.setClipToPadding(false);
+                    HorizontalScrollView hs = Kit.strip(a);
                     LinearLayout who = new LinearLayout(a);
                     who.setGravity(Gravity.CENTER_VERTICAL);
                     who.setPadding(px(2), px(10), px(20), px(4));
@@ -1865,10 +1859,7 @@ final class Today {
 
     /** A row that scrolls sideways inside the page; returns the row to put things in. */
     private LinearLayout sideways() {
-        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(a);
-        hs.setHorizontalScrollBarEnabled(false);
-        hs.setClipChildren(false);
-        hs.setClipToPadding(false);
+        android.widget.HorizontalScrollView hs = Kit.strip(a);
         LinearLayout row = new LinearLayout(a);
         row.setClipChildren(false);
         row.setClipToPadding(false);
@@ -3410,10 +3401,7 @@ final class Today {
         final TextView keys = text("", 11, 0x99FFFFFF);
         headRow.addView(keys);
         body.addView(headRow);
-        HorizontalScrollView hs = new HorizontalScrollView(a);
-        hs.setHorizontalScrollBarEnabled(false);
-        hs.setClipChildren(false);
-        hs.setClipToPadding(false);
+        HorizontalScrollView hs = Kit.strip(a);
         LinearLayout row = new LinearLayout(a);
         row.setClipChildren(false);
         row.setPadding(px(2), px(2), px(20), px(6));

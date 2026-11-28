@@ -2940,10 +2940,7 @@ public class IptvActivity extends Activity {
         h.setPadding(px(64), px(body.getChildCount() == 0 ? 4 : 22), 0, px(8));
         h.setTranslationX(0);
         body.addView(h);
-        HorizontalScrollView hs = new HorizontalScrollView(this);
-        hs.setHorizontalScrollBarEnabled(false);
-        hs.setClipChildren(false);
-        hs.setClipToPadding(false);
+        HorizontalScrollView hs = Kit.strip(this);
         LinearLayout row = new LinearLayout(this);
         row.setClipChildren(false);
         row.setClipToPadding(false);
@@ -5194,10 +5191,7 @@ public class IptvActivity extends Activity {
             if (details != null && !details.people.isEmpty()) {
                 TextView h = rowHeading("Cast & Crew");
                 peopleBlock.addView(h);
-                HorizontalScrollView hs = new HorizontalScrollView(this);
-                hs.setHorizontalScrollBarEnabled(false);
-                hs.setClipChildren(false);
-                hs.setClipToPadding(false);
+                HorizontalScrollView hs = Kit.strip(this);
                 LinearLayout faces = new LinearLayout(this);
                 faces.setClipChildren(false);
                 faces.setClipToPadding(false);
@@ -5328,10 +5322,7 @@ public class IptvActivity extends Activity {
             View firstOfRow = null;
             LinearLayout pills = null;
             if (seasons.size() > 1) {
-                HorizontalScrollView hs = new HorizontalScrollView(this);
-                hs.setHorizontalScrollBarEnabled(false);
-                hs.setClipChildren(false);
-                hs.setClipToPadding(false);
+                HorizontalScrollView hs = Kit.strip(this);
                 pills = new LinearLayout(this);
                 pills.setClipChildren(false);
                 pills.setClipToPadding(false);
