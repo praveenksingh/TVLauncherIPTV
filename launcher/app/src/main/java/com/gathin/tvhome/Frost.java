@@ -166,12 +166,7 @@ final class Frost {
      * rim lights up. It is never filled white. radius < 0 means a capsule.
      */
     static Drawable glass(View host, float radiusPx, boolean focused, int glow) {
-        // Selected: white with dark words, the same everywhere (Apple TV's convention, the owner's choice).
-        if (focused) return Ui.select(host, radiusPx < 0 ? 2000f : radiusPx);
-        Glass g = new Glass(host, radiusPx, focused ? Glass.LIT : Glass.TILE);
-        g.glow = glow;
-        g.onSheet = true;
-        return g;
+        return glass(host, radiusPx, focused, glow, false);
     }
 
     /**
@@ -179,8 +174,9 @@ final class Frost {
      * rests in the glass, so its state reads at a glance without a badge.
      */
     static Drawable glass(View host, float radiusPx, boolean focused, int glow, boolean on) {
+        // Selected: white with dark words, the same everywhere (Apple TV's convention, the owner's choice).
         if (focused) return Ui.select(host, radiusPx < 0 ? 2000f : radiusPx);
-        Glass g = new Glass(host, radiusPx, focused ? Glass.LIT : Glass.TILE);
+        Glass g = new Glass(host, radiusPx, Glass.TILE);
         g.glow = glow;
         g.on = on;
         g.onSheet = true;
@@ -215,7 +211,7 @@ final class Frost {
     }
 
     private static final class Glass extends Drawable {
-        static final int PANEL = 0, SHEET = 1, TILE = 2, LIT = 3, PAGE = 4;
+        static final int PANEL = 0, SHEET = 1, TILE = 2, PAGE = 4;
 
         private final View host;
         private final float radius, d;
@@ -229,12 +225,12 @@ final class Frost {
         private final int[] at = new int[2];
         private final Path shape = new Path(), band = new Path();
         // Gradients depend only on the piece's size, so they are made once per size, not once per frame.
-        private Shader sPool, sSheen, sBody, sEdge, sRim;
+        private Shader sPool, sBody, sEdge, sRim;
         private Path rimLine;
 
         @Override
         protected void onBoundsChange(Rect bounds) {
-            sPool = sSheen = sBody = sEdge = sRim = null;
+            sPool = sBody = sEdge = sRim = null;
             rimLine = null;
         }
 
@@ -317,67 +313,52 @@ final class Frost {
             }
             c.save();
             c.clipPath(shape);
-            if (kind == LIT) {
-                // Focused: still clear glass, magnified a touch more, with coloured light pooled low inside it and
-                // a soft sheen across the top. The picture stays visible through it.
-                lens(c, b, 1.16f);
+            // The body: the picture behind, slightly magnified.
+            lens(c, b, kind == SHEET ? 1.03f : 1.10f);
+            // The edge band: the same picture magnified more, so shapes bend as they pass under the rim.
+            float bandW = (kind == SHEET ? 11f : 7f) * d;
+            RectF inner = new RectF(r);
+            if (kind == SHEET) inner.left += bandW;
+            else inner.inset(bandW, bandW);
+            band.reset();
+            band.addRoundRect(inner, Math.max(0, rad - bandW), Math.max(0, rad - bandW), Path.Direction.CW);
+            band.op(shape, band, Path.Op.DIFFERENCE);
+            c.save();
+            c.clipPath(band);
+            lens(c, b, kind == SHEET ? 1.16f : 1.34f);
+            c.restore();
+            // Adaptive tint: nearly clear over a dark picture, deeper over a bright one.
+            int dim = kind == TILE ? 0 : (int) (0x1A + Math.min(1f, brightness * 1.6f) * 0x52);
+            if (kind == SHEET) {
+                // Shade grows with how bright and how busy the picture under the sheet is, up to about 70%.
+                dim = (int) Math.min(0xC4, 0x30 + sheetBright * 0x84 + sheetBusy * 0x40);
+                // The wallpaper picker asks for a clearer view of the photo, not an unreadable one.
+                if (sheetClear) dim = (int) (dim * CLEAR);
+            } else if (kind == TILE && onSheet) {
+                // Glass resting on the sheet magnifies the picture; shade it too so labels stay readable.
+                dim = (int) (Math.min(0x90, 0x18 + sheetBright * 0x70) * (sheetClear ? CLEAR : 1f));
+            }
+            if (dim > 0) {
                 paint.setShader(null);
-                paint.setColor((onSheet ? (int) (Math.min(0x90, 0x33 + sheetBright * 0x60) * (sheetClear ? CLEAR : 1f)) : 0x33) << 24 | 0x000008);
+                paint.setColor(dim << 24 | 0x0B0B10);
                 c.drawRect(r, paint);
-                if (sPool == null) sPool = pool(r, 0.18f, 0.85f, 0xB8, 0x4D);
+            }
+            // The glass itself: a faint milky body, light pooled under the top edge, shade at the bottom.
+            if (sBody == null) sBody = new LinearGradient(0, r.top, 0, r.bottom,
+                    new int[]{kind == TILE ? 0x3DFFFFFF : 0x24FFFFFF, kind == TILE ? 0x14FFFFFF : 0x0AFFFFFF, 0x1F000000},
+                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
+            paint.setShader(sBody);
+            c.drawRect(r, paint);
+            if (kind == TILE && on) {
+                if (sPool == null) sPool = pool(r, 0.15f, 0.8f, 0x66, 0x1F);
                 paint.setShader(sPool);
                 c.drawRect(r, paint);
-                if (sSheen == null) sSheen = new LinearGradient(0, r.top, 0, r.top + r.height() * 0.5f, 0x52FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
-                paint.setShader(sSheen);
-                c.drawRect(r, paint);
-            } else {
-                // The body: the picture behind, slightly magnified.
-                lens(c, b, kind == SHEET ? 1.03f : 1.10f);
-                // The edge band: the same picture magnified more, so shapes bend as they pass under the rim.
-                float bandW = (kind == SHEET ? 11f : 7f) * d;
-                RectF inner = new RectF(r);
-                if (kind == SHEET) inner.left += bandW;
-                else inner.inset(bandW, bandW);
-                band.reset();
-                band.addRoundRect(inner, Math.max(0, rad - bandW), Math.max(0, rad - bandW), Path.Direction.CW);
-                band.op(shape, band, Path.Op.DIFFERENCE);
-                c.save();
-                c.clipPath(band);
-                lens(c, b, kind == SHEET ? 1.16f : 1.34f);
-                c.restore();
-                // Adaptive tint: nearly clear over a dark picture, deeper over a bright one.
-                int dim = kind == TILE ? 0 : (int) (0x1A + Math.min(1f, brightness * 1.6f) * 0x52);
-                if (kind == SHEET) {
-                    // Shade grows with how bright and how busy the picture under the sheet is, up to about 70%.
-                    dim = (int) Math.min(0xC4, 0x30 + sheetBright * 0x84 + sheetBusy * 0x40);
-                    // The wallpaper picker asks for a clearer view of the photo, not an unreadable one.
-                    if (sheetClear) dim = (int) (dim * CLEAR);
-                } else if (kind == TILE && onSheet) {
-                    // Glass resting on the sheet magnifies the picture; shade it too so labels stay readable.
-                    dim = (int) (Math.min(0x90, 0x18 + sheetBright * 0x70) * (sheetClear ? CLEAR : 1f));
-                }
-                if (dim > 0) {
-                    paint.setShader(null);
-                    paint.setColor(dim << 24 | 0x0B0B10);
-                    c.drawRect(r, paint);
-                }
-                // The glass itself: a faint milky body, light pooled under the top edge, shade at the bottom.
-                if (sBody == null) sBody = new LinearGradient(0, r.top, 0, r.bottom,
-                        new int[]{kind == TILE ? 0x3DFFFFFF : 0x24FFFFFF, kind == TILE ? 0x14FFFFFF : 0x0AFFFFFF, 0x1F000000},
-                        new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
-                paint.setShader(sBody);
-                c.drawRect(r, paint);
-                if (kind == TILE && on) {
-                    if (sPool == null) sPool = pool(r, 0.15f, 0.8f, 0x66, 0x1F);
-                    paint.setShader(sPool);
-                    c.drawRect(r, paint);
-                }
-                if (kind == SHEET) {
-                    // Thickness along the free edge: a soft glow fading inward.
-                    if (sEdge == null) sEdge = new LinearGradient(r.left, 0, r.left + 22 * d, 0, 0x38FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
-                    paint.setShader(sEdge);
-                    c.drawRect(r.left, r.top, r.left + 22 * d, r.bottom, paint);
-                }
+            }
+            if (kind == SHEET) {
+                // Thickness along the free edge: a soft glow fading inward.
+                if (sEdge == null) sEdge = new LinearGradient(r.left, 0, r.left + 22 * d, 0, 0x38FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
+                paint.setShader(sEdge);
+                c.drawRect(r.left, r.top, r.left + 22 * d, r.bottom, paint);
             }
             c.restore();
 
@@ -401,13 +382,7 @@ final class Frost {
             RectF e = new RectF(r);
             e.inset(half, half);
             float er = Math.max(0, rad - half);
-            // A focused piece gets a rim in its own light colour, lightened, rather than a hard white outline.
-            int g = glow, tint = 0xFF000000 | ((g >> 16 & 0xff) + 255 * 2) / 3 << 16 | ((g >> 8 & 0xff) + 255 * 2) / 3 << 8
-                    | ((g & 0xff) + 255 * 2) / 3;
-            int hi = kind == LIT ? (tint & 0x00FFFFFF) | 0xF2000000 : 0x8CFFFFFF,
-                    mid = kind == LIT ? (tint & 0x00FFFFFF) | 0x73000000 : 0x1AFFFFFF,
-                    lo = kind == LIT ? (tint & 0x00FFFFFF) | 0xD9000000 : 0x47FFFFFF;
-            rim.setStrokeWidth((kind == LIT ? 1.5f : 1.0f) * d);
+            int hi = 0x8CFFFFFF, mid = 0x1AFFFFFF, lo = 0x47FFFFFF;
             // Sweep angles run clockwise from 3 o'clock: 0.125 is lower right, 0.625 is upper left.
             if (sRim == null) sRim = new SweepGradient(e.centerX(), e.centerY(),
                     new int[]{mid, lo, mid, mid, hi, mid, mid}, new float[]{0f, 0.125f, 0.27f, 0.48f, 0.625f, 0.78f, 1f});
