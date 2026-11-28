@@ -183,6 +183,18 @@ public class IptvPlayer extends Activity implements Player.Listener {
                 .build();
         player.setVideoSurfaceView(surface);
         player.addListener(this);
+        // A new audio output (after a pause, a seek, a new stream): the chosen sound is put on it again.
+        player.addAnalyticsListener(new androidx.media3.exoplayer.analytics.AnalyticsListener() {
+            @Override
+            public void onAudioTrackInitialized(EventTime t, androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig config) {
+                if (sound != 0) main.post(() -> applySound(false));
+            }
+
+            @Override
+            public void onAudioSessionIdChanged(EventTime t, int id) {
+                if (sound != 0) main.post(() -> applySound(false));
+            }
+        });
         // Frame-rate matching: the picture's own rate is measured from the frames as they are shown (IPTV
         // streams rarely state it), then the TV is switched to the refresh rate that fits it (50 Hz for European
         // channels, 23.976 for films), so motion does not judder. Leaving the player gives the TV its usual rate back.
@@ -1204,10 +1216,33 @@ public class IptvPlayer extends Activity implements Player.Listener {
      */
     private void setSound(int which) {
         sound = which;
+        applySound(true);
+    }
+
+    private void releaseEffects() {
         try {
-            int session = player.getAudioSessionId();
-            if (equalizer == null) equalizer = new android.media.audiofx.Equalizer(0, session);
-            if (louder == null) louder = new android.media.audiofx.LoudnessEnhancer(session);
+            if (equalizer != null) equalizer.release();
+            if (louder != null) louder.release();
+        } catch (Throwable ignored) {
+        }
+        equalizer = null;
+        louder = null;
+    }
+
+    /**
+     * Puts the chosen sound on the player's audio as it is now. Android makes a new audio output after a pause,
+     * a seek or a new stream; effects made for the old one can stop working there, or silence it, so they are
+     * made again for each new output. Normal has no effects at all (not effects switched off).
+     */
+    private void applySound(boolean say) {
+        releaseEffects();
+        if (sound == 0 || player == null) return;
+        int session = player.getAudioSessionId();
+        if (session == C.AUDIO_SESSION_ID_UNSET) return;          // never the whole stick's output (session 0)
+        try {
+            equalizer = new android.media.audiofx.Equalizer(0, session);
+            louder = new android.media.audiofx.LoudnessEnhancer(session);
+            final int which = sound;
             float[][] shapes = {{0, 0, 0, 0, 0}, {-2, 0, 3, 4, 2}, {5, 3, 0, 0, 0}, {-3, 0, 2, 2, -1}, {0, 0, 0, 0, 0}};
             int[] boost = {0, 300, 0, 600, 900};                      // hundredths of a decibel
             short bands = equalizer.getNumberOfBands();
@@ -1221,7 +1256,8 @@ public class IptvPlayer extends Activity implements Player.Listener {
             louder.setEnabled(boost[which] > 0);
         } catch (Throwable e) {
             Log.w(TAG, "sound effects not available: " + e);
-            flash("This stick does not allow sound effects for this stream");
+            releaseEffects();
+            if (say) flash("This stick does not allow sound effects for this stream");
             sound = 0;
         }
     }
@@ -1286,11 +1322,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             frames = null;
         });
         thumbs.shutdown();
-        try {
-            if (equalizer != null) equalizer.release();
-            if (louder != null) louder.release();
-        } catch (Throwable ignored) {
-        }
+        releaseEffects();
         if (player != null) {
             player.removeListener(this);
             player.release();
