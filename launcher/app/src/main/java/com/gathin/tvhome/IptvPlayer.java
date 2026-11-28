@@ -312,13 +312,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         preview.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
         preview.setBackground(glass(14, 0xFF101016));
         preview.setPadding(px(2), px(2), px(2), px(2));
-        preview.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override
-            public void getOutline(View v, android.graphics.Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(14));
-            }
-        });
-        preview.setClipToOutline(true);
+        Kit.clip(preview, px(14));
         preview.setVisibility(View.GONE);
         FrameLayout.LayoutParams vl = new FrameLayout.LayoutParams(px(256), px(144), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         vl.bottomMargin = px(196);

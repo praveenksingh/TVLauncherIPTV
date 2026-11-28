@@ -231,13 +231,7 @@ final class Profiles {
                     letter.setBackground(disc);
                     face = letter;
                 }
-                face.setOutlineProvider(new android.view.ViewOutlineProvider() {
-                    @Override
-                    public void getOutline(View v, android.graphics.Outline o) {
-                        o.setOval(0, 0, v.getWidth(), v.getHeight());
-                    }
-                });
-                face.setClipToOutline(true);
+                Kit.oval(face);
                 ring.addView(face, new FrameLayout.LayoutParams(px(150), px(150)));
                 card.addView(ring);
                 TextView name = text(p[1], 17, 0xFFFFFFFF);

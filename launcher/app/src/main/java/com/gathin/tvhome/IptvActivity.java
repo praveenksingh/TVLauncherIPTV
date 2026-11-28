@@ -3,7 +3,6 @@ package com.gathin.tvhome;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -18,7 +17,6 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewOutlineProvider;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -991,13 +989,7 @@ public class IptvActivity extends Activity {
     private View previewBox() {
         previewFrame = new FrameLayout(this);
         previewFrame.setBackground(shape(14, 0xFF050507, 0x33FFFFFF));
-        previewFrame.setClipToOutline(true);
-        previewFrame.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override
-            public void getOutline(View v, android.graphics.Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(14));
-            }
-        });
+        Kit.clip(previewFrame, px(14));
         previewPicture = new android.view.TextureView(this);
         previewPicture.setAlpha(0f);
         previewFrame.addView(previewPicture, new FrameLayout.LayoutParams(-1, -1));
@@ -1611,13 +1603,7 @@ public class IptvActivity extends Activity {
     }
 
     private void round(View v, final float radiusDp) {
-        v.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline o) {
-                o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), px(radiusDp));
-            }
-        });
-        v.setClipToOutline(true);
+        Kit.clip(v, px(radiusDp));
     }
 
     static String clock(long ms) {

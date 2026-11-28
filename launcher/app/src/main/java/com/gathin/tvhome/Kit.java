@@ -72,13 +72,7 @@ final class Kit {
         ring.addView(letters, new FrameLayout.LayoutParams(-1, -1));
         final Art photo = new Art(c);
         photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        photo.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, android.graphics.Outline o) {
-                o.setOval(0, 0, view.getWidth(), view.getHeight());
-            }
-        });
-        photo.setClipToOutline(true);
+        oval(photo);
         photo.setAlpha(0f);
         photo.shown = () -> photo.post(() -> {
             photo.animate().cancel();
@@ -130,11 +124,26 @@ final class Kit {
     }
 
     static void round(Context c, View v, final float radiusDp) {
-        final float r = radiusDp * c.getResources().getDisplayMetrics().density;
+        clip(v, radiusDp * c.getResources().getDisplayMetrics().density);
+    }
+
+    /** Clips a view to a rounded rectangle, the radius in pixels. */
+    static void clip(View v, final float radiusPx) {
         v.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override
             public void getOutline(View view, android.graphics.Outline o) {
-                o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+                o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+            }
+        });
+        v.setClipToOutline(true);
+    }
+
+    /** Clips a view to the oval that fills it: a round face. */
+    static void oval(View v) {
+        v.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, android.graphics.Outline o) {
+                o.setOval(0, 0, view.getWidth(), view.getHeight());
             }
         });
         v.setClipToOutline(true);

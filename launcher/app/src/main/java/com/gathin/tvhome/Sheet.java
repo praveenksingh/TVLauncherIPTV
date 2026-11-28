@@ -1020,13 +1020,7 @@ final class Sheet {
         plate.setColor(banner ? 0xFF1C1C1E : e.backing);
         plate.setCornerRadius(Ui.TILE * d);
         art.setBackground(plate);
-        art.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override
-            public void getOutline(View v, android.graphics.Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), Ui.TILE * d);
-            }
-        });
-        art.setClipToOutline(true);
+        Kit.clip(art, Ui.TILE * d);
         tile.addView(art, new LinearLayout.LayoutParams(-1, px(64)));
         TextView name = text(e.label, 11, 0xF2FFFFFF);
         name.setPadding(0, px(8), 0, 0);              // room between the tile and its name
@@ -1767,13 +1761,7 @@ final class Sheet {
         if (!fill) art.setBackgroundColor(backing);
         c.addView(art, new FrameLayout.LayoutParams(-1, -1));
         final float radius = Ui.CARD * d;
-        c.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override
-            public void getOutline(View v, android.graphics.Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), radius);
-            }
-        });
-        c.setClipToOutline(true);
+        Kit.clip(c, radius);
         GradientDrawable ring = new GradientDrawable();
         ring.setCornerRadius(radius);
         ring.setColor(Color.TRANSPARENT);

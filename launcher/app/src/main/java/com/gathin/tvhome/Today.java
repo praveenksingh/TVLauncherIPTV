@@ -1113,13 +1113,7 @@ final class Today {
         g.setCornerRadius(px(10));
         g.setColor(0xFF24242A);
         frame.setBackground(g);
-        frame.setClipToOutline(true);
-        frame.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override
-            public void getOutline(View v, android.graphics.Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(10));
-            }
-        });
+        Kit.clip(frame, px(10));
         TextView name = text(item[0], 12, 0x99FFFFFF);
         name.setGravity(Gravity.CENTER);
         name.setPadding(px(8), 0, px(8), 0);
@@ -2625,13 +2619,7 @@ final class Today {
         ImageView face = new Art(a);
         face.setScaleType(ImageView.ScaleType.CENTER_CROP);
         face.setBackgroundColor(0x1FFFFFFF);
-        face.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override
-            public void getOutline(View v, android.graphics.Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(10));
-            }
-        });
-        face.setClipToOutline(true);
+        Kit.clip(face, px(10));
         LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(px(132), px(176));
         fl.setMarginEnd(px(28));
         top.addView(face, fl);
@@ -3135,13 +3123,7 @@ final class Today {
                 ImageView pic = new Art(a);
                 pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 pic.setBackgroundColor(0x1FFFFFFF);
-                pic.setOutlineProvider(new android.view.ViewOutlineProvider() {
-                    @Override
-                    public void getOutline(View v, android.graphics.Outline o) {
-                        o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(6));
-                    }
-                });
-                pic.setClipToOutline(true);
+                Kit.clip(pic, px(6));
                 LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(px(64), px(40));
                 pl.setMarginEnd(px(12));
                 line.addView(pic, pl);
@@ -3152,13 +3134,7 @@ final class Today {
                 ImageView pic = new Art(a);
                 pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 pic.setBackgroundColor(0x1FFFFFFF);
-                pic.setOutlineProvider(new android.view.ViewOutlineProvider() {
-                    @Override
-                    public void getOutline(View v, android.graphics.Outline o) {
-                        o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(8));
-                    }
-                });
-                pic.setClipToOutline(true);
+                Kit.clip(pic, px(8));
                 if (narrowBlock) {
                     // In a narrow column the picture goes above the headline, the column's full width.
                     LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(-1, px(118));
@@ -3400,13 +3376,7 @@ final class Today {
             v.setImageBitmap(b);
             v.setScaleType(ImageView.ScaleType.FIT_CENTER);
             v.setBackgroundColor(0xFFFFFFFF);
-            v.setOutlineProvider(new android.view.ViewOutlineProvider() {
-                @Override
-                public void getOutline(View view, android.graphics.Outline o) {
-                    o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
-                }
-            });
-            v.setClipToOutline(true);
+            Kit.clip(v, radius);
             v.setLayoutParams(new LinearLayout.LayoutParams(size, size));
             return v;
         }

@@ -375,13 +375,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             letter.setBackgroundColor(0xFF5E5CE6);
             face = letter;
         }
-        face.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override
-            public void getOutline(View v, android.graphics.Outline o) {
-                o.setOval(0, 0, v.getWidth(), v.getHeight());
-            }
-        });
-        face.setClipToOutline(true);
+        Kit.oval(face);
         FrameLayout.LayoutParams faceAt = new FrameLayout.LayoutParams(-1, -1);
         int inset = (int) (3.5f * density);          // inside the ring, so the ring is never drawn over
         faceAt.setMargins(inset, inset, inset, inset);
