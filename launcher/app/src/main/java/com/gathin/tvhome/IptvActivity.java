@@ -2905,17 +2905,7 @@ public class IptvActivity extends Activity {
                             shelfAt = h.getBindingAdapterPosition();
                             activate(x, null);
                         });
-                        h.itemView.setOnKeyListener((v, code, e) -> {
-                            if (code != KeyEvent.KEYCODE_MENU) return false;
-                            if (e.getAction() == KeyEvent.ACTION_UP) {
-                                boolean now = IptvStore.toggleFavourite(IptvActivity.this, x.key());
-                                notice(x.title() + (now ? " added to favourites" : " removed from favourites"));
-                                notifyItemChanged(h.getBindingAdapterPosition());
-                                showTip(v);
-                            }
-                            return true;
-                        });
-                        tip(h.itemView, () -> IptvStore.favourite(IptvActivity.this, x.key()) ? "Remove from favourites" : "Add to favourites");
+                        favouriteOnMenu(h.itemView, x, () -> notifyItemChanged(h.getBindingAdapterPosition()));
                     }
 
                     @Override
