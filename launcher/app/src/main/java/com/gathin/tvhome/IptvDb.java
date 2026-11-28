@@ -336,6 +336,12 @@ final class IptvDb extends SQLiteOpenHelper {
 
     /** With `scores`, the filter may name m.imdb and m.tomato, and "Best rated" orders by IMDb where it is known. */
     Sel select(int kind, String cat, List<String> only, List<String> hidden, int sort, String filter, List<String> filterArgs, String rank, boolean scores) {
+        return select(kind, cat, only, hidden, sort, filter, filterArgs, rank, scores, null);
+    }
+
+    /** As above; the stream ids in `sink` (channels not working today) go to the end, in their order otherwise. */
+    Sel select(int kind, String cat, List<String> only, List<String> hidden, int sort, String filter, List<String> filterArgs, String rank, boolean scores,
+               List<String> sink) {
         Sel out = new Sel();
         StringBuilder where = new StringBuilder("kind=" + kind);
         // Providers put rows of ##### between groups of channels as headings; they play nothing.
@@ -374,6 +380,14 @@ final class IptvDb extends SQLiteOpenHelper {
         }
         String order = ORDER[Math.max(0, Math.min(ORDER.length - 1, sort))];
         if (scores && sort == 3) order = BEST_SCORE + " DESC, added DESC";
+        if (sink != null && !sink.isEmpty()) {
+            StringBuilder in = new StringBuilder("(sid IN (");
+            for (int i = 0; i < sink.size(); i++) {
+                in.append(i > 0 ? ",?" : "?");
+                args.add(sink.get(i));          // after every WHERE argument: ORDER BY comes last in the statement
+            }
+            order = in.append(")), ").append(order).toString();
+        }
         String from = scores ? "item" + SCORES : "item";
         boolean fold = rank != null && kind != Xtream.LIVE && only == null;
         // With MIN() over the rank, the other columns of each group come from the row that has that least rank.

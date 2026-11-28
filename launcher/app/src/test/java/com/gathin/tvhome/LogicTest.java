@@ -526,4 +526,26 @@ public class LogicTest {
         assertEquals("45m episodes", Charts.runtimeWords(45, true));
         assertEquals("", Charts.runtimeWords(0, false));
     }
+
+    // ---- Sport alerts --------------------------------------------------------------------------------
+
+    @Test
+    public void footballAlertsOnEveryScore() {
+        String pre = Sports.alertKey("pre", 0, "", "", false), kick = Sports.alertKey("in", 1, "0", "0", false),
+                goal = Sports.alertKey("in", 1, "7", "0", false), sameQuarterLater = Sports.alertKey("in", 2, "7", "0", false),
+                end = Sports.alertKey("post", 4, "21", "14", false);
+        assertEquals("Started", Sports.alertHead(pre, kick));
+        assertEquals("Score", Sports.alertHead(kick, goal));
+        assertEquals(goal, sameQuarterLater);                   // a new quarter alone tells nothing
+        assertEquals("Final", Sports.alertHead(goal, end));
+    }
+
+    @Test
+    public void basketballAlertsAtBreaksNotEveryBasket() {
+        String q1 = Sports.alertKey("in", 1, "10", "8", true), q1later = Sports.alertKey("in", 1, "22", "19", true),
+                q2 = Sports.alertKey("in", 2, "24", "21", true), end = Sports.alertKey("post", 4, "101", "99", true);
+        assertEquals(q1, q1later);                               // baskets: no alert
+        assertEquals("Update", Sports.alertHead(q1, q2));        // a new quarter: the score as it stands
+        assertEquals("Final", Sports.alertHead(q2, end));
+    }
 }

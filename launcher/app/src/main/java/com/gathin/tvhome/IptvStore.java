@@ -481,6 +481,20 @@ final class IptvStore {
         return today().equals(c.getSharedPreferences("iptv_dead", Context.MODE_PRIVATE).getString(id, ""));
     }
 
+    /** The stream ids marked not working today; marks from earlier days are dropped as they are read. */
+    static java.util.List<String> deadToday(Context c) {
+        android.content.SharedPreferences p = c.getSharedPreferences("iptv_dead", Context.MODE_PRIVATE);
+        java.util.List<String> out = new java.util.ArrayList<>();
+        android.content.SharedPreferences.Editor old = null;
+        String day = today();
+        for (java.util.Map.Entry<String, ?> e : p.getAll().entrySet()) {
+            if (day.equals(e.getValue())) out.add(e.getKey());
+            else (old == null ? old = p.edit() : old).remove(e.getKey());
+        }
+        if (old != null) old.apply();
+        return out;
+    }
+
     static void markDead(Context c, String id, boolean on) {
         android.content.SharedPreferences p = c.getSharedPreferences("iptv_dead", Context.MODE_PRIVATE);
         if (on) p.edit().putString(id, today()).apply();

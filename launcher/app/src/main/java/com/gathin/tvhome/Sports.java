@@ -53,6 +53,7 @@ final class Sports {
     static final class Game {
         String id = "", path = "", leagueName = "", state = "pre", detail = "";
         long start;
+        int period;                                // the quarter, half or period ESPN gives (0 before the start)
         Team away = new Team(), home = new Team();
         List<String> on = new ArrayList<>();      // broadcasters, as ESPN writes them
         Xtream.Item channel;                       // the IPTV channel showing it, if one was found
@@ -120,6 +121,39 @@ final class Sports {
         p.edit().putString("sport_track", g == null ? "" : g.id).apply();
     }
 
+    /** Whether live games of the followed teams are tracked by themselves (as if Track had been chosen on each). */
+    static boolean autoTrack(SharedPreferences p) {
+        return p.getBoolean("sport_auto", false);
+    }
+
+    /** The games tracked now: the one chosen with Track, and with auto-track on, every followed team's live game. */
+    static java.util.Set<String> trackedIds(SharedPreferences p, List<Game> games) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        String chosen = tracked(p);
+        for (Game g : games) if (g.id.equals(chosen) || (g.live() && autoTrack(p))) out.add(g.id);
+        return out;
+    }
+
+    /**
+     * What an alert watches in a game. Football, soccer, hockey and baseball: the state and the score, so each score
+     * is told. Basketball scores every minute, so there it is the state and the quarter (or half): the alert comes at
+     * each break and at the end, with the score as it stands.
+     */
+    static String alertKey(Game g) {
+        return alertKey(g.state, g.period, g.away.score, g.home.score, g.path.startsWith("basketball/"));
+    }
+
+    static String alertKey(String state, int period, String away, String home, boolean basketball) {
+        return state + "|" + (basketball ? "p" + period : away + "-" + home);
+    }
+
+    /** The alert's heading for a change between two keys: "Started", "Final", "Update" (a new quarter) or "Score". */
+    static String alertHead(String was, String now) {
+        String a = was.substring(0, was.indexOf('|')), b = now.substring(0, now.indexOf('|'));
+        if (!a.equals(b)) return "in".equals(b) ? "Started" : "post".equals(b) ? "Final" : "Update";
+        return now.contains("|p") ? "Update" : "Score";
+    }
+
     /** Teams matching words ("arsenal", "lakers"): {path, id, name, league}. Network: off the main thread. */
     static List<String[]> search(String words) {
         List<String[]> out = new ArrayList<>();
@@ -174,6 +208,7 @@ final class Sports {
         if (type != null) {
             g.state = type.optString("state", "pre");
             g.detail = type.optString("shortDetail", "");
+            g.period = st.optInt("period", 0);
             if (type.optBoolean("completed") && "pre".equals(g.state)) g.state = "post";
             if ("STATUS_POSTPONED".equals(type.optString("name")) || "STATUS_CANCELED".equals(type.optString("name"))) g.state = "off";
         }
@@ -389,7 +424,7 @@ final class Sports {
                 }
                 for (Xtream.Item x : found) {
                     int s = score(x, alias);
-                    if (s > best && !IptvStore.dead(c, x.key())) {
+                    if (s > best && !IptvStore.dead(c, x.id)) {
                         best = s;
                         g.channel = x;
                     }
@@ -431,7 +466,7 @@ final class Sports {
                 if (!m.find()) continue;
                 try {
                     long t = f.parse(m.group(1) + " " + m.group(2)).getTime();
-                    if (Math.abs(t - g.start) < 36 * 3600_000L && !IptvStore.dead(c, x.key())) return x;
+                    if (Math.abs(t - g.start) < 36 * 3600_000L && !IptvStore.dead(c, x.id)) return x;
                 } catch (Exception ignored) {
                 }
             }
