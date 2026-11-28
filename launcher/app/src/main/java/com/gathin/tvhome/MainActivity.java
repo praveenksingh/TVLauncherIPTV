@@ -96,7 +96,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) IptvStore.forgetPictures();
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            IptvStore.forgetPictures();
+            Today.trimPictures();
+        }
     }
 
     /** A key handled the ordinary way, for a layer that takes only some keys itself. */

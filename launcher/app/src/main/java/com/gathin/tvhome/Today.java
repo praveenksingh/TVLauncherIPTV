@@ -151,7 +151,7 @@ final class Today {
 
     /** Headlines by feed address. Loaded from disk at start, refreshed in the background, shown from here. */
     private static final Map<String, List<Headline>> cache = new HashMap<>();
-    private static final Map<String, Bitmap> logos = new HashMap<>();
+    private static final Map<String, Bitmap> logos = new java.util.concurrent.ConcurrentHashMap<>();
     private static long fetchedAt;
     private static boolean fetching, restored;
 
@@ -216,7 +216,7 @@ final class Today {
     static void purge(MainActivity a) {
         cache.clear();
         logos.clear();
-        posters.clear();
+        posters.evictAll();
         fetchedAt = 0;
         a.prefs().edit().remove("news_cache3").remove("news_at3").apply();
         File[] files = a.getFilesDir().listFiles();
@@ -1415,12 +1415,18 @@ final class Today {
     }
 
     /** Posters already fetched this session, by address (a handful at most). */
-    private static final Map<String, Bitmap> posters = new java.util.LinkedHashMap<String, Bitmap>(64, 0.75f, true) {
+    /** Pictures already fetched this session, by address: at most 24 MB, the least recently shown going first. */
+    private static final android.util.LruCache<String, Bitmap> posters = new android.util.LruCache<String, Bitmap>(24 * 1024 * 1024) {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
-            return size() > 60;                    // the least recently shown goes, not all of them at once
+        protected int sizeOf(String key, Bitmap b) {
+            return b.getByteCount();
         }
     };
+
+    /** Low on memory (MainActivity.onTrimMemory): the pictures go; they come back from the network or the stick. */
+    static void trimPictures() {
+        posters.evictAll();
+    }
 
     /**
      * Shows a picture in `into` once it has been fetched, decoded no larger than about twice `targetPx` wide so
@@ -1428,6 +1434,7 @@ final class Today {
      */
     private void loadImage(final String address, final ImageView into, final int targetPx) {
         Bitmap have = posters.get(address);
+        into.setTag(address);                     // also on a hit: an older load for this view must not replace it
         if (have != null) {
             into.setImageBitmap(have);
             return;
@@ -2829,13 +2836,17 @@ final class Today {
     }
 
     /** Finds the first video for `words` and plays it in the YouTube app; `what` names it while it is looked up. */
+    /** Counts trailer and story presses: only the latest one's video opens. */
+    private int videoAsk;
+
     private void playVideo(final String words, String what) {
         if (status != null) status.setText("Finding " + what + "\u2026");
+        final int asked = ++videoAsk;
         Ui.work(() -> {
             final String address = Charts.youtube(words);
             a.runOnUiThread(() -> {
                 showStatus();
-                if (page == null) return;
+                if (page == null || asked != videoAsk) return;
                 stayOpen = true;                     // come back to this list after the trailer
                 if (!Charts.openYouTube(a, address)) {
                     stayOpen = false;
@@ -3676,10 +3687,13 @@ final class Today {
                 List<Headline> items = null;
                 try {
                     items = parse(Weather.get(src[1]));
-                } catch (Exception ex) {
+                } catch (Throwable ex) {             // even running out of memory on a huge feed: the count must go down
                     Log.w(TAG, "feed failed: " + src[1] + " " + ex);
                 }
-                fetchLogo(a, src[2]);
+                try {
+                    fetchLogo(a, src[2]);
+                } catch (Throwable ignored) {
+                }
                 final List<Headline> got = items;
                 a.runOnUiThread(() -> {
                     if (got != null) cache.put(src[1], got);
