@@ -1442,7 +1442,7 @@ final class Today {
     private void push() {
         backs.add(new Object[]{new int[]{items.indexOf(page.findFocus()), scroll.getScrollY()}, open, info, infoFailed,
                 detail, detailList, newsOpen, listTitle, listNote, personName, personId, personRole, personInfo, searched,
-                keyOf(page.findFocus())});
+                keyOf(page.findFocus()), detailKind});
         place = new int[]{-1, 0};
         placeKey = null;
         // The next page starts clean: a list opened from a title's page is shown instead of that title.
@@ -1469,6 +1469,7 @@ final class Today {
         personInfo = (String[]) s[12];
         searched = (String) s[13];
         placeKey = (String) s[14];
+        detailKind = (Integer) s[15];
     }
 
     /** One of the viewer's own lists as a block: a name, a note, then the titles. */
@@ -2567,6 +2568,7 @@ final class Today {
         if (push) push();
         final int[] asked = {mode, 0};
         detail = asked;
+        detailKind = 0;
         detailList = null;
         listTitle = heading;
         listNote = note;
@@ -2770,6 +2772,7 @@ final class Today {
     private void openDetail(int[] which) {
         push();
         detail = which;
+        detailKind = 0;
         detailList = null;
         if (which[0] == -3) {                    // a mood: five picks, fetched now
             render();
@@ -2868,7 +2871,7 @@ final class Today {
                 body.addView(wait);
                 return;
             }
-            wide(detailList, 4);
+            allPictures(kindChoice(detailList));
             return;
         }
         if (detail[0] == -3) {
@@ -2911,7 +2914,7 @@ final class Today {
                 body.addView(wait);
                 return;
             }
-            wide(detailList, 4);
+            allPictures(kindChoice(detailList));
             return;
         }
         if (detail[0] < 0) {
@@ -2934,9 +2937,7 @@ final class Today {
                 body.addView(none);
                 return;
             }
-            plain = true;
-            wide(mine, 4);
-            plain = false;
+            allPictures(kindChoice(mine));
             return;
         }
         String[] cat = Charts.CATS[detail[1]];
@@ -2959,7 +2960,42 @@ final class Today {
             body.addView(wait);
             return;
         }
-        wide(pick(detailList, new java.util.HashSet<String>(), Charts.SEE_ALL), 4);
+        allPictures(kindChoice(pick(detailList, new java.util.HashSet<String>(), Charts.SEE_ALL)));
+    }
+
+    /** Which kind a See all page shows: 0 both, 1 films, 2 series. Chosen on the page; a new page starts with both. */
+    private int detailKind;
+
+    /**
+     * Over a list with both films and series: "All · Films · Series", one press each, the choice ticked. Returns
+     * the titles of the chosen kind.
+     */
+    private List<String[]> kindChoice(List<String[]> all) {
+        int films = 0, series = 0;
+        for (String[] t : all) if (Charts.isSeries(t)) series++;
+        else films++;
+        if (films == 0 || series == 0) return all;
+        LinearLayout row = new LinearLayout(a);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(px(2), px(12), 0, px(2));
+        String[] names = {"All  " + all.size(), "Films  " + films, "Series  " + series};
+        for (int k = 0; k < 3; k++) {
+            final int kind = k;
+            row.addView(pill((detailKind == k ? "\u2713  " : "") + names[k], (Runnable) () -> {
+                detailKind = kind;
+                render();
+            }));
+        }
+        body.addView(row);
+        if (detailKind == 0) return all;
+        List<String[]> out = new ArrayList<>();
+        for (String[] t : all) if (Charts.isSeries(t) == (detailKind == 2)) out.add(t);
+        return out;
+    }
+
+    /** Every title of a list as pictures, as on the main page (no "All" card: this is the whole list). */
+    private void allPictures(List<String[]> titles) {
+        stills(titles, titles.size(), null);
     }
 
     /** Finds the focused title's trailer and plays it in the YouTube app. */
