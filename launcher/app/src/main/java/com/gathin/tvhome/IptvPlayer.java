@@ -544,6 +544,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
 
     private void open(String address) {
         main.removeCallbacks(reopen);
+        reopening = false;
         say("Loading…");
         lastFrameUs = -1;
         gaps = 0;
@@ -685,7 +686,9 @@ public class IptvPlayer extends Activity implements Player.Listener {
         // A frozen stream is still "prepared": stopping it first makes prepare() open it again (the item is kept).
         if (player.getPlaybackState() != Player.STATE_IDLE) player.stop();
         main.removeCallbacks(reopen);
+        reopening = true;
         reopen = () -> {
+            reopening = false;
             if (player == null || now != was) return;          // another stream was chosen meanwhile
             player.prepare();
             if (!now.live && at > 0) player.seekTo(at);
@@ -694,6 +697,9 @@ public class IptvPlayer extends Activity implements Player.Listener {
         main.postDelayed(reopen, 1500);
         return true;
     }
+
+    /** True from a reconnect's stop() until its reopen runs: the player is idle then but still meant to play. */
+    private boolean reopening;
 
     /** The pending reopen after a failure, so a new stream (or leaving) cancels it. */
     private Runnable reopen = () -> {
@@ -772,7 +778,9 @@ public class IptvPlayer extends Activity implements Player.Listener {
             // moment's buffering never let the screensaver in). Paused, ended or failed, it may sleep as usual.
             if (player.isPlaying()) stillSince = 0;
             else if (stillSince == 0) stillSince = android.os.SystemClock.elapsedRealtime();
-            keepAwake(IptvStore.keepAwake(player.isPlaying(), stillSince == 0 ? 0 : android.os.SystemClock.elapsedRealtime() - stillSince));
+            int st = player.getPlaybackState();
+            boolean meant = player.getPlayWhenReady() && (st == Player.STATE_BUFFERING || st == Player.STATE_READY || reopening);
+            keepAwake(IptvStore.keepAwake(player.isPlaying(), meant, stillSince == 0 ? 0 : android.os.SystemClock.elapsedRealtime() - stillSince));
             if (++n % 10 == 0 && player.isPlaying()) remember();
             if (sleepAt > 0 && System.currentTimeMillis() >= sleepAt) {
                 finish();

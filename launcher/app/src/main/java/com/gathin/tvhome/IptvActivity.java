@@ -293,7 +293,10 @@ public class IptvActivity extends Activity {
         tunedFromHome = false;
         if (returning) {
             returning = false;
-            if (current != null && root.getChildCount() > 0) redrawAfterPlayer();
+            // Not when this open tunes a home-screen channel: the player covers the screen at once, and a rebuild
+            // behind it (posters and all) only slows the tune.
+            boolean tuning = intent != null && intent.getBooleanExtra("tune", false);
+            if (current != null && root.getChildCount() > 0 && !tuning) redrawAfterPlayer();
         }
         testAccount(intent);
         open(intent);
@@ -573,7 +576,7 @@ public class IptvActivity extends Activity {
                 try {
                     got = Sports.load(getApplicationContext());
                 } catch (Exception e) {
-                    Log.w("Sports", "load failed: " + e);
+                    Log.w("Sports", "load failed: " + e.getClass().getSimpleName());
                     got = null;
                 }
                 final List<Sports.Game> games = got;
@@ -583,8 +586,9 @@ public class IptvActivity extends Activity {
                     if (games != null) {
                         java.util.Set<String> tracked = Sports.trackedIds(p, games);
                         for (Sports.Game g : games) {
-                            // Also a game past its listed start but not begun yet (a late kick-off), so its start is told.
-                            if (g.live() || Sports.aboutToStart(g.state, g.start, System.currentTimeMillis())) next[0] = 60_000L;
+                            // Also a game past its listed start but not begun yet (a late kick-off), so its start is told;
+                            // and one on whose score is stale (ESPN not answering): asked again soon, not in five minutes.
+                            if (g.playing() || Sports.aboutToStart(g.state, g.start, System.currentTimeMillis())) next[0] = 60_000L;
                             // A game that was tracked stays watched until its end, so its Final is told.
                             if (!tracked.contains(g.id) && !(g.done() && alertSeen.containsKey(g.id))) {
                                 alertSeen.remove(g.id);
@@ -601,7 +605,7 @@ public class IptvActivity extends Activity {
                     try {
                         gotBig = Sports.loadBig(getApplicationContext());
                     } catch (Exception e) {
-                        Log.w("Sports", "big load failed: " + e);
+                        Log.w("Sports", "big load failed: " + e.getClass().getSimpleName());
                     }
                 }
                 final List<Sports.Game> big = gotBig;
@@ -611,7 +615,7 @@ public class IptvActivity extends Activity {
                     if (big != null) {
                         // A big-league game on now, with Home showing: its score on the last row a minute old at most
                         // (its board is read again only then).
-                        if (tab == HOME && stack.isEmpty()) for (Sports.Game g : big) if (g.live()) next[0] = 60_000L;
+                        if (tab == HOME && stack.isEmpty()) for (Sports.Game g : big) if (g.playing()) next[0] = 60_000L;
                         showBig(big);
                     }
                     main.postDelayed(again, next[0]);

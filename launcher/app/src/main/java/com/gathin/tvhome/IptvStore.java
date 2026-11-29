@@ -163,7 +163,21 @@ final class IptvStore {
 
     /** True while the player should keep the screen on: playing, or stopped for less than AWAKE_GRACE_MS. */
     static boolean keepAwake(boolean playing, long stillForMs) {
-        return playing || stillForMs < AWAKE_GRACE_MS;
+        return keepAwake(playing, false, stillForMs);
+    }
+
+    /**
+     * How long a stream meant to play may sit still and keep the TV awake: freeze detection (up to 25 s) and two
+     * reconnects take about a minute and a half; past this it has given up and shows "OK: try again".
+     */
+    static final long STALL_AWAKE_MS = 180_000;
+
+    /**
+     * As above, and `meant` (asked to play: buffering, ready or reopening) keeps it awake through a stalled live
+     * stream's freeze detection and reconnects, which outlast the 30 s grace. Paused, ended or failed, it is not meant.
+     */
+    static boolean keepAwake(boolean playing, boolean meant, long stillForMs) {
+        return playing || stillForMs < AWAKE_GRACE_MS || meant && stillForMs < STALL_AWAKE_MS;
     }
 
     /** The next episode may be (re)marked "Up next": nothing is known of it yet, or it is "Up next" already. */

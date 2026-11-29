@@ -153,7 +153,8 @@ final class Xtream {
             account++;                   // a refresh under way sees this and keeps nothing more of the old account
             running = busy;
         }
-        prefs(c).edit().remove("at0").remove("at1").remove("at2").remove("n0").remove("n1").remove("n2").apply();
+        prefs(c).edit().remove("at0").remove("at1").remove("at2").remove("n0").remove("n1").remove("n2")
+                .remove("z0").remove("z1").remove("z2").apply();
         // A refresh saving a library holds the database for many seconds, and sign out is pressed on the screen:
         // emptying it here froze the screen until then. That refresh empties it instead, as it stops.
         if (!running) IptvDb.get(c).clear();
@@ -191,9 +192,39 @@ final class Xtream {
         return prefs(c).getLong("at" + kind, 0);
     }
 
-    /** True when the last fetch of a library found it empty at the provider (an account with no series, say). */
+    /**
+     * True when the last fetch of a library found it empty at the provider (an account with no series, say), within
+     * the last EMPTY_TRUST_MS: after that the empty library counts as never fetched, in case the provider was only
+     * briefly answering with nothing.
+     */
     static boolean emptyAtProvider(Context c, int kind) {
-        return prefs(c).getInt("n" + kind, -1) == 0;
+        return emptyStillTrusted(prefs(c).getInt("n" + kind, -1), fetchedAt(c, kind), System.currentTimeMillis());
+    }
+
+    static final long EMPTY_TRUST_MS = 12 * 3600_000L;
+
+    static boolean emptyStillTrusted(int n, long fetchedAt, long now) {
+        return n == 0 && now - fetchedAt < EMPTY_TRUST_MS;
+    }
+
+    /**
+     * An empty answer for a library that has titles is believed only when the refresh before also got one: a
+     * provider answering "[]" for a moment used to wipe Movies or Series and hide them for days.
+     */
+    static boolean trustEmpty(int before, int emptyAnswersBefore) {
+        return before == 0 || emptyAnswersBefore >= 1;
+    }
+
+    /** True when a saved reply is an empty list ("[]", maybe with spaces). */
+    private static boolean emptyReply(File f) {
+        if (f.length() > 64) return false;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] b = new byte[(int) f.length()];
+            int got = in.read(b);
+            return new String(b, 0, Math.max(0, got), "UTF-8").replaceAll("\\s+", "").equals("[]");
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** How many days old the lists may get before they are fetched again by themselves; 0 means never. */
@@ -248,6 +279,12 @@ final class Xtream {
                         progress = base + 0.4f / 3f;
                         if (account != mine) break;
                         int before = IptvDb.get(c).count(k);
+                        boolean empty = emptyReply(list);
+                        if (empty && !trustEmpty(before, prefs(c).getInt("z" + k, 0))) {
+                            prefs(c).edit().putInt("z" + k, 1).apply();
+                            throw new java.io.IOException("empty list, not believed yet");
+                        }
+                        prefs(c).edit().putInt("z" + k, empty ? 1 : 0).apply();
                         final int expect = Math.max(1, before > 0 ? before : (int) (list.length() / 600));
                         int n = IptvDb.get(c).replace(k, cat, list, count -> progress = base + (0.4f + 0.6f * Math.min(1f, count / (float) expect)) / 3f);
                         synchronized (LOCK) {
