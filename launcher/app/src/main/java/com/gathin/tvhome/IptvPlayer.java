@@ -35,6 +35,7 @@ import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 
@@ -181,8 +182,12 @@ public class IptvPlayer extends Activity implements Player.Listener {
         root.addView(skipLine, skl);
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
                 .setUserAgent("Mozilla/5.0 (Linux; Android 7.1) tvhome-iptv").setConnectTimeoutMs(15000).setReadTimeoutMs(20000);
+        // The stick has 1.5 GB and the app one heap of 192 MB shared with IPTV's posters: left to itself the player
+        // buffers up to about 144 MB of a 4K or high-bitrate film and runs out of memory. 40 MB is still over ten
+        // seconds of a 25 Mbps stream; ordinary streams keep their full 50 seconds.
         player = new ExoPlayer.Builder(this)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(this).setDataSourceFactory(new DefaultDataSource.Factory(this, http)))
+                .setLoadControl(new DefaultLoadControl.Builder().setTargetBufferBytes(IptvStore.BUFFER_BYTES).build())
                 .build();
         player.setVideoSurfaceView(surface);
         player.addListener(this);
@@ -266,6 +271,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         title = text("", 26, 0xFFFFFFFF);
         title.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
         title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);      // a long name ends in "…", not mid-letter
         t.addView(title);
         sub = text("", 14, 0xD9FFFFFF);
         sub.setPadding(0, px(4), 0, 0);
@@ -781,7 +787,8 @@ public class IptvPlayer extends Activity implements Player.Listener {
             int st = player.getPlaybackState();
             boolean meant = player.getPlayWhenReady() && (st == Player.STATE_BUFFERING || st == Player.STATE_READY || reopening);
             keepAwake(IptvStore.keepAwake(player.isPlaying(), meant, stillSince == 0 ? 0 : android.os.SystemClock.elapsedRealtime() - stillSince));
-            if (++n % 10 == 0 && player.isPlaying()) remember();
+            // Every 30 seconds (and on leaving, in onPause): each save rewrites the profile's whole settings file.
+            if (++n % IptvStore.REMEMBER_TICKS == 0 && player.isPlaying()) remember();
             if (sleepAt > 0 && System.currentTimeMillis() >= sleepAt) {
                 finish();
                 return;
@@ -924,6 +931,8 @@ public class IptvPlayer extends Activity implements Player.Listener {
         android.content.SharedPreferences store = Profiles.prefs(this);
         boolean allowed = Xtream.connections(this) >= 2 ? store.getBoolean("iptv_previews", true) : store.getBoolean("iptv_previews_try", false);
         if (noPreviews || now.live || now.url.contains(".m3u8") || !allowed) return;
+        // Android 7 hands back each frame at full size: one 4K frame is 16-33 MB on the heap the player needs.
+        if (!IptvStore.previewFits(size.width, size.height)) return;
         wantFrame = ms;
         final String url = now.url;
         thumbs.execute(() -> {
@@ -1037,6 +1046,12 @@ public class IptvPlayer extends Activity implements Player.Listener {
                 if (first) closePanels();
                 return true;
             }
+            // The channel list moves one row itself: on Android 7 the ScrollView's own focus search overflows over a
+            // long list (rows more than ~12,800 px apart), slides the list and loses the selection.
+            if (channels != null && (key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN)) {
+                if (down) moveChannel(key == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1);
+                return true;
+            }
             return super.dispatchKeyEvent(e);
         }
         if (nextCard.getVisibility() == View.VISIBLE) {
@@ -1075,11 +1090,26 @@ public class IptvPlayer extends Activity implements Player.Listener {
                     }
                 }
                 return true;
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                // A separate Play or Pause key (a TV remote over HDMI, a voice command) does only what it says:
+                // Pause never starts a paused film, and neither opens the channel list.
+                if (!first) return true;
+                boolean play = key == KeyEvent.KEYCODE_MEDIA_PLAY;
+                if (play && status.getVisibility() == View.VISIBLE && status.getText().toString().contains("try again")) {
+                    retries = 0;
+                    triedAlt = false;
+                    open(now.url);
+                    return true;
+                }
+                if (scrubbing) commitScrub();
+                if (play) player.play();
+                else player.pause();
+                showControls(true);
+                return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-            case KeyEvent.KEYCODE_MEDIA_PLAY:
-            case KeyEvent.KEYCODE_MEDIA_PAUSE:
                 if (!first) return true;
                 // OK: first the next-episode card (above), then the prompt line, then play and pause.
                 if (skipLine != null && skipLine.getVisibility() == View.VISIBLE && skips != null
@@ -1190,6 +1220,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         }
         sheet = null;
         channels = null;
+        channelRows.clear();
         showControls(true);
     }
 
@@ -1249,12 +1280,13 @@ public class IptvPlayer extends Activity implements Player.Listener {
 
     /** Audio, subtitles, picture, speed, timer: everything about how this is playing, in one sheet. */
     private void showSheet() {
-        final CharSequence was = sheet != null && sheet.findFocus() instanceof LinearLayout
-                ? ((TextView) ((LinearLayout) sheet.findFocus()).getChildAt(0)).getText() : null;
+        // Each row has a fixed name (its tag): the words can repeat ("Off", "Normal") or change with the choice.
+        final Object was = sheet != null && sheet.findFocus() != null ? sheet.findFocus().getTag() : null;
+        final boolean redrawn = sheet != null && sheet.findFocus() != null;     // drawn again in place, no slide
         if (sheet != null) root.removeView(sheet);
         channels = null;
         sheet = panel(true, "Options");
-        if (was != null) sheet.setTranslationX(0f);
+        if (redrawn) sheet.setTranslationX(0f);
         LinearLayout body = listIn(sheet);
         View first = null, again = null;
         Tracks tracks = player.getCurrentTracks();
@@ -1262,17 +1294,17 @@ public class IptvPlayer extends Activity implements Player.Listener {
         if (now.live) {
             label(body, "CHANNEL");
             final boolean fav = IptvStore.favourite(this, now.key);
-            row(body, fav ? "♥  Favourite" : "♡  Add to favourites", fav, () -> {
+            tag("fav", row(body, fav ? "♥  Favourite" : "♡  Add to favourites", fav, () -> {
                 boolean on = IptvStore.toggleFavourite(this, now.key);
                 flash(now.title + (on ? " added to favourites" : " removed from favourites"));
                 showSheet();
-            });
+            }));
             final boolean home = HomeChannels.has(this, now.key);
-            row(body, home ? "On the home screen" : "Add to the home screen", home, () -> {
+            tag("home", row(body, home ? "On the home screen" : "Add to the home screen", home, () -> {
                 boolean on = HomeChannels.toggle(this, now.key, now.title, now.icon);
                 flash(HomeChannels.shortName(now.title) + (on ? " is on the home screen now" : " taken off the home screen"));
                 showSheet();
-            });
+            }));
         }
 
         for (final int type : new int[]{C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT}) {
@@ -1290,12 +1322,12 @@ public class IptvPlayer extends Activity implements Player.Listener {
             label(body, text ? "SUBTITLES" : "AUDIO");
             if (text) {
                 final boolean off = !anySelected;
-                View v = row(body, "Off", off, () -> {
+                View v = tag("sub:off", row(body, "Off", off, () -> {
                     player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build());
                     keepChoice(C.TRACK_TYPE_TEXT, "", -1);
                     subtitles.setText("");
                     main.postDelayed(resheet, 250);
-                });
+                }));
                 if (first == null) first = v;
                 if (found.isEmpty()) {
                     TextView none = text("This stream carries no subtitles.", 12, 0x99FFFFFF);
@@ -1304,78 +1336,78 @@ public class IptvPlayer extends Activity implements Player.Listener {
                 }
                 // Films and episodes: subtitles from OpenSubtitles. One found before is already among the tracks; the
                 // row stays so a wrong one can be replaced.
-                if (!now.live) row(body, (OpenSubs.saved(this, now.key) != null ? "Find other subtitles" : "Find subtitles")
-                        + "   \u00B7   OpenSubtitles", false, this::findSubtitles);
+                if (!now.live) tag("sub:find", row(body, (OpenSubs.saved(this, now.key) != null ? "Find other subtitles" : "Find subtitles")
+                        + "   \u00B7   OpenSubtitles", false, this::findSubtitles));
             }
             int n = 0;
             for (final Object[] f : found) {
                 final Tracks.Group g = (Tracks.Group) f[0];
                 final int i = (Integer) f[1];
                 final int place = n;
-                View v = row(body, trackName(g.getTrackFormat(i), ++n, text), g.isTrackSelected(i), () -> {
+                View v = tag((text ? "sub:" : "audio:") + place, row(body, trackName(g.getTrackFormat(i), ++n, text), g.isTrackSelected(i), () -> {
                     keepChoice(type, langOf(g.getTrackFormat(i)), place);
                     player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(type, false)
                             .setOverrideForType(new TrackSelectionOverride(g.getMediaTrackGroup(), i)).build());
                     main.postDelayed(resheet, 250);
-                });
+                }));
                 if (first == null) first = v;
                 any = true;
             }
             if (text && !found.isEmpty()) {
                 final String[] sizes = {"Small", "Medium", "Large"};
-                row(body, "Size   ·   " + sizes[subSize], false, () -> {
+                tag("sub:size", row(body, "Size   ·   " + sizes[subSize], false, () -> {
                     subSize = (subSize + 1) % 3;
                     subtitles.setTextSize(TypedValue.COMPLEX_UNIT_SP, new int[]{17, 22, 28}[subSize]);
                     showSheet();
-                });
+                }));
             }
         }
         // Sound: a few shapes of the stick's own equaliser, and a boost for quiet streams.
         label(body, "SOUND");
         for (int i = 0; i < SOUNDS.length; i++) {
             final int at = i;
-            row(body, SOUNDS[i], sound == i, () -> {
+            tag("sound:" + i, row(body, SOUNDS[i], sound == i, () -> {
                 setSound(at);
                 showSheet();
-            });
+            }));
         }
         label(body, "PICTURE");
         final String[] shapes = {"Fit the screen", "Fill the screen", "Stretch"};
         for (int i = 0; i < shapes.length; i++) {
             final int a = i;
-            View v = row(body, shapes[i], aspect == i, () -> {
+            View v = tag("picture:" + i, row(body, shapes[i], aspect == i, () -> {
                 aspect = a;
                 fit();
                 showSheet();
-            });
+            }));
             if (first == null) first = v;
         }
         if (!now.live) {
             label(body, "SPEED");
             final float[] speeds = {0.75f, 1f, 1.25f, 1.5f};
             for (final float s : speeds) {
-                row(body, s == 1f ? "Normal" : s + "×", speed == s, () -> {
+                tag("speed:" + s, row(body, s == 1f ? "Normal" : s + "×", speed == s, () -> {
                     speed = s;
                     player.setPlaybackSpeed(s);
                     showSheet();
-                });
+                }));
             }
         }
         label(body, "TIMER");
         final int[] mins = {0, 30, 60, 90};
         int left = sleepAt == 0 ? 0 : (int) Math.max(1, (sleepAt - System.currentTimeMillis()) / 60000);
         for (final int m : mins) {
-            row(body, m == 0 ? "Off" : "Stop in " + m + " minutes", m == 0 ? sleepAt == 0 && !stopAfter : left > m - 30 && left <= m && sleepAt > 0, () -> {
+            tag("timer:" + m, row(body, m == 0 ? "Off" : "Stop in " + m + " minutes", m == 0 ? sleepAt == 0 && !stopAfter : left > m - 30 && left <= m && sleepAt > 0, () -> {
                 sleepAt = m == 0 ? 0 : System.currentTimeMillis() + m * 60000L;
                 if (m == 0) stopAfter = false;
                 showSheet();
-            });
+            }));
         }
         if (!now.live) {
-            row(body, index + 1 < queue.size() ? "Stop after this episode" : "Stop at the end", stopAfter, () -> {
+            tag("stopafter", row(body, index + 1 < queue.size() ? "Stop after this episode" : "Stop at the end", stopAfter, () -> {
                 stopAfter = !stopAfter;
                 showSheet();
-            });
+            }));
             if (index + 1 < queue.size()) {
                 label(body, "EPISODES");
                 row(body, "Next   ·   " + queue.get(index + 1).sub, false, () -> {
@@ -1396,14 +1428,17 @@ public class IptvPlayer extends Activity implements Player.Listener {
         }
         // After a choice the sheet is rebuilt: focus returns to the same row.
         if (was != null) {
-            for (int i = 0; i < body.getChildCount(); i++) {
-                View v = body.getChildAt(i);
-                if (v instanceof LinearLayout && ((TextView) ((LinearLayout) v).getChildAt(0)).getText().toString().split("   ")[0]
-                        .equals(was.toString().split("   ")[0])) again = v;
-            }
+            for (int i = 0; i < body.getChildCount() && again == null; i++)
+                if (was.equals(body.getChildAt(i).getTag())) again = body.getChildAt(i);
         }
         final View focus = again != null ? again : first;
         if (focus != null) focus.requestFocus();
+    }
+
+    /** Gives a sheet row its fixed name, so the selector finds it again when the sheet is drawn anew. */
+    private static View tag(String name, View row) {
+        row.setTag(name);
+        return row;
     }
 
     private static final String[] SOUNDS = {"Normal", "Clear voices", "More bass", "Night: quiet and even", "Louder"};
@@ -1480,6 +1515,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         channels = panel(false, "Channels");
         LinearLayout body = listIn(channels);
         View here = null;
+        channelRows.clear();
         for (int i = 0; i < queue.size(); i++) {
             final int at = i;
             Entry e = queue.get(i);
@@ -1487,10 +1523,25 @@ public class IptvPlayer extends Activity implements Player.Listener {
                 closePanels();
                 if (at != index) play(at);
             });
+            channelRows.add(v);
             if (i == index) here = v;
         }
         final View focus = here;
         if (focus != null) focus.post(focus::requestFocus);
+    }
+
+    /** The channel list's rows, in order, so Up and Down can step by place (see dispatchKeyEvent). */
+    private final List<View> channelRows = new ArrayList<>();
+
+    /**
+     * One row up or down the channel list, staying put at either end. The ScrollView brings a newly focused row
+     * into view itself (requestChildFocus), however far down the list it is.
+     */
+    private void moveChannel(int by) {
+        if (channels == null || channelRows.isEmpty()) return;
+        int at = channelRows.indexOf(channels.findFocus());
+        int to = at < 0 ? Math.max(0, Math.min(channelRows.size() - 1, index)) : IptvStore.stepRow(at, by, channelRows.size());
+        if (to != at) channelRows.get(to).requestFocus();
     }
 
     // ---- coming and going ------------------------------------------------------------------------------
