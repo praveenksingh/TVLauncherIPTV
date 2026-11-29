@@ -42,6 +42,14 @@ final class Profiles {
         return ALL[0];
     }
 
+    /**
+     * Whether the profile `id` (read with current() when a background refresh began) is still the active one. A
+     * refresh that finishes after a switch must drop what it got: it belongs to the profile that was left.
+     */
+    static boolean still(Context c, String id) {
+        return current(c)[0].equals(id);
+    }
+
     static boolean kid(Context c) {
         return "1".equals(current(c)[2]);
     }

@@ -157,13 +157,15 @@ final class Weather {
         // Weather saved by an older version lacks tomorrow, the sun and the air: it is fetched again at once.
         if (!force && System.currentTimeMillis() - prefs().getLong("wx_at2", 0) < MAX_AGE_MS && prefs().contains("wx_rise")) return;
         fetching = true;
+        // One profile's settings from start to end: a profile switch meanwhile cannot mix its place into them.
+        final SharedPreferences p = prefs();
         Ui.work(() -> {
             try {
-                if ("auto".equals(prefs().getString("loc_mode", "auto"))) locate();
-                SharedPreferences.Editor e = prefs().edit();
-                fetchWeather(e);
+                if ("auto".equals(p.getString("loc_mode", "auto"))) locate(p);
+                SharedPreferences.Editor e = p.edit();
+                fetchWeather(p, e);
                 e.putLong("wx_at2", System.currentTimeMillis()).apply();
-                fetchAir();
+                fetchAir(p);
             } catch (Exception ex) {
                 Log.w(TAG, "weather fetch failed: " + ex);
             } finally {
@@ -183,11 +185,11 @@ final class Weather {
     // ---- place -----------------------------------------------------------------------------------
 
     /** Automatic place: the approximate city of this internet connection. Keeps the saved place on failure. */
-    private void locate() {
+    private void locate(SharedPreferences p) {
         try {
             JSONObject j = new JSONObject(get("https://ipwho.is/"));
             if (!j.optBoolean("success", false)) return;
-            prefs().edit().putString("loc_lat", String.valueOf(j.getDouble("latitude")))
+            p.edit().putString("loc_lat", String.valueOf(j.getDouble("latitude")))
                     .putString("loc_lon", String.valueOf(j.getDouble("longitude")))
                     .putString("loc_name", j.optString("city", "Here")).commit();
         } catch (Exception ex) {
@@ -230,8 +232,7 @@ final class Weather {
         return !"celsius".equalsIgnoreCase(activity.getString(R.string.weather_unit).trim());
     }
 
-    private void fetchWeather(SharedPreferences.Editor e) throws Exception {
-        SharedPreferences p = prefs();
+    private void fetchWeather(SharedPreferences p, SharedPreferences.Editor e) throws Exception {
         JSONObject j = new JSONObject(get("https://api.open-meteo.com/v1/forecast?latitude=" + p.getString("loc_lat", "0")
                 + "&longitude=" + p.getString("loc_lon", "0")
                 + "&current=temperature_2m,weather_code,is_day"
@@ -240,6 +241,11 @@ final class Weather {
                 + "&forecast_days=5&timezone=auto&temperature_unit=" + (fahrenheit() ? "fahrenheit" : "celsius")));
         long offsetMs = j.optLong("utc_offset_seconds", 0) * 1000L;
         e.putLong("wx_off", offsetMs);                 // the place's own clock, for the rain words
+        // And its time zone by name ("America/New_York"), whose rules know the clock changes: the offset is only
+        // right until the next one, and the rain hour can be a day ahead.
+        String tz = j.optString("timezone", "");
+        e.putString("wx_tz", tz);
+        TimeZone zone = zoneOf(tz, offsetMs);
         JSONObject cur = j.getJSONObject("current"), daily = j.getJSONObject("daily"), hourly = j.getJSONObject("hourly");
         JSONArray times = hourly.getJSONArray("time"), codes = hourly.getJSONArray("weather_code"),
                 prob = hourly.getJSONArray("precipitation_probability"), temps = hourly.getJSONArray("temperature_2m"),
@@ -271,7 +277,7 @@ final class Weather {
             // The first hour in the next day with rain, snow or storms likely: one finding, used by the home line,
             // the hourly strip and the Daily Brief. Saved as kind, the hour's time (ms), its chance.
             int k = rainStart(kinds, probs, i, 24);
-            if (k >= 0) rain = kinds[k] + "," + (localMs(times.getString(k)) - offsetMs) + "," + probs[k];
+            if (k >= 0) rain = kinds[k] + "," + placeMs(times.getString(k), zone) + "," + probs[k];
             break;
         }
         e.putString("wx_hours", hs.toString()).putString("wx_rain", rain).remove("wx_alert");
@@ -315,8 +321,7 @@ final class Weather {
 
     /** "2026-11-25T17:32" -> "5:32 PM" (":00" dropped). */
     /** Air quality now (US AQI), from Open-Meteo's free air-quality service. Kept as it was on failure. */
-    private void fetchAir() {
-        SharedPreferences p = prefs();
+    private void fetchAir(SharedPreferences p) {
         try {
             JSONObject j = new JSONObject(get("https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + p.getString("loc_lat", "0")
                     + "&longitude=" + p.getString("loc_lon", "0") + "&current=us_aqi"));
@@ -349,11 +354,23 @@ final class Weather {
         return aqi <= 50 ? 0xFF4CD27A : aqi <= 100 ? 0xFFFFD60A : aqi <= 150 ? 0xFFFF9F0A : aqi <= 200 ? 0xFFFF453A : 0xFFBF5AF2;
     }
 
-    /** "2026-11-27T21:00" read as if it were UTC (the caller takes the place's offset off). */
-    private static long localMs(String iso) throws Exception {
+    /** "2026-11-27T21:00", a time on the place's clock, as ms. */
+    static long placeMs(String iso, TimeZone zone) throws Exception {
         SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US);
-        f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        f.setTimeZone(zone);
         return f.parse(iso).getTime();
+    }
+
+    /**
+     * The place's time zone: by its name when the forecast gave one Android knows, else the fixed offset it gave
+     * (right until the place's next clock change).
+     */
+    static TimeZone zoneOf(String name, long offsetMs) {
+        if (name != null && !name.isEmpty()) {
+            TimeZone z = TimeZone.getTimeZone(name);
+            if (z.getID().equals(name)) return z;           // an unknown name comes back as "GMT"
+        }
+        return new java.util.SimpleTimeZone((int) offsetMs, "place");
     }
 
     private static String clock(String iso) {
@@ -415,7 +432,7 @@ final class Weather {
     /** The weather place's own time zone (the forecast's hours are the place's, wherever the stick is). */
     TimeZone placeZone() {
         if (!prefs().contains("wx_off")) return TimeZone.getDefault();
-        return new java.util.SimpleTimeZone((int) prefs().getLong("wx_off", 0), "place");
+        return zoneOf(prefs().getString("wx_tz", ""), prefs().getLong("wx_off", 0));
     }
 
     /** "9 PM" at the weather place. */

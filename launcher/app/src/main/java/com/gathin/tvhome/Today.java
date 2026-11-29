@@ -3905,6 +3905,8 @@ final class Today {
         Charts.update(a, force);                 // checks for itself that the Movies page is on
         if (fetching || !enabled(p)) return;
         if (!force && System.currentTimeMillis() - fetchedAt < MAX_AGE_MS) return;
+        // Every feed failed last time: tried again after a few minutes, not at once and not an hour later.
+        if (!force && System.currentTimeMillis() < p.getLong("news_retry_at", 0)) return;
         final List<String[]> feeds = new ArrayList<>();
         for (String[] src : sourcesOn(p)) {
             boolean dup = false;
@@ -3919,7 +3921,9 @@ final class Today {
         if (feeds.isEmpty()) return;
         fetching = true;
         if (a.today != null) a.today.showStatus();
-        final int[] left = {feeds.size()};
+        // The profile these headlines are for: after a switch they are dropped, not shown or saved as the new one's.
+        final String who = Profiles.current(a)[0];
+        final int[] left = {feeds.size()}, came = {0};
         ExecutorService pool = Executors.newFixedThreadPool(4);
         for (String[] src : feeds) {
             pool.execute(() -> {
@@ -3935,10 +3939,20 @@ final class Today {
                 }
                 final List<Headline> got = items;
                 a.runOnUiThread(() -> {
-                    if (got != null) cache.put(src[1], got);
-                    else if (!cache.containsKey(src[1])) cache.put(src[1], new ArrayList<>());
+                    boolean mine = Profiles.still(a, who);
+                    if (mine && got != null) {
+                        cache.put(src[1], got);
+                        came[0]++;
+                    } else if (mine && !cache.containsKey(src[1])) cache.put(src[1], new ArrayList<>());
                     if (--left[0] > 0) return;
                     fetching = false;
+                    if (!mine) return;
+                    if (came[0] == 0) {
+                        // Nothing came (no network): the last real update's time stays, and a retry is due soon.
+                        a.prefs().edit().putLong("news_retry_at", System.currentTimeMillis() + 5 * 60_000L).apply();
+                        if (a.today != null) a.today.showStatus();
+                        return;
+                    }
                     fetchedAt = System.currentTimeMillis();
                     save(a);
                     if (a.today != null) a.today.render();

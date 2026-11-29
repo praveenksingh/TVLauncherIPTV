@@ -316,6 +316,13 @@ final class Charts {
     private static final Map<String, List<String[]>> cache = new HashMap<>();
     private static long fetchedAt;
     private static boolean fetching, restored;
+    /**
+     * Counts resets (a profile switch, an imported backup). A background refresh notes it when it begins and drops
+     * what it got if it has changed: those lists belong to the profile that was left, or to the settings replaced.
+     */
+    private static int generation;
+    /** Counts recommendation refreshes, so the hourly update does not put back an older list over a newer one. */
+    private static int picksGen;
 
     private Charts() {
     }
@@ -408,6 +415,24 @@ final class Charts {
         cache.clear();
         fetchedAt = 0;
         restored = false;
+        generation++;
+        fetching = false;             // the refresh under way is dropped; the new profile's may start at once
+    }
+
+    /** True when a refresh begun under profile `who` at `gen` may store what it got (see generation). */
+    private static boolean stillFor(MainActivity a, String who, int gen) {
+        return gen == generation && Profiles.still(a, who);
+    }
+
+    /**
+     * The recommendations without anything marked since they were worked out (a list computed just before a title
+     * was marked watched would bring it back).
+     */
+    private static List<String[]> unmarked(SharedPreferences p, List<String[]> titles) {
+        if (titles == null) return null;
+        List<String[]> kept = new ArrayList<>();
+        for (String[] t : titles) if (Library.flags(p, t[3]) == 0) kept.add(t);
+        return kept;
     }
 
     static boolean countryOn(SharedPreferences p, int c) {
@@ -438,6 +463,8 @@ final class Charts {
         if (fetching || !anyOn(p) || !Today.moviesOn(p)) return;
         if (!force && System.currentTimeMillis() - fetchedAt < MAX_AGE_MS) return;
         fetching = true;
+        final String who = Profiles.current(a)[0];
+        final int gen = generation, picksWere = picksGen;
         Ui.work(() -> {
             final Map<String, List<String[]>> got = new HashMap<>();
             for (int c = 0; c < COUNTRIES.length; c++) {
@@ -464,7 +491,13 @@ final class Charts {
                 Log.w(TAG, "episode check failed: " + e);
             }
             a.runOnUiThread(() -> {
+                if (gen != generation) return;            // a reset came meanwhile: these lists are not this profile's
                 fetching = false;
+                if (!Profiles.still(a, who)) return;
+                // Recommendations refreshed after a mark while this ran are newer: they stay. Else these, less
+                // anything marked meanwhile.
+                if (picksGen != picksWere) got.remove(PICKS);
+                else if (got.containsKey(PICKS)) got.put(PICKS, unmarked(p, got.get(PICKS)));
                 if (!got.isEmpty()) {
                     cache.putAll(got);
                     fetchedAt = System.currentTimeMillis();
@@ -558,11 +591,9 @@ final class Charts {
         // At once: anything the viewer has just marked leaves the recommendations, without waiting for the
         // network. The fresh list (with a new title in its place) follows a moment later.
         List<String[]> now = cache.get(PICKS);
-        if (now != null) {
-            List<String[]> kept = new ArrayList<>();
-            for (String[] t : now) if (Library.flags(p, t[3]) == 0) kept.add(t);
-            cache.put(PICKS, kept);
-        }
+        if (now != null) cache.put(PICKS, unmarked(p, now));
+        final String who = Profiles.current(a)[0];
+        final int gen = generation, mine = ++picksGen;
         Ui.work(() -> {
             final Map<String, List<String[]>> got = new HashMap<>();
             try {
@@ -571,6 +602,8 @@ final class Charts {
                 Log.w(TAG, "recommendations failed: " + e);
             }
             a.runOnUiThread(() -> {
+                if (!stillFor(a, who, gen) || mine != picksGen) return;   // another profile's, or a newer one is coming
+                if (got.containsKey(PICKS)) got.put(PICKS, unmarked(p, got.get(PICKS)));
                 cache.putAll(got);
                 save(p);
                 if (a.today != null) a.today.render();
@@ -972,6 +1005,8 @@ final class Charts {
     /** Refetches the titles from followed people in the background (after following or unfollowing someone). */
     static void refreshPeople(final MainActivity a) {
         final SharedPreferences p = a.prefs();
+        final String who = Profiles.current(a)[0];
+        final int gen = generation;
         Ui.work(() -> {
             final Map<String, List<String[]>> got = new HashMap<>();
             try {
@@ -980,6 +1015,7 @@ final class Charts {
                 Log.w(TAG, "people failed: " + e);
             }
             a.runOnUiThread(() -> {
+                if (!stillFor(a, who, gen)) return;        // begun under another profile: its titles are dropped
                 cache.putAll(got);
                 save(p);
                 if (a.today != null) a.today.render();

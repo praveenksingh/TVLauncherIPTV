@@ -23,17 +23,25 @@ final class Library {
      * not), when first marked (ms), leading people (names joined by "|"), minutes, IMDb score}. Newest last.
      */
     private static JSONObject all;
+    /**
+     * The settings file `all` was read from. Each profile has its own file (one object per file in the app), so a
+     * caller with another profile's settings (a refresh begun before a profile switch) reads that profile's lists
+     * afresh instead of getting, or saving over, the ones in memory.
+     */
+    private static SharedPreferences allOf;
 
     private Library() {
     }
 
     /** Another profile is now active: its lists are read afresh. */
-    static void reset() {
+    static synchronized void reset() {
         all = null;
+        allOf = null;
     }
 
-    private static JSONObject load(SharedPreferences p) {
-        if (all == null) {
+    private static synchronized JSONObject load(SharedPreferences p) {
+        if (all == null || allOf != p) {
+            allOf = p;
             try {
                 all = new JSONObject(p.getString("library", "{}"));
             } catch (Exception e) {
