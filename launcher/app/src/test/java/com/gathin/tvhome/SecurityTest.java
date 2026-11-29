@@ -146,8 +146,8 @@ public class SecurityTest {
 
     @Test
     public void httpsIsTriedFirstAndHttpOnlyAfter() {
-        assertEquals(Arrays.asList("https://example.com:8080", "http://example.com:8080"), Xtream.tries("example.com:8080/"));
-        assertEquals(Arrays.asList("https://example.com", "http://example.com"), Xtream.tries("http://example.com/player_api.php"));
+        assertEquals(Arrays.asList("http://example.com:8080"), Xtream.tries("example.com:8080/"));
+        assertEquals(Arrays.asList("http://example.com"), Xtream.tries("http://example.com/player_api.php"));
         assertEquals(Arrays.asList("https://example.com"), Xtream.tries("https://example.com"));
         assertTrue(Xtream.tries("  ").isEmpty());
         assertTrue(Xtream.sameServer("https://a.tv:8080", "http://A.tv:8080"));

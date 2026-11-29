@@ -118,19 +118,14 @@ final class Xtream {
     }
 
     /**
-     * The addresses to try for a server, in turn: the https:// one first (the password travels in every request),
-     * then, unless the owner typed https:// himself, the plain http:// one that most providers still use.
+     * The address to use for a server: exactly as the owner gave it (http:// when no scheme was typed, as before).
+     * Switching to https by itself was tried and taken out: some providers' https answers the API but not the
+     * streams, and nothing that works today may stop working. Typing https:// in the server field uses https.
      */
     static List<String> tries(String server) {
         String s = tidy(server);
         List<String> out = new ArrayList<>();
-        if (s.isEmpty()) return out;
-        if (s.regionMatches(true, 0, "https://", 0, 8)) {
-            out.add(s);
-            return out;
-        }
-        out.add("https://" + s.substring("http://".length()));
-        out.add(s);
+        if (!s.isEmpty()) out.add(s);
         return out;
     }
 
@@ -370,7 +365,6 @@ final class Xtream {
         final Context c = ctx.getApplicationContext();
         new Thread(() -> {
             try {
-                tryHttps(c);
                 noteOwner(c);
                 for (int k = 0; k < 3; k++) {
                     if (onlyMissing && fetchedAt(c, k) > 0) continue;
@@ -444,29 +438,6 @@ final class Xtream {
     /** The server address an https try was last made for, so a provider without https is asked only once. */
     private static final String TLS_TRIED = "tls_tried";
 
-    /**
-     * An account kept with an http:// address (signed in before https was tried, or a provider that had none then)
-     * is tried once over https; when the provider answers there and accepts the account, https is kept from now on.
-     */
-    private static void tryHttps(Context c) {
-        SharedPreferences p = prefs(c);
-        String server = p.getString("server", "");
-        if (!server.regionMatches(true, 0, "http://", 0, 7) || server.equals(p.getString(TLS_TRIED, ""))) return;
-        p.edit().putString(TLS_TRIED, server).apply();
-        String secure = otherScheme(server);
-        try {
-            JSONObject info = new JSONObject(text(api(secure, p.getString("user", ""), p.getString("pass", ""), null), 6000))
-                    .optJSONObject("user_info");
-            if (info == null || info.optInt("auth", 0) != 1) return;
-            synchronized (LOCK) {
-                // Only if the account was not changed meanwhile.
-                if (server.equals(p.getString("server", ""))) p.edit().putString("server", secure).putString(TLS_TRIED, secure).apply();
-            }
-            Log.i(TAG, "provider reached over https: kept");
-        } catch (Exception e) {
-            Log.i(TAG, "provider has no https: " + e.getClass().getSimpleName());
-        }
-    }
 
     /** A series' episodes, in season and episode order. Network call: off the main thread. */
     static List<Episode> episodes(Context c, String seriesId) throws Exception {
