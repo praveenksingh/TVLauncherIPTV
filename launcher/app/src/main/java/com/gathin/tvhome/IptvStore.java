@@ -44,6 +44,59 @@ final class IptvStore {
         return now;
     }
 
+    // ---- what OK and Menu do to a title or a channel, in words (no Android: tested on the computer) ----------
+
+    /** What pressing Favourite does now, as Encore's marks say it (Today.markLabel). */
+    static String favouriteLabel(boolean on) {
+        return on ? "Remove from favourites" : "Add to favourites";
+    }
+
+    /** What a press on Favourite did, for the notice. */
+    static String favouriteNotice(boolean on) {
+        return on ? "Added to your favourites" : "Removed from your favourites";
+    }
+
+    /** The quick menu's rows that are not a mark of Encore's (those are the Library flags, all above zero). */
+    static final int Q_PLAY = -1, Q_FAV = -2, Q_PAGE = -3, Q_EXTRA = -100;
+
+    /**
+     * The rows of the quick menu (Menu on a poster or a channel), in order: Play, the list's own extra rows (a
+     * Continue Watching card's "Remove from Continue Watching"), the favourite, then for a film or series
+     * Encore's marks and its page. A row is a Library flag, Q_PLAY, Q_FAV, Q_PAGE, or Q_EXTRA - i for extra i.
+     */
+    static List<Integer> quickOrder(boolean live, boolean play, int extras) {
+        List<Integer> out = new ArrayList<>();
+        if (play) out.add(Q_PLAY);
+        for (int i = 0; i < extras; i++) out.add(Q_EXTRA - i);
+        out.add(Q_FAV);
+        if (live) return out;
+        out.addAll(Today.markOrder(0));
+        out.add(Q_PAGE);
+        return out;
+    }
+
+    /** One quick-menu row's words for its state now: `flags` are Encore's marks on the title. */
+    static String quickWord(int row, String playWords, boolean favourite, int flags, List<String> extras) {
+        if (row == Q_PLAY) return playWords;
+        if (row == Q_FAV) return favouriteLabel(favourite);
+        if (row == Q_PAGE) return "Open its page";
+        if (row <= Q_EXTRA) return extras.get(Q_EXTRA - row);
+        return Today.markLabel(row, (flags & row) != 0);
+    }
+
+    /** What Play says in the quick menu: how much is left when a film was begun, "Up next" for a series' next one. */
+    static String playWords(Seen s, boolean live) {
+        if (live || s == null) return "Play";
+        if (s.pos == UP_NEXT) return "Play the next episode";
+        if (!s.finished() && s.pos > 30_000 && s.dur > 0) return "Resume  ·  " + IptvActivity.shortLeft(s.dur - s.pos) + " left";
+        return "Play";
+    }
+
+    /** A mark's notice (Today.markNotice), plus when marking it watched also took it out of Continue Watching. */
+    static String markNotice(int flag, int before, int after, boolean leftContinue) {
+        return Today.markNotice(flag, before, after) + (leftContinue ? "  ·  removed from Continue Watching" : "");
+    }
+
     // ---- where things were left ------------------------------------------------------------------------
 
     /** One thing that was played: enough to show it in Continue watching and to start it again. */

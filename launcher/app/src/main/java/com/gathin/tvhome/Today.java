@@ -192,6 +192,17 @@ final class Today {
     private final List<Object[]> backs = new ArrayList<>();
     /** What Menu does on a selected thing, where it does something of its own (else Menu opens Customize). */
     private final java.util.Map<View, Runnable> menuOn = new java.util.WeakHashMap<>();
+    /**
+     * Titles the viewer marked (watchlist, like, dislike, watched) since Encore was opened: they keep their places
+     * in every list, dimmed when the mark would take them out of it, until Encore is opened afresh. A mark used to
+     * redraw the page: a title just liked then also sat in the Liked row higher up and the selector went there, and
+     * one marked watched vanished from under the selector.
+     */
+    private final java.util.Set<String> markedHere = new java.util.HashSet<>();
+    /** What each of the viewer's own lists showed when last drawn (by its key), for markedHere. */
+    private final java.util.Map<String, List<String[]>> ownShown = new java.util.HashMap<>();
+    /** How each title's picture or line on the page shows its marks again in place (see remark). */
+    private final java.util.Map<View, Runnable> remarks = new java.util.WeakHashMap<>();
     /** Set for the next render: where to put focus and scroll ({-1, 0} for a page just opened). */
     private int[] place;
     /** While set, list rows are built without rank numbers (the viewer's own lists). */
@@ -414,6 +425,7 @@ final class Today {
             placeKey = (String) k[3];
         } else {
             expanded.clear();
+            forgetMarkedHere();
             detail = null;
             open = null;
             newsOpen = null;
@@ -512,6 +524,7 @@ final class Today {
             if (stage != null && stage.getVisibility() == View.VISIBLE) stageDim.setAlpha(Math.min(1f, y / (float) px(300)));
             View f = page == null ? null : page.findFocus();
             if (f != null) f.invalidate();           // lit glass shows what is behind it: redraw it as it moves
+            markSection(y);
         });
         // No fading edge: it makes the whole list be drawn into a second surface on every frame, which halved
         // the scrolling speed on this stick (measured: 32 ms a frame with it).
@@ -541,6 +554,7 @@ final class Today {
     void close() {
         closeQuick();
         if (page == null) return;
+        stopWarming();
         keepPlace();
         final View p = page;
         // The page lets go at once, not when its slide ends: keys pressed while it slides away used to go to the
@@ -684,7 +698,12 @@ final class Today {
     private static String keyOf(View v) {
         if (v == null) return null;
         Object t = v.getTag();
-        if (t instanceof String[] && ((String[]) t).length > 3) return "t:" + ((String[]) t)[3];
+        // A title by its id and the grid it is in: one just liked is also in the Liked row higher up, and the
+        // selector must stay in the row it was in, not go to the first of the two.
+        if (t instanceof String[] && ((String[]) t).length > 3) {
+            Object grid = v.getTag(R.id.still_id);
+            return "t:" + ((String[]) t)[3] + (grid instanceof String ? "@" + grid : "");
+        }
         if (t instanceof int[]) return "i:" + java.util.Arrays.toString((int[]) t);
         Object sym = v.getTag(R.id.stock_sym);
         if (sym != null) return "s:" + sym;
@@ -724,6 +743,7 @@ final class Today {
     boolean onKey(KeyEvent e) {
         if (quick != null) return quickKey(e);
         if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+        keyForWarm();
         // A key pressed: from now on only the viewer moves the selector. A place kept for the next drawing (from
         // Back, or from opening the page again) is dropped, so no later drawing can send the selector there.
         place = null;
@@ -794,7 +814,8 @@ final class Today {
                 }
                 // On a picture (or a title's line in a list): what can be done to it, without opening it.
                 if (e.getRepeatCount() == 0 && page != null && page.findFocus() != null && page.findFocus().getTag() instanceof String[]) {
-                    quickMenu((String[]) page.findFocus().getTag(), this::render);
+                    // A mark changes the picture's marks in place; the page is not drawn again (see remark).
+                    quickMenu((String[]) page.findFocus().getTag(), null);
                     break;
                 }
                 if (e.getRepeatCount() == 0) {
@@ -816,6 +837,10 @@ final class Today {
         if (page == null) return;
         int y = scroll.getScrollY(), focusAt = items.indexOf(page.findFocus());
         String wantKey = keyOf(page.findFocus());
+        // How far down the screen the selected thing is: drawn again, it stays at that height even when something
+        // above it grew or shrank (a title joined the Liked row), so the page does not shift under the selector.
+        int topWas = topInScroll(page.findFocus());
+        int anchor = topWas == Integer.MIN_VALUE ? Integer.MIN_VALUE : topWas - y;
         // The page as it is now, so the selected thing (or, if it is gone, its nearest neighbour) is found again.
         List<String> oldKeys = keysOf(items);
         // An "All" card just pressed is gone from the new page: the selector stays where it was, on the title that
@@ -824,6 +849,7 @@ final class Today {
         if (stayInPlace) {
             wantKey = null;
             oldKeys = null;                      // the same place in the page, not a neighbour of the card
+            anchor = Integer.MIN_VALUE;
         }
         stayInPlace = false;
         if (place != null) {
@@ -831,11 +857,14 @@ final class Today {
             y = place[1];
             wantKey = placeKey;
             oldKeys = null;                      // a place on another page: only its key and index are known
+            anchor = Integer.MIN_VALUE;
             place = null;
             placeKey = null;
         }
         boolean sheetUp = a.sheet != null && a.sheet.isOpen();     // a redraw under the sheet must not take its focus
         items.clear();
+        remarks.clear();
+        barPills.clear();
         forgetPictures(body);
         body.removeAllViews();
         pinned.removeAllViews();
@@ -862,11 +891,14 @@ final class Today {
         wayHint();
         // Focus stays where it was; on a page just opened it starts on the first title (or the first button).
         boolean moved = false;                   // the selected thing is now somewhere else on the page
+        boolean same = false;                    // ...and it is the very same thing (found by its key)
         if (!items.isEmpty() && !sheetUp && !overlayUp()) {
             // The same thing again, wherever it is now (of several with the same key, the same one counting from
             // the top); if it is gone, its nearest neighbour that is still here.
-            int at = Kit.restoreAt(oldKeys, focusAt, wantKey, keysOf(items));
+            List<String> nowKeys = keysOf(items);
+            int at = Kit.restoreAt(oldKeys, focusAt, wantKey, nowKeys);
             moved = at >= 0 && at != focusAt && focusAt >= 0;
+            same = at >= 0 && wantKey != null && wantKey.equals(nowKeys.get(at));
             for (int i = 0; at < 0 && i < items.size(); i++) if (items.get(i).getTag() instanceof String[]) at = i;
             items.get(Math.max(0, at)).requestFocus();
         }
@@ -878,7 +910,15 @@ final class Today {
         // opened came up at its top with the selector far down it), and only while the selector is still on what
         // was placed here: once the viewer has moved it, nothing pulls the page back.
         final View f = page.findFocus();
-        if (moved) {
+        if (same && anchor != Integer.MIN_VALUE && f != null) {
+            final int keep = anchor, gen = renderGen;
+            scroll.scrollTo(0, y);
+            afterLayout(() -> {
+                if (page == null || gen != renderGen || page.findFocus() != f) return;
+                int top = topInScroll(f);
+                if (top != Integer.MIN_VALUE) scroll.scrollTo(0, Math.max(0, top - keep));
+            });
+        } else if (moved) {
             // Not back to the old height: the selected thing has moved, so the page goes to where it is now.
             if (f != null) afterLayout(() -> {
                 if (page == null || page.findFocus() != f) return;
@@ -894,6 +934,21 @@ final class Today {
             });
         }
         showStatus();
+        // The main page drawn: once nothing has been pressed for a while, its titles are looked up ahead.
+        if (!deep() && mode == MOVIES) {
+            later.removeCallbacks(warmIdle);
+            later.postDelayed(warmIdle, WARM_IDLE_MS);
+        }
+    }
+
+    /** How far down the scrolling page `v` is, or MIN_VALUE when it is not in it (the pinned heading, nothing). */
+    private int topInScroll(View v) {
+        int top = 0;
+        while (v != null && v != body) {
+            top += v.getTop();
+            v = v.getParent() instanceof View ? (View) v.getParent() : null;
+        }
+        return v == body ? top : Integer.MIN_VALUE;
     }
 
     /** Runs `r` once, just before the next frame is drawn (the page is laid out by then). */
@@ -919,126 +974,27 @@ final class Today {
             // rest a frame later, so the slide-in starts without waiting for two hundred rows.
             final List<Runnable> sections = new ArrayList<>();
             final java.util.Set<String> seen = new java.util.HashSet<>();     // titles already shown higher up
-            // The Jump to row: {its words, the heading it goes to}, filled in below as the sections are made.
+            // The section bar: {its words, the heading it goes to}, filled in below as the sections are made.
             final List<String[]> jumps = new ArrayList<>();
             final int[] built = {0};                                          // how many sections are on the page so far
 
             // The viewer's own lists and the recommendations drawn from them.
-            final List<String[]> saved = Library.list(p, Library.WATCHLIST), liked = Library.list(p, Library.LIKED),
-                    picks = Charts.picks();
+            final List<String[]> saved = ownList("saved", Library.list(p, Library.WATCHLIST)),
+                    liked = ownList("liked", Library.list(p, Library.LIKED)), picks = Charts.picks();
             final boolean hasPicks = picks != null && !picks.isEmpty();
-            sections.add(() -> {
-                // Search first, then the viewer's own lists, each one press away.
-                LinearLayout top = new LinearLayout(a);
-                top.setPadding(px(2), px(4), 0, 0);
-                TextView find = (TextView) pill("\u2315   Search Encore", (Runnable) this::openSearch);
-                find.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                find.setMinWidth(px(250));
-                find.setPadding(px(16), px(7), px(16), px(7));
-                top.setGravity(Gravity.CENTER_VERTICAL);
-                top.addView(find);
-                int[][] lists = {{Library.WATCHLIST}, {Library.LIKED}, {Library.WATCHED}, {Library.DISLIKED}};
-                for (int[] l : lists) {
-                    int count = Library.list(p, l[0]).size();
-                    top.addView(pill(listName(l[0]) + "  " + count, new int[]{-1, l[0]}));
-                }
-                if (Extras.on(p, "x_match") && !Charts.kid) top.addView(pill("Match for two", (Runnable) this::startMatch));
-                body.addView(top);
-                boolean taste = Extras.on(p, "x_taste"), year = Extras.on(p, "x_year"), badges = Extras.on(p, "x_badges"),
-                        share = Extras.on(p, "x_share");
-                if ((taste || year || badges || share) && !Charts.kid) {
-                    // The viewer's own pages (extras): what their marks add up to, and their watchlist to share.
-                    LinearLayout you = new LinearLayout(a);
-                    you.setGravity(Gravity.CENTER_VERTICAL);
-                    you.setPadding(px(2), px(10), 0, 0);
-                    TextView l = text("YOURS", 11, 0xB3FFFFFF);
-                    l.setLetterSpacing(0.14f);
-                    l.setPadding(0, 0, px(12), 0);
-                    you.addView(l);
-                    if (taste) you.addView(pill("Taste profile", new int[]{-7, 0}));
-                    if (year) you.addView(pill(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) + " in review", new int[]{-8, 0}));
-                    if (badges) {
-                        int got = 0;
-                        List<String[]> all = Taste.badges(p);
-                        for (String[] b : all) if (b[3].equals(b[4])) got++;
-                        you.addView(pill("Badges  " + got + " of " + all.size(), new int[]{-7, 1}));
-                    }
-                    if (share) you.addView(pill("Share watchlist", new int[]{-9, 0}));
-                    body.addView(you);
-                }
-                if (jumps.size() > 1) {
-                    // Jump to: one press to a section further down, as on the IPTV home (no scrolling past the rest).
-                    HorizontalScrollView hs = Kit.strip(a);
-                    LinearLayout row = new LinearLayout(a);
-                    row.setGravity(Gravity.CENTER_VERTICAL);
-                    row.setPadding(px(2), px(10), px(20), 0);
-                    row.setClipChildren(false);
-                    row.setClipToPadding(false);
-                    TextView l = text("JUMP TO", 11, 0xB3FFFFFF);
-                    l.setLetterSpacing(0.14f);
-                    l.setPadding(0, 0, px(12), 0);
-                    row.addView(l);
-                    for (final String[] j : jumps) row.addView(pill(j[0] + "  \u2193", (Runnable) () -> jumpTo(j[1], sections, built)));
-                    hs.addView(row);
-                    body.addView(hs);
-                }
-                if (Extras.on(p, "x_moods") && !Charts.kid) {
-                    // Mood buttons (an extra): five picks for how the evening feels, new ones on every press.
-                    LinearLayout moods = new LinearLayout(a);
-                    moods.setGravity(Gravity.CENTER_VERTICAL);
-                    moods.setPadding(px(2), px(10), 0, 0);
-                    TextView l = text("IN THE MOOD FOR", 11, 0xB3FFFFFF);
-                    l.setLetterSpacing(0.14f);
-                    l.setPadding(0, 0, px(12), 0);
-                    moods.addView(l);
-                    for (int i = 0; i < Charts.MOODS.length; i++) moods.addView(pill(Charts.MOODS[i][0], new int[]{-3, i}));
-                    body.addView(moods);
-                }
-            });
             any = true;
             final List<String[]> newOnes = Extras.on(p, "x_episodes") ? Charts.newEpisodes(p) : new ArrayList<String[]>();
             final List<String[]> theirs = Extras.on(p, "x_people") ? Charts.cached(Charts.PEOPLE) : null;
-            final List<String[]> people = Extras.on(p, "x_people") ? Charts.followed(p) : new ArrayList<String[]>();
-            final List<String[]> sets = Extras.on(p, "x_people") && !Charts.kid ? Franchise.followed(p) : new ArrayList<String[]>();
-            if (!people.isEmpty() || !sets.isEmpty()) {
+            // Who is followed; one let go from the row on this visit keeps its place in it (dimmed, to undo).
+            final List<Object[]> follows = Kit.keepEntries(followShown, followEntries(), unfollowedHere);
+            followShown = follows;
+            if (!follows.isEmpty()) {
                 jumps.add(new String[]{"People", "FROM PEOPLE YOU FOLLOW"});
                 sections.add(() -> {
-                    heading("FROM PEOPLE YOU FOLLOW", (people.size() + sets.size()) + " followed  \u00B7  Menu on a name unfollows", null);
-                    // Who is followed, one capsule each: OK opens their page, where Following can be switched off.
-                    HorizontalScrollView hs = Kit.strip(a);
-                    LinearLayout who = new LinearLayout(a);
-                    who.setGravity(Gravity.CENTER_VERTICAL);
-                    who.setPadding(px(2), px(10), px(20), px(4));
-                    who.setClipChildren(false);
-                    who.setClipToPadding(false);
-                    TextView l = text("EDIT", 11, 0xB3FFFFFF);
-                    l.setLetterSpacing(0.14f);
-                    l.setPadding(0, 0, px(12), 0);
-                    who.addView(l);
-                    for (final String[] f : people) {
-                        View pl = pill(f[0] + "  \u203A", (Runnable) () -> openPerson(new String[]{f[0], "Following", f[1]}));
-                        // Menu on a name: unfollow at once, without opening their page.
-                        menuOn.put(pl, () -> {
-                            if (Charts.follows(p, f[1])) Charts.toggleFollow(p, f[0], f[1]);
-                            Charts.refreshPeople(a);
-                            a.notice("Unfollowed " + f[0]);
-                            render();
-                        });
-                        who.addView(pl);
-                    }
-                    // The series and studios followed, after the people: OK opens the collection's page.
-                    for (final String[] c : sets) {
-                        View pl = pill(kindWord(c) + ": " + c[2] + "  \u203A", (Runnable) () -> openCollection(c));
-                        menuOn.put(pl, () -> {
-                            if (Franchise.follows(p, c[1])) Franchise.toggleFollow(p, c);
-                            Charts.refreshPeople(a);
-                            a.notice("Unfollowed " + c[2]);
-                            render();
-                        });
-                        who.addView(pl);
-                    }
-                    hs.addView(who);
-                    body.addView(hs);
+                    int on = 0;
+                    for (Object[] f : follows) if (following((String) f[1], (String[]) f[2])) on++;
+                    heading("FROM PEOPLE YOU FOLLOW", on + " followed", null);
+                    followRow(follows);
                     if (theirs != null && !theirs.isEmpty()) stills(theirs, "people", 10);
                 });
             }
@@ -1064,7 +1020,7 @@ final class Today {
                     // Films and series apart, each with its own row of pictures; then the viewer's own lists.
                     if (hasPicks) {
                         String why = Charts.because(p.getString("picks_why", ""), p.getString("picks_follow", ""));
-                        List<String[]> pf = Library.unwatched(p, Charts.picksOf(false)), ps = Library.unwatched(p, Charts.picksOf(true));
+                        List<String[]> pf = unwatched(unmarkedPicks(Charts.picksOf(false))), ps = unwatched(unmarkedPicks(Charts.picksOf(true)));
                         if (!pf.isEmpty()) pictureBlock("Recommended Films", why, pf, "picks_f", null, 10);
                         if (!ps.isEmpty()) pictureBlock("Recommended Series", why, ps, "picks_s", null, 10);
                     }
@@ -1074,6 +1030,15 @@ final class Today {
                     threadsRow(liked.size());
                 });
                 any = true;
+            }
+            if (Extras.on(p, "x_moods") && !Charts.kid) {
+                // Mood buttons (an extra): five picks for how the evening feels, new ones on every press.
+                jumps.add(new String[]{"Moods", "IN THE MOOD FOR"});
+                sections.add(() -> {
+                    heading("IN THE MOOD FOR", "Five picks, new ones every time", null);
+                    LinearLayout row = sideways();
+                    for (int i = 0; i < Charts.MOODS.length; i++) row.addView(tile(Charts.MOODS[i][0], "", new int[]{-3, i}));
+                });
             }
             for (int c0 = 0; c0 < Charts.COUNTRIES.length; c0++) {
                 if (!Charts.countryOn(p, c0)) continue;
@@ -1134,6 +1099,7 @@ final class Today {
                     body.addView(credit);
                 });
             }
+            topLine(jumps, sections, built);
             int now = fresh ? Math.min(3, sections.size()) : sections.size();
             while (built[0] < now) sections.get(built[0]++).run();
             if (now < sections.size()) {
@@ -1190,14 +1156,168 @@ final class Today {
         }
     }
 
-    /** One Jump to target per heading (a second country's "Genres" is not offered twice). */
+    /** The section bar's names and the headings they stand for, while the main page shows (see markSection). */
+    private final List<Object[]> barPills = new ArrayList<>();
+    private int barLit = -1;
+
+    /**
+     * The top of the main page, pinned above it while it scrolls: one line with Search and You (the viewer's
+     * lists and own pages), then the section bar, every section on the page by name, in order. OK on a name goes
+     * there; the one being looked at stands out as the page scrolls. It replaced four rows of capsules (lists,
+     * YOURS, JUMP TO, moods) a new viewer had to read past, and that still did not say what was further down.
+     */
+    private void topLine(final List<String[]> jumps, final List<Runnable> sections, final int[] built) {
+        barPills.clear();
+        barLit = -1;
+        LinearLayout top = new LinearLayout(a);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(px(2), px(2), 0, 0);
+        TextView find = (TextView) pill("⌕   Search Encore", (Runnable) this::openSearch);
+        find.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        find.setMinWidth(px(250));
+        find.setPadding(px(16), px(7), px(16), px(7));
+        top.addView(find);
+        TextView you = (TextView) pill("You  ›", (Runnable) this::openYou);
+        you.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        you.setPadding(px(16), px(7), px(16), px(7));
+        top.addView(you);
+        pinned.addView(top);
+        if (jumps.size() < 2) return;                    // one section: nothing to choose between
+        HorizontalScrollView hs = Kit.strip(a);
+        LinearLayout row = new LinearLayout(a);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(px(2), px(8), px(20), px(6));
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
+        for (final String[] j : jumps) {
+            View pl = pill(j[0], (Runnable) () -> jumpTo(j[1], sections, built));
+            pl.setAlpha(0.6f);
+            barPills.add(new Object[]{pl, j[1]});
+            row.addView(pl);
+        }
+        hs.addView(row);
+        pinned.addView(hs);
+        body.post(() -> markSection(scroll.getScrollY()));
+    }
+
+    /**
+     * Of the sections whose headings are at `tops` (in page order, px from the page's top; MIN_VALUE for one not
+     * drawn yet), the one being looked at with the page scrolled to `y`: the last whose heading is at or above a
+     * little way (`margin`) down the screen. The first while the page is at its top; -1 when none is drawn.
+     */
+    static int currentSection(int[] tops, int y, int margin) {
+        int at = -1;
+        for (int i = 0; i < tops.length; i++) {
+            if (tops[i] == Integer.MIN_VALUE) continue;
+            if (at < 0 || tops[i] <= y + margin) at = i;
+            else break;
+        }
+        return at;
+    }
+
+    /** The bar's name for the section on screen stands out; the others stay quiet. */
+    private void markSection(int y) {
+        if (barPills.isEmpty() || page == null) return;
+        int[] tops = new int[barPills.size()];
+        for (int i = 0; i < tops.length; i++) tops[i] = Integer.MIN_VALUE;
+        for (int c = 0; c < body.getChildCount(); c++) {
+            Object head = body.getChildAt(c).getTag(R.id.section_head);
+            if (head == null) continue;
+            for (int i = 0; i < tops.length; i++)
+                if (tops[i] == Integer.MIN_VALUE && head.equals(barPills.get(i)[1])) tops[i] = body.getChildAt(c).getTop();
+        }
+        int at = currentSection(tops, y, px(120));
+        if (at == barLit) return;
+        barLit = at;
+        for (int i = 0; i < barPills.size(); i++) ((View) barPills.get(i)[0]).setAlpha(i == at ? 1f : 0.6f);
+    }
+
+    /** A larger selectable tile: a name and, when given, a quiet second line. `tag` says what OK does. */
+    private View tile(String name, String sub, Object tag) {
+        final LinearLayout c = new LinearLayout(a);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setGravity(Gravity.CENTER_VERTICAL);
+        c.setPadding(px(18), px(14), px(18), px(14));
+        c.setMinimumWidth(px(150));
+        c.setFocusable(true);
+        c.setTag(tag);
+        c.setBackground(rest(px(16)));
+        TextView n = text(name, 15, 0xFFFFFFFF);
+        n.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        n.setSingleLine(true);
+        c.addView(n);
+        if (!sub.isEmpty()) {
+            TextView t = text(sub, 12, 0xA6FFFFFF);
+            t.setSingleLine(true);
+            t.setPadding(0, px(4), 0, 0);
+            c.addView(t);
+        }
+        c.setOnFocusChangeListener((v, f) -> c.setBackground(f ? lit(c, px(16), Ui.FOCUS) : rest(px(16))));
+        items.add(c);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMarginEnd(px(12));
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    /** "You" from the top line: the viewer's own lists and pages, one press each. */
+    private static final int YOU = -12;
+
+    private void openYou() {
+        push();
+        detail = new int[]{YOU, 0};
+        detailList = null;
+        listTitle = "You";
+        render();
+    }
+
+    /**
+     * The viewer's page: Watchlist, Liked, Watched and Disliked with their counts, then the viewer's own pages
+     * (Taste profile, the year in review, Badges, Share watchlist) when switched on. Each opens the page it always
+     * did (renderDetail), so those pages can change without this one.
+     */
+    private void renderYou() {
+        SharedPreferences p = a.prefs();
+        LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(px(2), px(8), 0, px(10));
+        TextView k = text("YOU", 15, 0xFFFFFFFF);
+        k.setLetterSpacing(0.18f);
+        head.addView(k);
+        head.addView(text("  ·  " + Profiles.current(a)[1] + "'s lists and pages", 13, 0xA6FFFFFF), new LinearLayout.LayoutParams(0, -2, 1f));
+        head.addView(text("Back returns", 11, 0x99FFFFFF));
+        body.addView(head);
+        body.addView(rule(0x59FFFFFF, 0));
+        rowHeading("Your lists");
+        LinearLayout lists = sideways();
+        for (int flag : new int[]{Library.WATCHLIST, Library.LIKED, Library.WATCHED, Library.DISLIKED}) {
+            int n = Library.list(p, flag).size();
+            lists.addView(tile(listName(flag), n + (n == 1 ? " title" : " titles"), new int[]{-1, flag}));
+        }
+        boolean taste = Extras.on(p, "x_taste"), year = Extras.on(p, "x_year"), badges = Extras.on(p, "x_badges"),
+                share = Extras.on(p, "x_share");
+        if (!(taste || year || badges || share) || Charts.kid) return;
+        rowHeading("Your pages");
+        LinearLayout yours = sideways();
+        if (taste) yours.addView(tile("Taste profile", "What your marks add up to", new int[]{-7, 0}));
+        if (year) yours.addView(tile(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) + " in review", "Your year in numbers", new int[]{-8, 0}));
+        if (badges) {
+            int got = 0;
+            List<String[]> all = Taste.badges(p);
+            for (String[] b : all) if (b[3].equals(b[4])) got++;
+            yours.addView(tile("Badges", got + " of " + all.size(), new int[]{-7, 1}));
+        }
+        if (share) yours.addView(tile("Share watchlist", "A code a phone reads", new int[]{-9, 0}));
+    }
+
+    /** One section-bar name per heading (a second country's "Genres" is not offered twice). */
     private static void addJump(List<String[]> jumps, String words, String head) {
         for (String[] j : jumps) if (j[1].equals(head)) return;
         jumps.add(new String[]{words, head});
     }
 
     /**
-     * Jump to: the sections not built yet are built now, then the page scrolls to the heading and the selector
+     * A name in the section bar: the sections not built yet are built now, then the page scrolls to the heading and the selector
      * goes to the first thing under it.
      */
     private void jumpTo(String head, List<Runnable> sections, int[] built) {
@@ -1214,7 +1334,8 @@ final class Today {
                 View top = v;
                 while (top != null && top.getParent() != body) top = top.getParent() instanceof View ? (View) top.getParent() : null;
                 // The first title under the heading (not the heading's own See all, which sits inside it).
-                if (top != null && body.indexOfChild(top) > at && !(v.getTag() instanceof int[])) {
+                boolean list = v.getTag() instanceof int[] && ((int[]) v.getTag())[0] != -3;     // a mood tile is content
+                if (top != null && body.indexOfChild(top) > at && !list) {
                     first = v;
                     break;
                 }
@@ -1249,7 +1370,7 @@ final class Today {
         }
         if (seeAll != null) header(words, seeAll);
         h.addView(words, new LinearLayout.LayoutParams(-2, -2));
-        h.setTag(R.id.section_head, kind);       // found again by the Jump to row
+        h.setTag(R.id.section_head, kind);       // found again by the section bar
         body.addView(h);
     }
 
@@ -1281,7 +1402,9 @@ final class Today {
         SharedPreferences p = a.prefs();
         for (String[] t : all) {
             int fl = Library.flags(p, t[3]);
-            if (seen.contains(t[3]) || (fl & Library.DISLIKED) != 0 || Library.hidden(p, fl)) continue;
+            if (seen.contains(t[3])) continue;
+            // A title marked on this visit keeps its place (dimmed, see leaves) instead of leaving the list.
+            if (((fl & Library.DISLIKED) != 0 || Library.hidden(p, fl)) && !markedHere.contains(t[3])) continue;
             can.add(t);
         }
         // Half films, half series where the list has both; a list of one kind is its first `n` as before.
@@ -1289,6 +1412,86 @@ final class Today {
         for (String[] t : out) seen.add(t[3]);
         return out;
     }
+
+    /** Encore opened afresh: marks made on the last visit no longer hold titles in place. */
+    private void forgetMarkedHere() {
+        followShown = null;
+        unfollowedHere.clear();
+        markedHere.clear();
+        ownShown.clear();
+        Charts.held.clear();
+    }
+
+    /** Before a mark on `id`: it keeps its place in every list on this visit (see markedHere). */
+    private void holdPlace(String id) {
+        if (id == null) return;
+        markedHere.add(id);
+        Charts.held.add(id);
+    }
+
+    /** As Library.unwatched, but a title marked on this visit stays (dimmed). */
+    private List<String[]> unwatched(List<String[]> titles) {
+        SharedPreferences p = a.prefs();
+        if (titles == null || !Library.hidesWatched(p)) return titles;
+        List<String[]> out = new ArrayList<>();
+        for (String[] t : titles)
+            if (t == null || t.length < 4 || markedHere.contains(t[3]) || !Library.hidden(p, Library.flags(p, t[3]))) out.add(t);
+        return out;
+    }
+
+    /** Recommendations as shown: nothing the viewer has marked, except what was marked on this visit (dimmed). */
+    private List<String[]> unmarkedPicks(List<String[]> titles) {
+        List<String[]> out = new ArrayList<>();
+        for (String[] t : titles) if (markedHere.contains(t[3]) || Library.flags(a.prefs(), t[3]) == 0) out.add(t);
+        return out;
+    }
+
+    /**
+     * One of the viewer's own lists as drawn now (`key` names it): what it held when last drawn on this visit
+     * stays, at its place, when it was marked here (taken off the watchlist, unliked); see Kit.keepPlaces.
+     */
+    private List<String[]> ownList(String key, List<String[]> now) {
+        List<String[]> shown = Kit.keepPlaces(ownShown.get(key), now, markedHere);
+        ownShown.put(key, shown);
+        return shown;
+    }
+
+    /**
+     * True when a title marked on this visit (`flags` its marks now) would have left the list it is drawn in, so it
+     * is shown dimmed: `grid` is the list's key ("saved", "liked", "picks_f", "top0_1"...; "own" with `listFlag`
+     * for one of the viewer's own list pages, "cat" for a See all page), `hides` whether watched titles are hidden.
+     */
+    static boolean leaves(String grid, int listFlag, int flags, boolean hides) {
+        if (grid == null) return false;
+        boolean watchedOut = (flags & Library.WATCHED) != 0 && (flags & Library.LIKED) == 0 && hides;
+        if ("own".equals(grid)) return (flags & listFlag) == 0;
+        if ("saved".equals(grid)) return (flags & Library.WATCHLIST) == 0;
+        if ("liked".equals(grid)) return (flags & Library.LIKED) == 0;
+        if (grid.startsWith("picks")) return flags != 0;
+        if (grid.startsWith("top") || grid.startsWith("cat")) return watchedOut || (flags & Library.DISLIKED) != 0;
+        if ("episodes".equals(grid) || "again".equals(grid) || grid.startsWith("person") || grid.startsWith("set")) return false;
+        return watchedOut;
+    }
+
+    /** The marks after a title's name: watched, liked, on the watchlist. */
+    static String marksOf(int flags) {
+        return ((flags & Library.WATCHED) != 0 ? "  ✓" : "") + ((flags & Library.LIKED) != 0 ? "  ♥︎" : "")
+                + ((flags & Library.WATCHLIST) != 0 ? "  +" : "");
+    }
+
+    /**
+     * After a mark on title `id`: every picture and line of it on the page shows its marks again in place.
+     * Nothing else moves: the page is not drawn again.
+     */
+    private void remark(String id) {
+        for (java.util.Map.Entry<View, Runnable> e : new ArrayList<>(remarks.entrySet())) {
+            Object t = e.getKey().getTag();
+            if (t instanceof String[] && ((String[]) t).length > 3 && id.equals(((String[]) t)[3])) e.getValue().run();
+        }
+    }
+
+    /** While a page is drawn: what its pictures count as for leaves (a See all page, an own list page), or null. */
+    private String leaveAs;
 
     /** The picture grids opened in full with their "All" card (by section), until the page is closed. */
     private final java.util.Set<String> expanded = new java.util.HashSet<>();
@@ -1321,7 +1524,7 @@ final class Today {
     private void stills(List<String[]> titles, final String key, int first) {
         // Watched titles leave the grids when the viewer asks; never their own lists (Watchlist, Liked).
         if (!"saved".equals(key) && !"liked".equals(key) && !"episodes".equals(key) && !"again".equals(key) && !key.startsWith("person") && !key.startsWith("set"))
-            titles = Library.unwatched(a.prefs(), titles);
+            titles = unwatched(titles);
         if (titles == null) {
             TextView wait = text("Loading\u2026", 13, 0x80FFFFFF);
             wait.setPadding(px(8), px(8), 0, 0);
@@ -1425,11 +1628,13 @@ final class Today {
         rim.setVisibility(View.INVISIBLE);
         frame.addView(rim, new FrameLayout.LayoutParams(-1, -1));
         // On one of the viewer's own lists its own mark is left out (every title on Watched has it).
-        int flags = Library.flags(a.prefs(), item[3]) & ~omitMark;
-        String marks = ((flags & Library.WATCHED) != 0 ? "  \u2713" : "") + ((flags & Library.LIKED) != 0 ? "  \u2665\uFE0E" : "")
-                + ((flags & Library.WATCHLIST) != 0 ? "  +" : "");
-        final int quiet = (flags & Library.WATCHED) != 0 ? 0x99FFFFFF : 0xE6FFFFFF;
-        final TextView t = text(item[0], 12, quiet);
+        final int omit = omitMark;
+        final String grid = gridKey != null ? gridKey : leaveAs;
+        if (gridKey != null) card.setTag(R.id.still_id, gridKey);      // its key names its grid (see keyOf)
+        int flags = Library.flags(a.prefs(), item[3]) & ~omit;
+        String marks = marksOf(flags);
+        final int[] quiet = {(flags & Library.WATCHED) != 0 ? 0x99FFFFFF : 0xE6FFFFFF};
+        final TextView t = text(item[0], 12, quiet[0]);
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setMarqueeRepeatLimit(-1);
@@ -1439,17 +1644,29 @@ final class Today {
         line.setGravity(Gravity.CENTER_VERTICAL);
         line.setPadding(px(2), px(6), px(2), 0);
         line.addView(t, new LinearLayout.LayoutParams(-2, -2));
-        final TextView mk = marks.isEmpty() ? null : text(marks, 12, quiet);
-        if (mk != null) {
-            mk.setSingleLine(true);
-            line.addView(mk, new LinearLayout.LayoutParams(-2, -2));
-            final int need = (int) Math.ceil(mk.getPaint().measureText(marks));
-            line.addOnLayoutChangeListener((v, x0, y0, x1, y1, ox0, oy0, ox1, oy1) -> {
-                final int room = (x1 - x0) - v.getPaddingLeft() - v.getPaddingRight() - need;
-                if (room > 0 && t.getMaxWidth() != room) t.post(() -> t.setMaxWidth(room));
-            });
-        }
+        final TextView mk = text(marks, 12, quiet[0]);
+        mk.setSingleLine(true);
+        line.addView(mk, new LinearLayout.LayoutParams(-2, -2));
+        line.addOnLayoutChangeListener((v, x0, y0, x1, y1, ox0, oy0, ox1, oy1) -> {
+            CharSequence m = mk.getText();
+            // No marks and no room ever kept: nothing to do (no layout asked for on a page of a hundred pictures).
+            if (m.length() == 0 && t.getMaxWidth() == Integer.MAX_VALUE) return;
+            final int room = (x1 - x0) - v.getPaddingLeft() - v.getPaddingRight() - (int) Math.ceil(mk.getPaint().measureText(m.toString()));
+            if (room > 0 && t.getMaxWidth() != room) t.post(() -> t.setMaxWidth(room));
+        });
         card.addView(line);
+        // A mark made here: the marks and the quiet change in place; a title the mark takes out of this list stays,
+        // dimmed, until Encore is opened afresh (see markedHere).
+        final Runnable again = () -> {
+            int fl = Library.flags(a.prefs(), item[3]);
+            mk.setText(marksOf(fl & ~omit));
+            quiet[0] = (fl & Library.WATCHED) != 0 ? 0x99FFFFFF : 0xE6FFFFFF;
+            t.setTextColor(card.isFocused() ? 0xFFFFFFFF : quiet[0]);
+            mk.setTextColor(card.isFocused() ? 0xFFFFFFFF : quiet[0]);
+            frame.setAlpha(markedHere.contains(item[3]) && leaves(grid, omit, fl, Library.hidesWatched(a.prefs())) ? 0.4f : 1f);
+        };
+        remarks.put(card, again);
+        if (markedHere.contains(item[3])) again.run();
         final boolean[] rolling = {false};
         // A name too long for its place rolls slowly past while its picture is selected, so it can be read in
         // full. Only then: a name that fits is left alone, and so is the page's layout. Asked again when the name
@@ -1466,8 +1683,9 @@ final class Today {
         card.setOnFocusChangeListener((v, f) -> {
             rim.setVisibility(f ? View.VISIBLE : View.INVISIBLE);
             card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).start();
-            t.setTextColor(f ? 0xFFFFFFFF : quiet);
-            if (mk != null) mk.setTextColor(f ? 0xFFFFFFFF : quiet);
+            t.setTextColor(f ? 0xFFFFFFFF : quiet[0]);
+            mk.setTextColor(f ? 0xFFFFFFFF : quiet[0]);
+            if (f) warmSoon(card, item);
             if (f) roll.run();
             else if (rolling[0]) {
                 rolling[0] = false;
@@ -1661,9 +1879,13 @@ final class Today {
             int flags = Library.flags(a.prefs(), item[3]);
             // (Not in the viewer's own lists, where every row would carry the same mark.) The heart is forced to
             // its plain text form, so it is drawn in the text colour and not as a red emoji.
-            String marks = plain ? "" : ((flags & Library.WATCHED) != 0 ? "  \u2713" : "")
-                    + ((flags & Library.LIKED) != 0 ? "  \u2665\uFE0E" : "") + ((flags & Library.WATCHLIST) != 0 ? "  +" : "");
-            TextView t = text(item[0] + marks, 13, (flags & Library.WATCHED) != 0 && !plain ? 0x99FFFFFF : 0xFFFFFFFF);
+            String marks = plain ? "" : marksOf(flags);
+            final TextView t = text(item[0] + marks, 13, (flags & Library.WATCHED) != 0 && !plain ? 0x99FFFFFF : 0xFFFFFFFF);
+            if (!plain) remarks.put(line, () -> {
+                int fl = Library.flags(a.prefs(), item[3]);
+                t.setText(item[0] + marksOf(fl));
+                t.setTextColor((fl & Library.WATCHED) != 0 ? 0x99FFFFFF : 0xFFFFFFFF);
+            });
             t.setMaxLines(2);                     // long titles wrap onto a second line
             t.setEllipsize(TextUtils.TruncateAt.END);
             line.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -1849,13 +2071,21 @@ final class Today {
         connsAsked.remove(item[3]);
         push();
         open = item;
-        info = null;
         infoFailed = false;
+        // Looked at ahead of time (see warm): the page is drawn complete at once, its series rows included.
+        info = Charts.knownInfo(item[3]);
+        if (info != null) {
+            boolean toPerson = personNext && !info.people.isEmpty();
+            personNext = false;
+            render();
+            if (toPerson) openPerson(info.people.get(0));
+            return;
+        }
         render();
         Ui.work(() -> {
             Charts.Info got = null;
             try {
-                got = Charts.info(item);
+                got = Charts.infoKept(item);
             } catch (Exception e) {
                 Log.w(TAG, "title info failed: " + e.getClass().getSimpleName());
             }
@@ -1880,6 +2110,7 @@ final class Today {
         String people = "";
         if (info != null) for (String[] who : info.people) people += (people.isEmpty() ? "" : "|") + who[0];
         int before = Library.flags(a.prefs(), open[3]);
+        holdPlace(open[3]);                      // the list it was opened from keeps it in place (see markedHere)
         Library.toggle(a.prefs(), open, info == null ? "" : info.genreCodes, flag, people, info == null ? 0 : info.minutes);
         a.notice(markNotice(flag, before, Library.flags(a.prefs(), open[3])));
         // Watched here means watched in IPTV too: the title leaves IPTV's Continue Watching.
@@ -1890,7 +2121,40 @@ final class Today {
             String earned = Taste.newBadges(a.prefs());
             if (earned != null) a.notice("Badge earned   \u00B7   " + earned);
         }
-        render();
+        markButtons();
+    }
+
+    /** The title page's four mark buttons by mark: {its column, the mark}, so a press changes them in place. */
+    private final List<Object[]> markCols = new ArrayList<>();
+
+    /** The mark buttons say what OK does now, their icons filled or ticked while on; nothing else is redrawn. */
+    private void markButtons() {
+        if (open == null) return;
+        int flags = Library.flags(a.prefs(), open[3]);
+        for (Object[] m : markCols) {
+            LinearLayout col = (LinearLayout) m[0];
+            int flag = (Integer) m[1];
+            if (!col.isAttachedToWindow() || col.getChildCount() < 2) continue;
+            boolean on = (flags & flag) != 0;
+            FrameLayout b = (FrameLayout) col.getChildAt(0);
+            ((ImageView) b.getChildAt(0)).setImageDrawable(new Glyph(markGlyph(flag, on), 0xFFFFFFFF));
+            ((TextView) col.getChildAt(1)).setText(markLabel(flag, on));
+            b.setContentDescription(markLabel(flag, on));
+        }
+    }
+
+    /** A mark button's icon: plus or tick, heart or filled heart, cross or done, eye or done. */
+    static int markGlyph(int flag, boolean on) {
+        switch (flag) {
+            case Library.WATCHLIST:
+                return on ? Glyph.CHECK : Glyph.PLUS;
+            case Library.LIKED:
+                return on ? Glyph.HEART_FULL : Glyph.HEART;
+            case Library.DISLIKED:
+                return on ? Glyph.DONE : Glyph.CROSS;
+            default:
+                return on ? Glyph.DONE : Glyph.EYE;
+        }
     }
 
     /** Posters already fetched this session, by address (a handful at most). */
@@ -2138,15 +2402,15 @@ final class Today {
             } else playTrailer(item);
         }));
         if (!mine.isEmpty() || watch != null) acts.addView(round(Glyph.TRAILER, "Trailer", hint, () -> playTrailer(item)));
-        boolean on = (flags & Library.WATCHLIST) != 0;
-        // Each button says what OK will do now; its icon is filled or ticked while the mark is on.
-        acts.addView(round(on ? Glyph.CHECK : Glyph.PLUS, markLabel(Library.WATCHLIST, on), hint, () -> mark(Library.WATCHLIST)));
-        on = (flags & Library.LIKED) != 0;
-        acts.addView(round(on ? Glyph.HEART_FULL : Glyph.HEART, markLabel(Library.LIKED, on), hint, () -> mark(Library.LIKED)));
-        on = (flags & Library.DISLIKED) != 0;
-        acts.addView(round(on ? Glyph.DONE : Glyph.CROSS, markLabel(Library.DISLIKED, on), hint, () -> mark(Library.DISLIKED)));
-        on = (flags & Library.WATCHED) != 0;
-        acts.addView(round(on ? Glyph.DONE : Glyph.EYE, markLabel(Library.WATCHED, on), hint, () -> mark(Library.WATCHED)));
+        // Each button says what OK will do now; its icon is filled or ticked while the mark is on. A press changes
+        // the buttons in place (markButtons): the page is not drawn again, the selector stays on the button.
+        markCols.clear();
+        for (final int flag : new int[]{Library.WATCHLIST, Library.LIKED, Library.DISLIKED, Library.WATCHED}) {
+            boolean on = (flags & flag) != 0;
+            View col = round(markGlyph(flag, on), markLabel(flag, on), hint, () -> mark(flag));
+            markCols.add(new Object[]{col, flag});
+            acts.addView(col);
+        }
         if (Extras.on(p, "x_similar") && !Charts.kid) acts.addView(round(Glyph.STACK, "More like this", hint, () -> openFetched(-6, "More like " + item[0],
                 "same kind, sharing its genres, on your services", item, info == null ? "" : info.genreCodes)));
 
@@ -2304,6 +2568,7 @@ final class Today {
         Franchise.Links have = Franchise.knownLinks(key);
         if (have != null && complete(have, item)) return have;
         if (setsWaiting.contains(item[3])) return null;            // on its way: drawn once, when it comes
+        if (item[3].equals(warmingNow)) return have;              // being looked up ahead: drawn when that step ends
         if (!setsAsked.add(item[3])) return have;                // already asked (and failed) this visit
         setsWaiting.add(item[3]);
         final SharedPreferences p = a.prefs();
@@ -2502,6 +2767,7 @@ final class Today {
         Connections.Connection r = have == null ? null : have.of(Connections.REMAKE);
         boolean complete = have != null && (r == null || Connections.knownTitles(r.key, false) != null);
         if (complete && !Charts.kid) return have;
+        if (item[3].equals(warmingNow)) return have;              // being looked up ahead: drawn when that step ends
         if (connsWaiting.contains(item[3]) || !connsAsked.add(item[3])) return have;
         connsWaiting.add(item[3]);
         final SharedPreferences p = a.prefs();
@@ -2520,6 +2786,180 @@ final class Today {
             });
         });
         return have;
+    }
+
+    // ---- looking titles up ahead of time ------------------------------------------------------------------
+
+    /**
+     * "Part of" and "In this series" took about a second to come on a title's page: its details, then Wikidata.
+     * The picture the viewer rests on (400 ms, as long as its details line takes to matter) is looked up ahead,
+     * and while nothing is pressed for 5 s on the main page, the titles in view and the viewer's own lists are, one
+     * step a second. One step at a time; the newest selected title first; quiet while Wikidata asks for it.
+     */
+    private final Kit.Warmer<String[]> warmer = new Kit.Warmer<>(1000);
+    /** How far each title's lookups ahead have got (see warmStep), so none is asked twice: the newest 300. */
+    private static final Map<String, Integer> warmStage = java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, Integer>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+            return size() > 300;
+        }
+    });
+    static final int WARM_REST_MS = 400, WARM_IDLE_MS = 5000, WARM_MOST = 40;
+    private long lastKeyAt;
+    private final Runnable warmPump = this::pumpWarm;
+    private final Runnable warmIdle = this::warmIdle;
+
+    /** A picture just selected: looked up ahead if it is still selected 400 ms later. */
+    private void warmSoon(final View card, final String[] item) {
+        if (Charts.kid || item == null || item.length < 5 || doneWarming(item[3])) return;
+        card.postDelayed(() -> {
+            if (page == null || !card.isFocused()) return;              // moved on: scrolling past, nothing asked
+            warmer.want(item[3], item);
+            pumpWarm();
+        }, WARM_REST_MS);
+    }
+
+    private static boolean doneWarming(String id) {
+        Integer at = warmStage.get(id);
+        return at != null && at >= WARM_STEPS;
+    }
+
+    /** Starts the next step when one may start, or comes back when it may. */
+    private void pumpWarm() {
+        later.removeCallbacks(warmPump);
+        if (page == null) return;
+        long now = System.currentTimeMillis();
+        long quiet = Franchise.quietMs();
+        if (quiet > 0) warmer.backOff(now, quiet);
+        final Object[] job = warmer.take(now);
+        if (job == null) {
+            long w = warmer.busy() ? -1 : warmer.waitMs(now);
+            if (w >= 0) later.postDelayed(warmPump, Math.max(50, w));
+            return;
+        }
+        final String[] item = (String[]) job[1];
+        final SharedPreferences p = a.prefs();
+        warmingNow = item[3];
+        Ui.work(() -> {
+            boolean more = false;
+            try {
+                more = warmStep(p, item);
+            } catch (Exception e) {
+                Log.w(TAG, "warm failed: " + e.getClass().getSimpleName());
+            }
+            final boolean again = more;
+            a.runOnUiThread(() -> {
+                warmingNow = null;
+                warmer.done(System.currentTimeMillis(), again);
+                pumpWarm();
+                afterWarmStep(item);
+            });
+        });
+    }
+
+    static final int WARM_STEPS = 5;
+    /** The title a look-ahead step is asking about now: its page waits for that step instead of asking twice. */
+    private String warmingNow;
+
+    /** The look-ahead is done with the title whose page is open: the page shows what it brought (once, if new). */
+    private void afterWarmStep(String[] item) {
+        if (page == null || open == null || info == null || !open[3].equals(item[3])) return;
+        if (item[3].equals(warmingNow)) return;           // more steps for it: the page is drawn once, at the end
+        Franchise.Links sets = Franchise.knownLinks(Franchise.linksKey(info.imdbId, item[3]));
+        Connections.Facts conns = info.imdbId.isEmpty() ? null : Connections.known(info.imdbId);
+        if (!setsKey(sets, open).equals(setsDrawn) || conns != null && !connsKey(conns, open).equals(connsDrawn)) redrawTitle();
+        else {
+            // Anything the look-ahead could not bring, the page asks for itself, as before.
+            setsOf(open);
+            connsOf(open);
+        }
+    }
+
+    /**
+     * One lookup of a title ahead of time (off the main thread), the same ones its page would make, each once:
+     * its details, what it belongs to, its series' titles (and the bigger one's when shown), its connections,
+     * the remakes' titles. What is known already is skipped without a question. True when more steps remain.
+     */
+    private static boolean warmStep(SharedPreferences p, String[] item) throws Exception {
+        String id = item[3];
+        Integer was = warmStage.get(id);
+        int stage = was == null ? 0 : was;
+        if (stage >= WARM_STEPS) return false;
+        warmStage.put(id, stage + 1);
+        if (stage > 0 && Franchise.quietMs() > 0) {
+            warmStage.put(id, stage);                     // Wikidata wants quiet: this step again later
+            return false;
+        }
+        Charts.Info info = stage == 0 ? Charts.infoKept(item) : Charts.knownInfo(id);
+        if (info == null) return false;                   // the details went: the page asks for itself
+        String key = Franchise.linksKey(info.imdbId, id);
+        Franchise.Links links = Franchise.knownLinks(key);
+        switch (stage) {
+            case 0:
+                return true;
+            case 1:
+                if (links == null) Franchise.linksFor(p, key, info.imdbId, info.tmdbId, item[0], Charts.isSeries(item));
+                return true;
+            case 2:
+                if (links != null) {
+                    String keep = info.imdbId == null ? "" : info.imdbId;
+                    String[] r = links.row();
+                    if (r != null && Franchise.knownTitles(r[1]) == null) Franchise.titlesOf(p, r, keep);
+                    else if (links.also() != null && wideWanted(seriesRow(links, item)) && Franchise.knownTitles(links.also()[1]) == null)
+                        Franchise.titlesOf(p, links.also(), keep);
+                }
+                return true;
+            case 3:
+                if (!info.imdbId.isEmpty() && Connections.known(info.imdbId) == null) Connections.of(p, info.imdbId);
+                return true;
+            default:
+                Connections.Facts f = info.imdbId.isEmpty() ? null : Connections.known(info.imdbId);
+                Connections.Connection r = f == null ? null : f.of(Connections.REMAKE);
+                if (r != null && Connections.knownTitles(r.key, false) == null) Connections.titlesOf(p, r.key, false);
+                return false;
+        }
+    }
+
+    /** A key: the warm-up of the titles in view stops, and starts again after 5 s of nothing pressed. */
+    private void keyForWarm() {
+        lastKeyAt = System.currentTimeMillis();
+        warmer.stopIdle();
+        later.removeCallbacks(warmIdle);
+        later.postDelayed(warmIdle, WARM_IDLE_MS);
+    }
+
+    /**
+     * Nothing pressed for 5 s on the main page, all of it drawn: the first titles of each row in view, then the
+     * watchlist and the liked titles, are queued to be looked up ahead (WARM_MOST at most, one step a second).
+     */
+    private void warmIdle() {
+        if (page == null || deep() || mode != MOVIES || Charts.kid) return;
+        if (System.currentTimeMillis() - lastKeyAt < WARM_IDLE_MS - 50) return;
+        if (fresh && body.getChildCount() == 0) return;
+        android.graphics.Rect seen = new android.graphics.Rect();
+        Map<Object, Integer> perRow = new HashMap<>();
+        for (View v : items) {
+            if (!(v.getTag() instanceof String[]) || !v.getLocalVisibleRect(seen)) continue;
+            Object grid = v.getTag(R.id.still_id);
+            Integer n = perRow.get(grid);
+            if (n != null && n >= 10) continue;
+            perRow.put(grid, n == null ? 1 : n + 1);
+            String[] t = (String[]) v.getTag();
+            if (t.length > 4 && !doneWarming(t[3])) warmer.addIdle(t[3], t, WARM_MOST);
+        }
+        for (int flag : new int[]{Library.WATCHLIST, Library.LIKED}) {
+            List<String[]> own = Library.list(a.prefs(), flag);
+            for (int i = 0; i < own.size() && i < 10; i++)
+                if (!doneWarming(own.get(i)[3])) warmer.addIdle(own.get(i)[3], own.get(i), WARM_MOST);
+        }
+        pumpWarm();
+    }
+
+    /** The page closed: nothing more is looked up ahead. */
+    private void stopWarming() {
+        warmer.clear();
+        later.removeCallbacks(warmPump);
+        later.removeCallbacks(warmIdle);
     }
 
     /** The remakes' titles that the title's page shows as pictures, or null when that row is not shown. */
@@ -2690,6 +3130,15 @@ final class Today {
     }
 
     /** Opens a collection's page straight from the search. */
+    /** From the search: a smart list ("Best animated films") as an Encore list page, opened on Encore if need be. */
+    void openSmartNow(String heading, String note, java.util.concurrent.Callable<List<String[]>> load) {
+        if (page == null) {
+            forgetKept(MOVIES);
+            showBare(MOVIES);
+        }
+        if (page != null) openFetched(-6, heading, note, null, null, true, load);
+    }
+
     void openCollectionNow(String[] c) {
         if (page == null) {
             forgetKept(MOVIES);
@@ -3508,9 +3957,8 @@ final class Today {
     /** For checking: once the open title's details arrive, its first person's page opens. */
     private boolean personNext;
 
-    /** For checking from a computer: starts a two-person match. */
+    /** The hook for the two-person match, which was taken out of Encore (28 Nov): does nothing now. */
     void showMatch() {
-        if (page != null) startMatch();
     }
 
     /** For checking from a computer: opens a mood's five picks. */
@@ -3539,10 +3987,6 @@ final class Today {
     private String listTitle = "", listNote = "", personName = "", personId = "", personRole = "";
     /** The person whose page is showing: {name, portrait, year of birth, biography}; null until fetched. */
     private String[] personInfo;
-    /** Two-person match: the ten titles, each viewer's votes, whose turn, where they are, and the stage. */
-    private List<String[]> matchSet = new ArrayList<>();
-    private boolean[][] matchVotes = new boolean[2][10];
-    private int matchWho, matchAt, matchStage;
 
     /** Opens a list that is fetched now: titles like one (`mode` -6) or a person's titles (-5). */
     /** Opens a person's own page; `who` is {name, role, id at the source}. */
@@ -3551,14 +3995,16 @@ final class Today {
         personName = who[0];
         personId = who[2];
         personRole = who[1];
-        openFetched(-5, who[0], who[1], null, null, false);
+        openFetched(-5, who[0], who[1], null, null, false, null);
     }
 
     private void openFetched(int mode, String heading, String note, String[] like, String likeGenres) {
-        openFetched(mode, heading, note, like, likeGenres, true);
+        openFetched(mode, heading, note, like, likeGenres, true, null);
     }
 
-    private void openFetched(final int mode, String heading, String note, final String[] like, final String likeGenres, boolean push) {
+    /** A list page of titles fetched now: a person's, More like this, Surprise me, or `load` (a smart list) when given. */
+    private void openFetched(final int mode, String heading, String note, final String[] like, final String likeGenres, boolean push,
+                             final java.util.concurrent.Callable<List<String[]>> load) {
         if (push) push();
         final int[] asked = {mode, 0};
         detail = asked;
@@ -3573,8 +4019,8 @@ final class Today {
             List<String[]> got = null;
             String[] who = null;
             try {
-                got = mode != -6 ? Charts.byPerson(a.prefs(), person, 60) : like == null ? Charts.surprise(a.prefs())
-                        : Charts.like(a.prefs(), like, likeGenres);
+                got = load != null ? load.call() : mode != -6 ? Charts.byPerson(a.prefs(), person, 60)
+                        : like == null ? Charts.surprise(a.prefs()) : Charts.like(a.prefs(), like, likeGenres);
             } catch (Exception e) {
                 Log.w(TAG, "list failed: " + e.getClass().getSimpleName());
             }
@@ -3663,97 +4109,239 @@ final class Today {
         }
     }
 
-    /** Two-person match: ten titles; each viewer says yes or no; the page then shows what both chose. */
-    private void startMatch() {
-        matchSet = Charts.matchSet(a.prefs());
-        matchVotes = new boolean[2][Math.max(1, matchSet.size())];
-        matchWho = 0;
-        matchAt = 0;
-        matchStage = matchSet.isEmpty() ? 2 : 0;
-        push();
-        detail = new int[]{-4, 0};
-        detailList = null;
-        render();
+    // ---- the people and collections followed -------------------------------------------------------------------
+
+    /** The page listing everyone followed, with a Following switch each (see renderManage). */
+    private static final int MANAGE = -11;
+    /** Who the people row showed on this visit ({name, id, collection or null}), and who was let go from it here. */
+    private List<Object[]> followShown;
+    private final java.util.Set<String> unfollowedHere = new java.util.HashSet<>();
+    /** Everyone on the Manage page, as it was when opened: one let go stays, so it can be followed again in place. */
+    private List<Object[]> manageList;
+    private final android.os.Handler later = new android.os.Handler(android.os.Looper.getMainLooper());
+    /** Several switches in a row ask for the followed people's titles once, a moment after the last. */
+    private final Runnable peopleRefresh = this::refreshPeople;
+
+    private void refreshPeople() {
+        Charts.refreshPeople(a);
     }
 
-    private void vote(boolean yes) {
-        matchVotes[matchWho][matchAt] = yes;
-        if (++matchAt >= matchSet.size()) {
-            matchAt = 0;
-            matchStage = matchWho == 0 ? 1 : 2;          // hand over, or show the result
-            if (matchStage == 2) a.prefs().edit().putInt("match_done", a.prefs().getInt("match_done", 0) + 1).apply();
+    /** The people followed, then the series and studios: {name, id, collection or null}. */
+    private List<Object[]> followEntries() {
+        List<Object[]> now = new ArrayList<>();
+        SharedPreferences p = a.prefs();
+        if (!Extras.on(p, "x_people")) return now;
+        for (String[] f : Charts.followed(p)) now.add(new Object[]{f[0], f[1], null});
+        if (!Charts.kid) for (String[] c : Franchise.followed(p)) now.add(new Object[]{c[2], c[1], c});
+        return now;
+    }
+
+    /**
+     * The people row: everyone followed as a round face with a name (the people, then the series and studios),
+     * one row that scrolls sideways, then Manage. OK opens their page; Menu lets one go (Menu again follows again).
+     */
+    private void followRow(List<Object[]> entries) {
+        final LinearLayout row = sideways();
+        final List<String> ids = new ArrayList<>();
+        final List<View> faces = new ArrayList<>();
+        for (final Object[] e : entries) {
+            View v = followFace(e);
+            row.addView(v);
+            if (e[2] == null) {
+                faces.add(v);
+                ids.add((String) e[1]);
+            }
         }
-        place = new int[]{0, 0};                          // focus back on Yes for the next title
+        final View manage = face("Manage", "Following", this::openManage);
+        manage.setTag(R.id.still_id, "f:manage");
+        ImageView gear = new ImageView(a);
+        gear.setImageDrawable(new Glyph(Glyph.GEAR, 0xE6FFFFFF));
+        ((FrameLayout) ((LinearLayout) manage).getChildAt(0)).addView(gear, new FrameLayout.LayoutParams(px(26), px(26), Gravity.CENTER));
+        ((TextView) ((FrameLayout) ((LinearLayout) manage).getChildAt(0)).getChildAt(0)).setText("");
+        row.addView(manage);
+        portraitsInto(faces, ids);
+    }
+
+    /** One followed person or collection in the people row. */
+    private View followFace(final Object[] e) {
+        final String name = (String) e[0], id = (String) e[1];
+        final String[] set = (String[]) e[2];
+        final View v = face(name, set == null ? "Following" : kindWord(set),
+                set == null ? () -> openPerson(new String[]{name, "Following", id}) : () -> openCollection(set));
+        v.setTag(R.id.still_id, "f:" + id);
+        final TextView second = (TextView) ((LinearLayout) v).getChildAt(2);
+        final Runnable show = () -> {
+            boolean on = following(id, set);
+            v.setAlpha(on ? 1f : 0.45f);
+            second.setText(on ? (set == null ? "Following" : kindWord(set)) : "Not following");
+        };
+        show.run();
+        menuOn.put(v, () -> {
+            Boolean on = switchFollow(name, id, set);
+            if (on == null) return;
+            if (!on) unfollowedHere.add(id);
+            show.run();
+            a.notice(on ? "Following " + name + " again" : "Unfollowed " + name + "   ·   Menu again to undo");
+        });
+        return v;
+    }
+
+    private boolean following(String id, String[] set) {
+        return set == null ? Charts.follows(a.prefs(), id) : Franchise.follows(a.prefs(), id);
+    }
+
+    /**
+     * Follows or lets go of a person (`set` null) or a collection. True: followed now; false: let go; null: not
+     * followed, as the most already are (said in a notice). The followed people's titles are asked for again a
+     * moment after the last switch.
+     */
+    private Boolean switchFollow(String name, String id, String[] set) {
+        SharedPreferences p = a.prefs();
+        boolean was = following(id, set);
+        if (set == null) {
+            if (!was && Charts.followed(p).size() >= Charts.MAX_FOLLOWED) {
+                a.notice("You follow " + Charts.MAX_FOLLOWED + " people, the most. Unfollow someone first.");
+                return null;
+            }
+            Charts.toggleFollow(p, name, id);
+        } else if (!Franchise.toggleFollow(p, set)) {
+            a.notice("You follow " + Franchise.MAX_FOLLOWED + " series and studios, the most. Unfollow one first.");
+            return null;
+        }
+        later.removeCallbacks(peopleRefresh);
+        later.postDelayed(peopleRefresh, 1500);
+        return !was;
+    }
+
+    /** The portraits of the people among `faces` (one request for all, kept for the run), put in as they come. */
+    private void portraitsInto(final List<View> faces, final List<String> ids) {
+        if (ids.isEmpty()) return;
+        final int mineGen = renderGen;
+        Ui.work(() -> {
+            final Map<String, String> got = Charts.portraits(a.prefs(), ids);
+            a.runOnUiThread(() -> {
+                if (page == null || mineGen != renderGen) return;
+                for (int k = 0; k < faces.size() && k < ids.size(); k++) {
+                    String u = got.get(ids.get(k));
+                    Object ph = faces.get(k).getTag(R.id.icon);
+                    if (u != null && !u.isEmpty() && ph instanceof Art) loadImage(u, (Art) ph, px(80));
+                }
+            });
+        });
+    }
+
+    /** Manage: everyone followed, each with a Following switch, as a page of its own (Back or Done returns). */
+    private void openManage() {
+        push();
+        detail = new int[]{MANAGE, 0};
+        detailList = null;
+        listTitle = "Following";
+        manageList = followEntries();
         render();
     }
 
-    private void renderMatch() {
+    private void renderManage() {
+        int people = 0;
+        for (Object[] e : manageList) if (e[2] == null) people++;
         LinearLayout head = new LinearLayout(a);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.setPadding(px(2), px(8), 0, px(10));
-        TextView k = text("MATCH", 15, 0xFFFFFFFF);
+        TextView k = text("FOLLOWING", 15, 0xFFFFFFFF);
         k.setLetterSpacing(0.18f);
         head.addView(k);
-        String where = matchStage == 2 ? "what you both chose" : matchStage == 1 ? "hand over the remote"
-                : (matchWho == 0 ? "first viewer" : "second viewer") + "  \u00B7  " + (matchAt + 1) + " of " + matchSet.size();
-        head.addView(text("  \u00B7  " + where, 13, 0xA6FFFFFF), new LinearLayout.LayoutParams(0, -2, 1f));
-        head.addView(text("Back leaves", 11, 0x99FFFFFF));
+        int sets = manageList.size() - people;
+        head.addView(text("  ·  " + people + (people == 1 ? " person" : " people") + (sets == 0 ? "" : ", " + sets
+                + (sets == 1 ? " series or studio" : " series and studios")) + "   ·   OK switches", 13, 0xA6FFFFFF), new LinearLayout.LayoutParams(0, -2, 1f));
+        head.addView(button("Done", false, this::leaveManage));
         body.addView(head);
         body.addView(rule(0x59FFFFFF, 0));
-        LinearLayout acts = new LinearLayout(a);
-        acts.setPadding(px(2), px(22), 0, 0);
-        if (matchStage == 0) {
-            String[] t = matchSet.get(matchAt);
-            TextView name = text(t[0], 30, 0xFFFFFFFF);
-            name.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-            name.setPadding(px(2), px(26), 0, 0);
-            body.addView(name);
-            String facts = Charts.released(t[3], t[1]) + (t.length > 5 && !t[5].isEmpty() ? "   \u00B7   IMDb " + t[5] : "")
-                    + (t[2].isEmpty() ? "" : "   \u00B7   Rotten Tomatoes " + t[2] + "%") + "   \u00B7   " + (t[3].startsWith("ts") ? "Series" : "Film");
-            TextView meta = text(facts, 14, 0xCCFFFFFF);
-            meta.setPadding(px(2), px(6), 0, 0);
-            body.addView(meta);
-            acts.addView(button("Yes, I'd watch it", false, () -> vote(true)));
-            acts.addView(button("No", false, () -> vote(false)));
-        } else if (matchStage == 1) {
-            TextView msg = text("Now pass the remote. The second viewer votes on the same " + matchSet.size() + " titles, without seeing your answers.", 16, 0xE6FFFFFF);
-            msg.setPadding(px(2), px(26), px(200), 0);
-            body.addView(msg);
-            acts.addView(button("Start", false, () -> {
-                matchWho = 1;
-                matchStage = 0;
-                place = new int[]{0, 0};
-                render();
-            }));
-        } else {
-            List<String[]> both = new ArrayList<>();
-            for (int i = 0; i < matchSet.size(); i++) if (matchVotes[0][i] && matchVotes[1][i]) both.add(matchSet.get(i));
-            acts.addView(button("Ten more", false, () -> {
-                matchSet = Charts.matchSet(a.prefs());
-                matchVotes = new boolean[2][Math.max(1, matchSet.size())];
-                matchWho = 0;
-                matchAt = 0;
-                matchStage = matchSet.isEmpty() ? 2 : 0;
-                place = new int[]{0, 0};
-                render();
-            }));
-            if (both.isEmpty()) {
-                TextView none = text(matchSet.isEmpty() ? "Nothing to vote on yet: the lists are still loading." : "No title got a yes from both of you this time.", 16, 0xE6FFFFFF);
-                none.setPadding(px(2), px(26), 0, 0);
-                body.addView(none);
-            } else {
-                body.addView(acts);
-                acts = null;
-                TextView l = text("BOTH SAID YES", 11, 0xF2FFFFFF);
-                l.setLetterSpacing(0.14f);
-                l.setPadding(px(6), px(22), 0, px(4));
-                body.addView(l);
-                plain = true;
-                wide(both, 2);
-                plain = false;
+        if (manageList.isEmpty()) {
+            TextView none = text("Nobody followed yet. Open a person's or a series' page and choose Follow.", 14, 0xB3FFFFFF);
+            none.setPadding(px(2), px(20), 0, 0);
+            body.addView(none);
+            return;
+        }
+        final List<View> faces = new ArrayList<>();
+        final List<String> ids = new ArrayList<>();
+        // Two to a line, so a long list stays short; Up and Down go line by line.
+        LinearLayout line = null;
+        for (int i = 0; i < manageList.size(); i++) {
+            if (i % 2 == 0) {
+                line = new LinearLayout(a);
+                line.setPadding(0, px(i == 0 ? 14 : 6), 0, 0);
+                body.addView(line);
+            }
+            Object[] e = manageList.get(i);
+            View r = manageRow(e);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+            lp.setMarginEnd(px(12));
+            line.addView(r, lp);
+            if (e[2] == null) {
+                faces.add(r);
+                ids.add((String) e[1]);
             }
         }
-        if (acts != null) body.addView(acts);
+        if (manageList.size() % 2 == 1) line.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
+        portraitsInto(faces, ids);
+    }
+
+    /** Done on the Manage page: back to where it was opened from, as Back does. */
+    private void leaveManage() {
+        detail = null;
+        place = null;
+        if (!backs.isEmpty()) pop();
+        render();
+    }
+
+    /** A line of the Manage page: the face, the name and what it is, and the switch; OK turns it off and on. */
+    private View manageRow(final Object[] e) {
+        final String name = (String) e[0], id = (String) e[1];
+        final String[] set = (String[]) e[2];
+        final LinearLayout r = new LinearLayout(a);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(px(10), px(8), px(14), px(8));
+        r.setFocusable(true);
+        r.setTag(R.id.still_id, "m:" + id);
+        FrameLayout c = Kit.circle(a, name, 15);
+        r.setTag(R.id.icon, c.getTag(R.id.icon));
+        r.addView(c, new LinearLayout.LayoutParams(px(46), px(46)));
+        LinearLayout words = new LinearLayout(a);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.setPadding(px(12), 0, px(8), 0);
+        TextView n = text(name, 14, 0xFFFFFFFF);
+        n.setSingleLine(true);
+        n.setEllipsize(TextUtils.TruncateAt.END);
+        words.addView(n);
+        words.addView(text(set == null ? "Person" : kindWord(set), 11, 0x99FFFFFF));
+        r.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
+        final TextView sw = text("", 12, 0xFFFFFFFF);
+        sw.setPadding(px(12), px(4), px(12), px(4));
+        sw.setSingleLine(true);
+        r.addView(sw);
+        final Runnable show = () -> {
+            boolean on = following(id, set);
+            sw.setText(on ? "✓  Following" : "Follow");
+            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+            g.setCornerRadius(px(200));
+            int tint = Ui.GREEN & 0x00FFFFFF;
+            g.setColor(on ? 0x59000000 | tint : 0x1FFFFFFF);
+            g.setStroke(px(1), on ? 0xB3000000 | tint : 0x33FFFFFF);
+            sw.setBackground(g);
+            n.setAlpha(on ? 1f : 0.6f);
+        };
+        show.run();
+        // OK switches in place: the list never moves, and a person let go stays on it to be followed again.
+        r.setTag((Runnable) () -> {
+            Boolean on = switchFollow(name, id, set);
+            if (on == null) return;
+            if (!on) unfollowedHere.add(id);
+            show.run();
+            a.notice(on ? "Following " + name : "Unfollowed " + name);
+        });
+        r.setBackground(rest(px(14)));
+        r.setOnFocusChangeListener((v, f) -> r.setBackground(f ? lit(r, px(14), Ui.FOCUS) : rest(px(14))));
+        items.add(r);
+        return r;
     }
 
     /** Opens the "See all" page for a list: its sixty most popular titles, fetched now. */
@@ -3796,12 +4384,16 @@ final class Today {
 
     /** The "See all" page: one list in one country, in four columns. Disliked titles are left out. */
     private void renderDetail() {
-        if (detail[0] == -4) {
-            renderMatch();
-            return;
-        }
         if (detail[0] == -5) {
             renderPerson();
+            return;
+        }
+        if (detail[0] == MANAGE) {
+            renderManage();
+            return;
+        }
+        if (detail[0] == YOU) {
+            renderYou();
             return;
         }
         if (detail[0] == COLLECTION) {
@@ -3900,7 +4492,7 @@ final class Today {
         }
         if (detail[0] < 0) {
             // The viewer's own list, newest first, without rank numbers.
-            List<String[]> mine = Library.list(a.prefs(), detail[1]);
+            List<String[]> mine = ownList("own" + detail[1], Library.list(a.prefs(), detail[1]));
             LinearLayout head = new LinearLayout(a);
             head.setGravity(Gravity.CENTER_VERTICAL);
             head.setPadding(px(2), px(8), 0, px(10));
@@ -3919,7 +4511,9 @@ final class Today {
                 return;
             }
             omitMark = detail[1];
+            leaveAs = "own";
             allPictures(kindChoice(mine));
+            leaveAs = null;
             omitMark = 0;
             return;
         }
@@ -3945,7 +4539,9 @@ final class Today {
         }
         rankPictures = "top".equals(cat[2]);       // a chart's See all is numbered, 1 to 100
         // Everything not watched or disliked, then a hundred of it: half films, half series where there are both.
+        leaveAs = "cat";
         allPictures(kindChoice(pick(detailList, new java.util.HashSet<String>(), Integer.MAX_VALUE), Charts.SEE_ALL));
+        leaveAs = null;
         rankPictures = false;
     }
 
@@ -4917,12 +5513,14 @@ final class Today {
         for (final int f : markOrder(listFlag)) {
             quickRow(pane, quickWords(f, flags, listFlag), () -> {
                 int before = Library.flags(p, t[3]);
+                holdPlace(t[3]);                     // first: the recommendations refreshed below keep it in place
                 Library.toggle(p, t, "", f);
                 int after = Library.flags(p, t[3]);
                 if (f == Library.WATCHED && (after & Library.WATCHED) != 0)
                     for (Xtream.Item x : mine) IptvStore.forgetTitle(a, x.key());
                 Charts.refreshPicks(a);
                 a.notice(markNotice(f, before, after));
+                if (page != null) remark(t[3]);
                 if (changed != null) changed.run();
             });
         }
@@ -5029,7 +5627,10 @@ final class Today {
     private void hintMenu(View now) {
         if (menuHint == null || page == null) return;
         boolean picture = now != null && now.getTag() instanceof String[] && menuOn.get(now) == null;
-        String want = picture ? "More actions" : "Customize";
+        // On a face in the people row Menu lets that one go (and, pressed again, follows again).
+        Object face = now == null ? null : now.getTag(R.id.still_id);
+        boolean followed = face instanceof String && ((String) face).startsWith("f:") && menuOn.get(now) != null;
+        String want = picture ? "More actions" : followed ? "Unfollow or undo" : "Customize";
         if (!want.contentEquals(menuHint.getText())) menuHint.setText(want);
     }
 

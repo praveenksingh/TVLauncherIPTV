@@ -418,6 +418,28 @@ final class SearchOverlay {
         results.getChildAt(results.getChildCount() - 1).setTag(R.id.still_id, t);   // for Menu: the title itself
     }
 
+    /**
+     * The smart list the words ask for (see SmartSearch), or null: when they are a title's name, including a
+     * title the catalogue or Encore has just found by exactly those words ("Inside Out", "Old").
+     */
+    private SmartSearch.Filter smartFor(String words) {
+        SmartSearch.Filter f = SmartSearch.parse(words);
+        if (f == null) return null;
+        String want = Franchise.plain(words);
+        for (String[] t : elsewhere) if (Franchise.plain(t[0]).equals(want)) return null;
+        for (Object[] hit : inNext) if (Franchise.plain(((String[]) hit[0])[0]).equals(want)) return null;
+        return f;
+    }
+
+    /**
+     * Opens a smart list as an Encore list page (All / Films / Series, its heading pinned, Menu on a title), as
+     * any other list there; the pane closes.
+     */
+    private void openSmart(final SmartSearch.Filter f) {
+        close();
+        a.today.openSmartNow(SmartSearch.title(f), SmartSearch.note(f), () -> SmartSearch.load(a.prefs(), f));
+    }
+
     private void draw(String words) {
         if (results == null) return;
         View had = results.findFocus();
@@ -429,6 +451,11 @@ final class SearchOverlay {
             return;
         }
         final Set<String> shown = new HashSet<>();
+        final SmartSearch.Filter smart = smartFor(words);
+        if (smart != null) {
+            // Words that read as a list ("short comedies on netflix"): one line to that list, above the titles.
+            row("smart:" + words, "≡", "Smart list: " + SmartSearch.heading(smart), "›", () -> openSmart(smart));
+        }
         if (!inNext.isEmpty()) {
             caption("IN ENCORE");
             for (Object[] hit : inNext) {
@@ -478,7 +505,7 @@ final class SearchOverlay {
                 }
             }
         }
-        boolean any = !inNext.isEmpty() || !sets.isEmpty() || (!onlyNext && !elsewhere.isEmpty());
+        boolean any = smart != null || !inNext.isEmpty() || !sets.isEmpty() || (!onlyNext && !elsewhere.isEmpty());
         hint.setText(looking ? "Searching…" : !any ? (onlyNext ? "Nothing by that name in Encore." : "Nothing by that name.")
                 : "OK opens the title's page, where you choose how to watch it.   Back closes.");
         if (hadId != null) {

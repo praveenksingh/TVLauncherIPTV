@@ -467,8 +467,19 @@ final class Charts {
     private static List<String[]> unmarked(SharedPreferences p, List<String[]> titles) {
         if (titles == null) return null;
         List<String[]> kept = new ArrayList<>();
-        for (String[] t : titles) if (Library.flags(p, t[3]) == 0) kept.add(t);
+        for (String[] t : titles) if (Library.flags(p, t[3]) == 0 || held.contains(t[3])) kept.add(t);
         return kept;
+    }
+
+    /**
+     * Titles marked on the open Encore page (main thread only): they stay in the recommendations, at their places,
+     * until the page is opened afresh, so a like or a watched never takes the picture away from under the selector.
+     */
+    static final java.util.Set<String> held = new java.util.HashSet<>();
+
+    /** Fresh recommendations, with the held titles of the ones showing now put back at their places. */
+    private static List<String[]> picksKeeping(SharedPreferences p, List<String[]> fresh) {
+        return Kit.keepPlaces(cache.get(PICKS), unmarked(p, fresh), held);
     }
 
     static boolean countryOn(SharedPreferences p, int c) {
@@ -536,7 +547,7 @@ final class Charts {
                 // Recommendations refreshed after a mark while this ran are newer: they stay. Else these, less
                 // anything marked meanwhile.
                 if (picksGen != picksWere) got.remove(PICKS);
-                else if (got.containsKey(PICKS)) got.put(PICKS, unmarked(p, got.get(PICKS)));
+                else if (got.containsKey(PICKS)) got.put(PICKS, picksKeeping(p, got.get(PICKS)));
                 if (!got.isEmpty()) cache.putAll(got);
                 // Only a refresh that brought a country's lists counts as one. The picks and people lists are made
                 // without the catalogue, so they used to stamp a failed refresh as done, and the charts said
@@ -645,7 +656,7 @@ final class Charts {
             }
             a.runOnUiThread(() -> {
                 if (!stillFor(a, who, gen) || mine != picksGen) return;   // another profile's, or a newer one is coming
-                if (got.containsKey(PICKS)) got.put(PICKS, unmarked(p, got.get(PICKS)));
+                if (got.containsKey(PICKS)) got.put(PICKS, picksKeeping(p, got.get(PICKS)));
                 cache.putAll(got);
                 save(p);
                 if (a.today != null) a.today.render();
@@ -944,6 +955,35 @@ final class Charts {
         return null;
     }
 
+    /**
+     * Details fetched lately, by title id: {Info, when}. A handful only (each is a few kilobytes), for a quarter of
+     * an hour: a title looked at ahead of time (Encore's warm-up, Match's next card) then opens complete at once.
+     */
+    private static final Map<String, Object[]> infos = new java.util.LinkedHashMap<String, Object[]>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Object[]> eldest) {
+            return size() > 16;
+        }
+    };
+    static final long INFO_KEPT_MS = 15 * 60_000L;
+
+    /** A title's details if fetched lately (no network), else null. Main thread is fine. */
+    static synchronized Info knownInfo(String id) {
+        Object[] i = infos.get(id);
+        return i == null || System.currentTimeMillis() - (Long) i[1] > INFO_KEPT_MS ? null : (Info) i[0];
+    }
+
+    /** As info, and kept for a while (see knownInfo). Network call: off the main thread. */
+    static Info infoKept(String[] item) throws Exception {
+        Info have = knownInfo(item[3]);
+        if (have != null) return have;
+        Info got = info(item);
+        synchronized (Charts.class) {
+            infos.put(item[3], new Object[]{got, System.currentTimeMillis()});
+        }
+        return got;
+    }
+
     /** Details and Fire TV offers for one title. Network call: run it off the main thread. */
     static Info info(String[] item) throws Exception {
         String cc = item[4];
@@ -1229,7 +1269,7 @@ final class Charts {
             a.runOnUiThread(() -> {
                 if (!stillFor(a, who, gen)) return;        // begun under another profile: its titles are dropped
                 if (mine != picksGen) got.remove(PICKS);   // a newer list of recommendations is coming
-                else if (got.containsKey(PICKS)) got.put(PICKS, unmarked(p, got.get(PICKS)));
+                else if (got.containsKey(PICKS)) got.put(PICKS, picksKeeping(p, got.get(PICKS)));
                 cache.putAll(got);
                 save(p);
                 if (a.today != null) a.today.render();
@@ -1445,25 +1485,6 @@ final class Charts {
         } catch (Exception ignored) {
         }
         return out;
-    }
-
-    /** Ten titles for two viewers to vote on: from the top lists, not yet watched or disliked, shuffled. */
-    static List<String[]> matchSet(SharedPreferences p) {
-        List<String[]> pool = new ArrayList<>();
-        List<String> seen = new ArrayList<>();
-        int c = mainCountry(p);
-        for (String[] cat : CATS) {
-            if (!"top".equals(cat[2]) && !"hype".equals(cat[0]) && !"acclaimed".equals(cat[0])) continue;
-            List<String[]> l = list(c, cat);
-            if (l == null) continue;
-            for (String[] t : l) {
-                if (seen.contains(t[3]) || (Library.flags(p, t[3]) & (Library.WATCHED | Library.DISLIKED)) != 0) continue;
-                seen.add(t[3]);
-                pool.add(t);
-            }
-        }
-        java.util.Collections.shuffle(pool);
-        return pool.size() > 10 ? new ArrayList<>(pool.subList(0, 10)) : pool;
     }
 
     /**
