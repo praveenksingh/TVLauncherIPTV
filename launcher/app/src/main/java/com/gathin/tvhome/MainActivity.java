@@ -368,12 +368,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         who.setContentDescription("Change profile");
         int ring = (int) (3 * density);
         who.setPadding(ring, ring, ring, ring);
-        String[] me = Profiles.current(this);
-        View face = Profiles.face(this, me, 16);          // the same photo or coloured initials as on "Who's watching?"
-        FrameLayout.LayoutParams faceAt = new FrameLayout.LayoutParams(-1, -1);
-        int inset = (int) (3.5f * density);          // inside the ring, so the ring is never drawn over
-        faceAt.setMargins(inset, inset, inset, inset);
-        who.addView(face, faceAt);
+        showWho();
         for (ViewParent up = bar; up instanceof ViewGroup; up = up.getParent()) {
             ((ViewGroup) up).setClipChildren(false);  // the focused picture grows a little past the bar
             ((ViewGroup) up).setClipToPadding(false);
@@ -465,7 +460,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (slept || firstShow) {            // just started, or back from sleep: who is watching?
             slept = false;
             firstShow = false;
-            if (!picker.isOpen()) picker.show(false);
+            // Always the cards, with Back doing nothing: a PIN pad left up when the TV slept (setting a PIN in
+            // More settings, the Kids lock for the Control Center) is not what anyone waking it expects.
+            picker.show(false);
         }
         resumed = true;
         if (Profiles.entering) {             // a profile was just chosen: arrive, do not just appear
@@ -1260,6 +1257,22 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (hour < 17) return 1;
         if (hour < 22) return 2;
         return 3;
+    }
+
+    /**
+     * Draws the active profile's face on the top bar's round button, and greets them by name. Again after a
+     * rename or a new picture, which change neither by themselves until the next rebuild.
+     */
+    void showWho() {
+        if (!(btnProfile instanceof FrameLayout)) return;
+        FrameLayout who = (FrameLayout) btnProfile;
+        who.removeAllViews();
+        View face = Profiles.face(this, Profiles.current(this), 16);   // the same photo or coloured initials as on "Who's watching?"
+        FrameLayout.LayoutParams faceAt = new FrameLayout.LayoutParams(-1, -1);
+        int inset = (int) (3.5f * density);          // inside the ring, so the ring is never drawn over
+        faceAt.setMargins(inset, inset, inset, inset);
+        who.addView(face, faceAt);
+        if (greeting != null) updateGreeting();
     }
 
     private void updateGreeting() {

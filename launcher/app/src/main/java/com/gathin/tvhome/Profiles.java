@@ -202,8 +202,34 @@ final class Profiles {
     static String cleanName(String typed) {
         if (typed == null) return "";
         String s = typed.replaceAll("[\\p{Cntrl}\\s]+", " ").trim();
-        if (s.codePointCount(0, s.length()) > 20) s = s.substring(0, s.offsetByCodePoints(0, 20)).trim();
+        if (s.codePointCount(0, s.length()) > NAME_MAX) s = s.substring(0, s.offsetByCodePoints(0, NAME_MAX)).trim();
         return s;
+    }
+
+    /** The longest name kept, in characters (cleanName cuts what is longer; the name box stops there too). */
+    static final int NAME_MAX = 20;
+
+    /**
+     * Why a typed name cannot be kept for profile `id` (null for a new one), or null when it can: nothing but
+     * spaces, or another profile (the guest too) already has it, so two cards would look the same.
+     */
+    static String nameProblem(List<String[]> profiles, String typed, String id) {
+        String clean = cleanName(typed);
+        if (clean.isEmpty()) return "Type a name first";
+        for (String[] p : profiles) {
+            if (!p[0].equals(id) && p[1].equalsIgnoreCase(clean)) return "There is already a profile called " + p[1] + ". Type another name.";
+        }
+        return null;
+    }
+
+    /** The first coloured initials no profile wears yet ("c0".."c5"), so a new profile does not start as someone else's photo. */
+    static String freeColour(List<String[]> profiles) {
+        for (int i = 0; i < COLOURS.length; i++) {
+            boolean used = false;
+            for (String[] p : profiles) if (("c" + i).equals(p[3])) used = true;
+            if (!used) return "c" + i;
+        }
+        return "c0";
     }
 
     /** An id no profile has, made from the time: it names the new profile's settings file. */
@@ -224,7 +250,7 @@ final class Profiles {
     static String[] add(Context c, String name, String picture, boolean child) {
         List<String[]> list = editable(c);
         String clean = cleanName(name);
-        if (clean.isEmpty() || !canAdd(list)) return null;
+        if (nameProblem(list, clean, null) != null || !canAdd(list)) return null;
         String[] p = {newId(list, System.currentTimeMillis()), clean, child ? "1" : "0", picture, "0"};
         list.add(list.size() - 1, p);
         save(c, list);
@@ -239,9 +265,9 @@ final class Profiles {
         save(c, list);
     }
 
+    /** A blank name, or one another profile has, is never kept: the old name stays. */
     static void rename(Context c, String id, String name) {
-        String clean = cleanName(name);
-        if (!clean.isEmpty()) change(c, id, 1, clean);
+        if (nameProblem(all(c), name, id) == null) change(c, id, 1, cleanName(name));
     }
 
     static void setPicture(Context c, String id, String picture) {
@@ -568,9 +594,15 @@ final class Profiles {
             pad("Enter the PIN", pin(a), null, then, cancel, "That is not the PIN. Try again, or press Back.");
         }
 
-        /** Sets a new four-digit Kids lock PIN. */
-        void choosePin(Runnable then) {
-            pad("Choose a 4-digit PIN", null, chosen -> setPin(a, chosen), then, null, null);
+        /**
+         * Sets a new four-digit Kids lock PIN, typed twice: one slip would otherwise keep a grown-up out of their own
+         * profile once a child's is in use. Back on either pad runs `cancel` (when not null) and sets nothing.
+         */
+        void choosePin(final Runnable then, final Runnable cancel) {
+            pad("Choose a 4-digit PIN", null, first -> pad("Enter the same PIN again", first, null, () -> {
+                setPin(a, first);
+                then.run();
+            }, cancel, "The two PINs were not the same. Try again, or press Back."), null, cancel, null);
         }
 
         /** Asks for profile `p`'s own PIN, then runs `then`; with none set it runs at once. */
@@ -760,7 +792,11 @@ final class Profiles {
          * from there comes back here. Not in a child's profile, and not for the guest (an extra switches it).
          */
         private void manage(String[] p) {
-            if (kid(a) || isGuest(p)) return;
+            if (kid(a)) return;
+            if (isGuest(p)) {                  // said, so holding OK on it does not look broken
+                a.notice("The guest has nothing to change: it forgets everything when the TV sleeps");
+                return;
+            }
             final String id = p[0];
             close();
             Runnable back = a.sheet.backToPicker;
