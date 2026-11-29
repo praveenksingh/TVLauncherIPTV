@@ -456,8 +456,15 @@ final class Charts {
         // The titles held in place were the last profile's; held belongs to the main thread (an import may call
         // this from its own).
         android.os.Looper main = android.os.Looper.getMainLooper();
-        if (main == null || android.os.Looper.myLooper() == main) held.clear();
-        else new android.os.Handler(main).post(held::clear);
+        if (main == null || android.os.Looper.myLooper() == main) forgetHeld();
+        else new android.os.Handler(main).post(Charts::forgetHeld);
+    }
+
+    /** No title is held any more, and the recommendations kept back for the last profile are dropped. */
+    private static void forgetHeld() {
+        held.clear();
+        waiting = null;
+        waitingFor = null;
     }
 
     /** True when a refresh begun under profile `who` at `gen` may store what it got (see generation). */
@@ -482,9 +489,35 @@ final class Charts {
      */
     static final java.util.Set<String> held = new java.util.HashSet<>();
 
-    /** Fresh recommendations, with the held titles of the ones showing now put back at their places. */
+    /**
+     * Fresh recommendations as they may be shown now. While titles are held (marked on the open Encore page) the
+     * list showing stays as it is: a fresh one would bring a 51st title and move the cards around the one just
+     * marked. The fresh one waits (see settled) until the page is opened afresh.
+     */
     private static List<String[]> picksKeeping(SharedPreferences p, List<String[]> fresh) {
-        return Kit.keepPlaces(cache.get(PICKS), unmarked(p, fresh), held);
+        List<String[]> now = cache.get(PICKS);
+        if (!held.isEmpty() && now != null) {
+            waiting = unmarked(p, fresh);
+            waitingFor = p;
+            return now;
+        }
+        waiting = null;
+        return unmarked(p, fresh);
+    }
+
+    /** Fresh recommendations kept back while titles were held (main thread only), and the settings they were for. */
+    private static List<String[]> waiting;
+    private static SharedPreferences waitingFor;
+
+    /** The recommendations, with the ones kept back put in once nothing is held any more (main thread). */
+    private static List<String[]> settled() {
+        android.os.Looper main = android.os.Looper.getMainLooper();
+        if (waiting != null && held.isEmpty() && main != null && android.os.Looper.myLooper() == main) {
+            cache.put(PICKS, unmarked(waitingFor, waiting));
+            waiting = null;
+            waitingFor = null;
+        }
+        return cache.get(PICKS);
     }
 
     static boolean countryOn(SharedPreferences p, int c) {
@@ -634,13 +667,13 @@ final class Charts {
 
     /** The recommendations of one kind: films, or series. */
     static List<String[]> picksOf(boolean series) {
-        List<String[]> all = cache.get(PICKS), out = new ArrayList<>();
+        List<String[]> all = settled(), out = new ArrayList<>();
         if (all != null) for (String[] t : all) if (isSeries(t) == series) out.add(t);
         return out;
     }
 
     static List<String[]> picks() {
-        return cache.get(PICKS);
+        return settled();
     }
 
     /** Recomputes the recommendations in the background (after a title is liked, saved or marked watched). */
@@ -664,7 +697,8 @@ final class Charts {
                 if (got.containsKey(PICKS)) got.put(PICKS, picksKeeping(p, got.get(PICKS)));
                 cache.putAll(got);
                 save(p);
-                if (a.today != null) a.today.render();
+                // Kept back while titles are held: nothing new to draw, and a redraw would move the rows about.
+                if (waiting == null && a.today != null) a.today.render();
             });
         });
     }
@@ -1177,15 +1211,27 @@ final class Charts {
                 new JSONObject().put("query", q).toString())).getJSONObject("data").getJSONObject("l").getJSONArray("edges"), cc);
     }
 
-    /** The people the viewer follows: {name, person id}. */
+    /**
+     * The people the viewer follows: {name, person id, "Actor" or "Director" or "" when not known}. The role is kept
+     * from the follow on (older follows have none), so the Manage page can say what each one is.
+     */
     static List<String[]> followed(SharedPreferences p) {
         List<String[]> out = new ArrayList<>();
         try {
             JSONArray arr = new JSONArray(p.getString("people", "[]"));
-            for (int i = 0; i < arr.length(); i++) out.add(new String[]{arr.getJSONArray(i).getString(0), arr.getJSONArray(i).getString(1)});
+            for (int i = 0; i < arr.length(); i++) {
+                JSONArray f = arr.getJSONArray(i);
+                out.add(new String[]{f.getString(0), f.getString(1), f.optString(2, "")});
+            }
         } catch (Exception ignored) {
         }
         return out;
+    }
+
+    /** What a followed person is ("Actor", "Director"), or "" when not known (followed before roles were kept). */
+    static String roleOf(SharedPreferences p, String personId) {
+        for (String[] f : followed(p)) if (f[1].equals(personId)) return f[2];
+        return "";
     }
 
     static boolean follows(SharedPreferences p, String personId) {
@@ -1197,6 +1243,11 @@ final class Charts {
     static final int MAX_FOLLOWED = 50;
 
     static void toggleFollow(SharedPreferences p, String name, String personId) {
+        toggleFollow(p, name, personId, "");
+    }
+
+    /** As above, keeping what the person is (`role`: "Actor", "Director", or "" when not known). */
+    static void toggleFollow(SharedPreferences p, String name, String personId, String role) {
         List<String[]> all = followed(p);
         boolean had = false;
         for (java.util.Iterator<String[]> it = all.iterator(); it.hasNext(); ) {
@@ -1205,9 +1256,13 @@ final class Charts {
                 had = true;
             }
         }
-        if (!had && all.size() < MAX_FOLLOWED) all.add(new String[]{name, personId});
+        if (!had && all.size() < MAX_FOLLOWED) all.add(new String[]{name, personId, role == null ? "" : role});
         JSONArray arr = new JSONArray();
-        for (String[] f : all) arr.put(new JSONArray().put(f[0]).put(f[1]));
+        for (String[] f : all) {
+            JSONArray one = new JSONArray().put(f[0]).put(f[1]);
+            if (!f[2].isEmpty()) one.put(f[2]);
+            arr.put(one);
+        }
         p.edit().putString("people", arr.toString()).apply();
     }
 

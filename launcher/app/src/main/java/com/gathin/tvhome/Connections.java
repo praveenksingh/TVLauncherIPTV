@@ -167,11 +167,28 @@ final class Connections {
 
     /** What a source is, in a word ("novel", "play", "manga"), from its kinds; "book" when nothing fits better. */
     static String form(List<String> kinds) {
+        String f = formOrNone(kinds);
+        return f.isEmpty() ? "book" : f;
+    }
+
+    /** As form, but "" when no kind says what it is (Avengers, a superhero team, is no book). */
+    static String formOrNone(List<String> kinds) {
         for (String[] f : FORMS) {
             Pattern p = Pattern.compile("\\b" + f[0] + "\\b");
             if (any(p, kinds)) return f[1];
         }
-        return "book";
+        return "";
+    }
+
+    /** "Same source: Dune (novel)", or "Same source: Avengers" when what it is is not known. */
+    static String sourceLabel(String name, List<String> kinds) {
+        String f = formOrNone(kinds);
+        return "Same source: " + name + (f.isEmpty() ? "" : " (" + f + ")");
+    }
+
+    /** A subject too wide to share: "20th century" (Stranger Things), "2nd millennium". */
+    static boolean tooWide(String subject) {
+        return subject != null && TOO_LONG.matcher(subject.toLowerCase(Locale.US)).find();
     }
 
     /** "Set in: …" for a place, a period, or both ("1940s Washington, D.C.", "London in the interwar period"). */
@@ -391,7 +408,7 @@ final class Connections {
         if (pick == null) return;
         int others = pick.n - 1;
         if (others < 1 || (others < 2 && !out.remakes.isEmpty())) return;
-        out.all.add(new Connection(SOURCE, "Same source: " + pick.name + " (" + form(kinds.get(pick.id)) + ")", "s:" + pick.id));
+        out.all.add(new Connection(SOURCE, sourceLabel(pick.name, kinds.get(pick.id)), "s:" + pick.id));
     }
 
     /**
@@ -430,7 +447,7 @@ final class Connections {
     private static void subject(Facts out, List<Shared> shared, Set<String> dated) {
         Shared pick = null;
         for (Shared s : shared)
-            if (SUBJECT.equals(s.kind) && dated.contains(s.id) && s.n - 1 >= OTHERS_FOR_SUBJECT && (pick == null || s.n > pick.n)) pick = s;
+            if (SUBJECT.equals(s.kind) && dated.contains(s.id) && !tooWide(s.name) && s.n - 1 >= OTHERS_FOR_SUBJECT && (pick == null || s.n > pick.n)) pick = s;
         if (pick != null) out.all.add(new Connection(SUBJECT, "About: " + pick.name, "about:" + pick.id));
     }
 
@@ -605,6 +622,11 @@ final class Connections {
     private static final String TITLE = "wdt:P345 ?i. FILTER(STRSTARTS(?i, \"tt\"))";
     private static final String NOT_EPISODE = " FILTER NOT EXISTS { ?m wdt:P31 wd:Q21191270 }";
     private static final String DATED = "wdt:P580|wdt:P585|wdt:P619";
+    /**
+     * Video games and short films made from a title are not its remakes: Toy Story's own game (1995) made its page
+     * say "Remade as: Toy Story (1995)". Left out as Franchise's series lists leave them out.
+     */
+    private static final String NOT_GAME_OR_SHORT = " FILTER NOT EXISTS { ?v wdt:P31/wdt:P279? wd:Q7889 } FILTER NOT EXISTS { ?v wdt:P31 wd:Q24862 }";
 
     /**
      * Everything a title (by IMDb id) is connected by, in one question: its date and cast size ("self") and
@@ -629,7 +651,8 @@ final class Connections {
                 .append(" UNION { ?v wdt:P144|wdt:P5059 ?f. BIND(\"down\" AS ?k) } UNION { ?f wdt:P4969 ?v. BIND(\"down\" AS ?k) }")
                 .append(" UNION { ?f wdt:P144|wdt:P5059 ?s. ?s wdt:P345 ?si. FILTER(STRSTARTS(?si, \"tt\")) ?v wdt:P144|wdt:P5059 ?s. BIND(\"side\" AS ?k) }")
                 .append(" UNION { ?f wdt:P2512 ?v. BIND(\"spin\" AS ?k) } UNION { ?v wdt:P2512 ?f. BIND(\"spunfrom\" AS ?k) }")
-                .append(" ?v wdt:P345 ?i. FILTER(STRSTARTS(?i, \"tt\") && ?v != ?f) OPTIONAL { ?v wdt:P577|wdt:P580 ?d } OPTIONAL { ?v wdt:P364 ?l } } GROUP BY ?k ?v }");
+                .append(" ?v wdt:P345 ?i. FILTER(STRSTARTS(?i, \"tt\") && ?v != ?f)").append(NOT_GAME_OR_SHORT)
+                .append(" OPTIONAL { ?v wdt:P577|wdt:P580 ?d } OPTIONAL { ?v wdt:P364 ?l } } GROUP BY ?k ?v }");
         q.append(" UNION { SELECT (\"source\" AS ?k) ?v (COUNT(DISTINCT ?m) AS ?n) WHERE { ").append(f)
                 .append(" ?f wdt:P144|^wdt:P4969 ?v. FILTER NOT EXISTS { ?v wdt:P345 [] } ?m wdt:P144|^wdt:P4969 ?v; ").append(TITLE).append(NOT_EPISODE)
                 .append(" } GROUP BY ?v }");
@@ -741,27 +764,48 @@ final class Connections {
                 + " BIND(COALESCE(?cn, ?le, ?lm, \"\") AS ?name) }";
     }
 
-    /** Asks Wikidata a question, answered in CSV. Network call: off the main thread. */
+    /**
+     * Asks Wikidata a question, answered in CSV. Sent in the address (GET) when it fits: Wikidata allows about one
+     * POST a minute from a home, and the second title's facts came back "too many" (429), but it does not limit
+     * GETs. Only a question too long for an address is sent as a form. Network call: off the main thread.
+     */
     private static String ask(String sparql) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL("https://query.wikidata.org/sparql").openConnection();
+        if (System.currentTimeMillis() < quietUntil) throw new Franchise.Busy();   // asked for quiet: nothing sent
+        String form = "query=" + URLEncoder.encode(sparql, "UTF-8");
+        boolean get = fitsAddress(form);
+        HttpURLConnection c = (HttpURLConnection) new URL("https://query.wikidata.org/sparql" + (get ? "?" + form : "")).openConnection();
         try {
             c.setConnectTimeout(8000);
             c.setReadTimeout(12000);
-            // Sent as a form: the facts question is too long for an address.
-            c.setDoOutput(true);
-            c.setRequestMethod("POST");
-            c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
             c.setRequestProperty("Accept", "text/csv");
             // Wikidata asks every program to say what it is; nothing about the viewer is sent.
             c.setRequestProperty("User-Agent", "tvhome-launcher/2.0 (Android TV home screen; looks up connections between films)");
-            c.getOutputStream().write(("query=" + URLEncoder.encode(sparql, "UTF-8")).getBytes("UTF-8"));
-            Franchise.busy(c);                     // 429: quiet for a while (shared with the series lookups)
+            if (!get) {
+                c.setDoOutput(true);
+                c.setRequestMethod("POST");
+                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                c.getOutputStream().write(form.getBytes("UTF-8"));
+            }
+            // 429: these questions keep quiet for a while; the series lookups (Franchise) keep their own pace.
+            long quiet = Franchise.busyFor(c);
+            if (quiet > 0) {
+                quietUntil = System.currentTimeMillis() + quiet;
+                throw new Franchise.Busy();
+            }
             try (InputStream in = c.getInputStream()) {
                 return new String(Kit.readAll(in, 2_000_000), "UTF-8");
             }
         } finally {
             c.disconnect();
         }
+    }
+
+    /** Until when Wikidata asked these questions for quiet (see ask). */
+    private static volatile long quietUntil;
+
+    /** True when an encoded question (`query=…`) is short enough to be sent in the address. */
+    static boolean fitsAddress(String form) {
+        return form.length() < 7500;
     }
 
     // ---- kept answers -----------------------------------------------------------------------------------------
@@ -798,9 +842,43 @@ final class Connections {
         return t == null || System.currentTimeMillis() - (Long) t[1] > MAX_AGE_MS ? null : Franchise.forViewer((List<String[]>) t[0], kid);
     }
 
-    /** The viewer's threads if known now, else null. */
+    /** The threads last worked out, whoever they were for; null when none. See knownThreads(p). */
     static synchronized List<Connection> knownThreads() {
         return threads == null ? null : (List<Connection>) threads[2];
+    }
+
+    /**
+     * The viewer's threads if known now, else null: only when they were worked out from this profile's likes. One
+     * set is kept for the stick, so a second grown-up (or a new profile with no likes) used to be shown the first
+     * one's threads, on the You page and under For You. No network (main thread is fine).
+     */
+    static List<Connection> knownThreads(SharedPreferences p) {
+        Object[] t;
+        synchronized (Connections.class) {
+            t = threads;
+        }
+        if (t == null) return null;
+        List<String> ids = new ArrayList<>();
+        for (String[] l : Library.list(p, Library.LIKED)) if (ids.size() < MOST_LIKED) ids.add(l[3]);
+        Set<String> liked = new HashSet<>();
+        synchronized (Connections.class) {
+            for (String id : ids) {
+                String imdb = imdbIds.get(id);
+                if (imdb != null && !imdb.isEmpty()) liked.add(imdb);
+            }
+        }
+        return sameViewer((String) t[0], liked) ? (List<Connection>) t[2] : null;
+    }
+
+    /**
+     * True when threads worked out from the liked titles `which` (as kept: "[tt1, tt2, …]") are this viewer's:
+     * at least three of those titles are among the viewer's likes now (a like or two since does not hide them).
+     */
+    static boolean sameViewer(String which, Set<String> liked) {
+        if (which == null || liked == null || liked.size() < THREAD_MIN) return false;
+        int shared = 0;
+        for (String id : which.replace("[", "").replace("]", "").split(",\\s*")) if (liked.contains(id.trim())) shared++;
+        return shared >= THREAD_MIN;
     }
 
     private static synchronized boolean recentlyFailed(String key) {
@@ -938,7 +1016,7 @@ final class Connections {
             liked = imdbOf(p, ids);
         } catch (Exception e) {
             Log.w(TAG, "liked ids failed: " + e.getClass().getSimpleName());
-            return knownThreads();
+            return knownThreads(p);
         }
         if (liked.size() < THREAD_MIN) return new ArrayList<>();
         List<String> sorted = new ArrayList<>(liked);
@@ -948,7 +1026,7 @@ final class Connections {
             if (threads != null && which.equals(threads[0]) && System.currentTimeMillis() - (Long) threads[1] < THREADS_AGE_MS)
                 return (List<Connection>) threads[2];
         }
-        if (recentlyFailed("threads")) return knownThreads();
+        if (recentlyFailed("threads")) return knownThreads(p);
         try {
             List<Connection> got = threads(Franchise.csv(ask(threadsQuery(sorted))));
             synchronized (Connections.class) {
@@ -959,7 +1037,7 @@ final class Connections {
         } catch (Exception e) {
             Log.w(TAG, "threads failed: " + e.getClass().getSimpleName());
             if (!(e instanceof Franchise.Busy)) fail("threads");
-            return knownThreads();
+            return knownThreads(p);
         }
     }
 

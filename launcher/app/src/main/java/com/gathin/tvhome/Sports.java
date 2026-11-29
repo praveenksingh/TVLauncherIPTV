@@ -76,6 +76,15 @@ final class Sports {
          */
         boolean onRow = true;
 
+        /**
+         * ESPN has not set the kick-off time yet (timeValid false: it gives the day at 05:00Z, which read as "Sat
+         * 11:00 PM" for a Sunday game). Shown as "Sun · time TBD", and never "about to start".
+         */
+        boolean timeTbd;
+
+        /** What a game that will not be played as listed says: "Postponed", "Canceled", "Abandoned" (state "off"). */
+        String offWords = "Postponed";
+
         boolean live() {
             return playing() && !stale;
         }
@@ -160,7 +169,7 @@ final class Sports {
         long now = System.currentTimeMillis();
         for (Game g : games)
             // playing(), not live(): a game whose score is stale for a few minutes is still on, and stays tracked.
-            if (g.id.equals(chosen) || (autoTrack(p) && (g.playing() || aboutToStart(g.state, g.start, now)))) out.add(g.id);
+            if (g.id.equals(chosen) || (autoTrack(p) && (g.playing() || aboutToStart(g, now)))) out.add(g.id);
         return out;
     }
 
@@ -170,6 +179,28 @@ final class Sports {
      */
     static boolean aboutToStart(String state, long start, long now) {
         return "pre".equals(state) && start - now < 15 * 60_000L;
+    }
+
+    /** As above, never for a game whose kick-off time is not set yet (see Game.timeTbd). */
+    static boolean aboutToStart(Game g, long now) {
+        return !g.timeTbd && aboutToStart(g.state, g.start, now);
+    }
+
+    /**
+     * The words for a game that will not be played as listed, from ESPN's status name; null for any other. An
+     * abandoned match comes with state "post" and its part score, and used to read "Final".
+     */
+    static String offWords(String status) {
+        switch (status == null ? "" : status) {
+            case "STATUS_POSTPONED":
+                return "Postponed";
+            case "STATUS_CANCELED":
+                return "Canceled";
+            case "STATUS_ABANDONED":
+                return "Abandoned";
+            default:
+                return null;
+        }
     }
 
     /**
@@ -261,8 +292,13 @@ final class Sports {
             String nm = type.optString("name", "");
             g.atBreak = nm.contains("END_PERIOD") || nm.contains("HALFTIME");
             if (type.optBoolean("completed") && "pre".equals(g.state)) g.state = "post";
-            if ("STATUS_POSTPONED".equals(type.optString("name")) || "STATUS_CANCELED".equals(type.optString("name"))) g.state = "off";
+            String off = offWords(type.optString("name"));
+            if (off != null) {
+                g.state = "off";
+                g.offWords = off;
+            }
         }
+        g.timeTbd = !c.optBoolean("timeValid", true);
         JSONArray teams = c.optJSONArray("competitors");
         for (int i = 0; teams != null && i < teams.length(); i++) {
             JSONObject x = teams.getJSONObject(i);
@@ -554,7 +590,7 @@ final class Sports {
         }
         for (String k : keys) allKnown &= nextAt.containsKey(k);
         List<Game> a = new ArrayList<>(mine.values());
-        Collections.sort(a, (x, y) -> x.live() != y.live() ? (x.live() ? -1 : 1) : x.done() != y.done() ? (x.done() ? 1 : -1) : Long.compare(x.start, y.start));
+        Collections.sort(a, (x, y) -> x.live() != y.live() ? (x.live() ? -1 : 1) : x.done() != y.done() ? (x.done() ? 1 : -1) : Long.compare(sortTime(x), sortTime(y)));
         IptvDb db = IptvDb.get(c);
         for (Game g : a) where(c, db, g);
         // A tracked game that has finished and whose day is over is let go; not while a team's page has never come
@@ -659,7 +695,7 @@ final class Sports {
         if (have != null) {
             @SuppressWarnings("unchecked") List<Game> was = (List<Game>) have[1];
             boolean busy = false;
-            for (Game g : was) busy |= g.playing() || aboutToStart(g.state, g.start, now);
+            for (Game g : was) busy |= g.playing() || aboutToStart(g, now);
             if (now - (Long) have[0] < (busy ? 60_000L : 15 * 60_000L)) return was;
         }
         try {
@@ -717,7 +753,11 @@ final class Sports {
                 g.state = t.optString("state", "pre");
                 g.detail = t.optString("shortDetail", "");
                 if (t.optBoolean("completed") && "pre".equals(g.state)) g.state = "post";
-                if ("STATUS_POSTPONED".equals(t.optString("name")) || "STATUS_CANCELED".equals(t.optString("name"))) g.state = "off";
+                String off = offWords(t.optString("name"));
+                if (off != null) {
+                    g.state = "off";
+                    g.offWords = off;
+                }
             }
             g.away.name = gp;
             g.away.nick = country;
@@ -795,7 +835,7 @@ final class Sports {
         final Map<String, long[]> weekend = new java.util.HashMap<>();      // Grand Prix -> {rank, time}
         for (Game g : games) {
             if (!g.race() || !g.onRow) continue;
-            long[] was = weekend.get(g.away.name), mine = {rank(g), g.start};
+            long[] was = weekend.get(g.away.name), mine = {rank(g), sortTime(g)};
             if (was == null || mine[0] < was[0] || (mine[0] == was[0] && mine[1] < was[1])) weekend.put(g.away.name, mine);
         }
         Collections.sort(games, (x, y) -> {
@@ -803,7 +843,7 @@ final class Sports {
             if (a[0] != b[0]) return Long.compare(a[0], b[0]);
             if (a[1] != b[1]) return Long.compare(a[1], b[1]);
             int group = group(x).compareTo(group(y));
-            return group != 0 ? group : Long.compare(x.start, y.start);
+            return group != 0 ? group : Long.compare(sortTime(x), sortTime(y));
         });
     }
 
@@ -813,7 +853,12 @@ final class Sports {
 
     private static long[] key(Game g, Map<String, long[]> weekend) {
         long[] w = g.race() ? weekend.get(g.away.name) : null;
-        return w != null ? w : new long[]{rank(g), g.start};
+        return w != null ? w : new long[]{rank(g), sortTime(g)};
+    }
+
+    /** When a game sorts: its start; one whose time is not set yet after that day's other games. */
+    static long sortTime(Game g) {
+        return g.timeTbd ? g.start + 86_400_000L - 1 : g.start;
     }
 
     private static String group(Game g) {
@@ -1252,10 +1297,24 @@ final class Sports {
             return "LIVE " + d;
         }
         if (g.done()) return "Final";
-        if ("off".equals(g.state)) return "Postponed";
+        if ("off".equals(g.state)) return g.offWords;
+        if (g.timeTbd) return tbdWords(g.start, dayStart);
         String time = new SimpleDateFormat("h:mm a", Locale.US).format(new Date(g.start));
         if (g.start >= dayStart && g.start < daysLater(dayStart, 1)) return "Today " + time;
         return new SimpleDateFormat("EEE", Locale.US).format(new Date(g.start)) + " " + time;
+    }
+
+    /**
+     * A game whose kick-off time is not set: "Sun · time TBD", "Today · time TBD". ESPN dates it 05:00Z, the start of
+     * its day in New York, so the day is read there (on the stick's own clock it may be the evening before).
+     */
+    static String tbdWords(long start, long dayStart) {
+        SimpleDateFormat et = new SimpleDateFormat("yyyyMMdd", Locale.US), here = new SimpleDateFormat("yyyyMMdd", Locale.US);
+        et.setTimeZone(TimeZone.getTimeZone("America/New_York"));
+        if (et.format(new Date(start)).equals(here.format(new Date(dayStart)))) return "Today \u00B7 time TBD";
+        SimpleDateFormat day = new SimpleDateFormat("EEE", Locale.US);
+        day.setTimeZone(TimeZone.getTimeZone("America/New_York"));
+        return day.format(new Date(start)) + " \u00B7 time TBD";
     }
 
     /** "LIVE · Q3 4:12", "Final", "7:00 PM", "Tomorrow 7:00 PM", "Sat 3:30 PM". */
@@ -1263,6 +1322,8 @@ final class Sports {
         if (g.stale) return g.race() ? "Timing unavailable" : "Score unavailable";
         if (g.live()) return g.detail.isEmpty() ? "Live" : g.detail;
         if (g.done()) return finalWords(g.detail);
+        if ("off".equals(g.state)) return g.offWords;
+        if (g.timeTbd) return tbdWords(g.start, startOfToday());
         SimpleDateFormat t = new SimpleDateFormat("h:mm a", Locale.US);
         String time = t.format(new Date(g.start));
         long today = startOfToday();

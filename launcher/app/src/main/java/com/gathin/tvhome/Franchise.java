@@ -1016,9 +1016,15 @@ final class Franchise {
 
     /** After a question is sent: on 429, quiet for as long as Wikidata says (a minute if it does not), and Busy. */
     static void busy(HttpURLConnection c) throws java.io.IOException {
-        if (c.getResponseCode() != 429) return;
-        quietUntil = System.currentTimeMillis() + quietFor(c.getHeaderField("Retry-After"));
+        long quiet = busyFor(c);
+        if (quiet == 0) return;
+        quietUntil = System.currentTimeMillis() + quiet;
         throw new Busy();
+    }
+
+    /** After a question is sent: how long to keep quiet in ms, 0 unless Wikidata answered 429 (see quietFor). */
+    static long busyFor(HttpURLConnection c) throws java.io.IOException {
+        return c.getResponseCode() != 429 ? 0 : quietFor(c.getHeaderField("Retry-After"));
     }
 
     /** How long to keep quiet for a Retry-After of `said` seconds: 10 s to 10 min, a minute when unreadable. */
