@@ -39,7 +39,26 @@ public class HomeRedirectService extends AccessibilityService {
 
     @Override
     protected void onServiceConnected() {
-        if (SystemClock.elapsedRealtime() < BOOT_WINDOW_MS) openLauncher();
+        // The service also connects again whenever Android restarts this app's process (often, with 1.5 GB), so a
+        // connection soon after boot opened the launcher over an app the viewer had just started. Now: once per boot,
+        // and never while something plays.
+        int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, -1);
+        android.content.SharedPreferences sp = getSharedPreferences("tvhome", MODE_PRIVATE);
+        android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+        boolean playing = am != null && am.isMusicActive();
+        if (bootOpen(SystemClock.elapsedRealtime(), boot, sp.getInt("redirect_boot", -1), playing)) {
+            sp.edit().putInt("redirect_boot", boot).apply();
+            openLauncher();
+        }
+    }
+
+    /**
+     * Whether a connection of this service is the stick starting up: within BOOT_WINDOW_MS of boot, in a boot that
+     * has not opened the launcher yet (`boot` is Android's boot count, -1 if unknown), with nothing playing.
+     */
+    static boolean bootOpen(long sinceBootMs, int boot, int openedInBoot, boolean playing) {
+        if (sinceBootMs >= BOOT_WINDOW_MS || playing) return false;
+        return boot < 0 || boot != openedInBoot;
     }
 
     @Override

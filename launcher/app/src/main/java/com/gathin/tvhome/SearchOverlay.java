@@ -202,15 +202,41 @@ final class SearchOverlay {
         gone.animate().alpha(0f).setDuration(Ui.FOCUS_MS).withEndAction(() -> {
             if (gone.getParent() instanceof ViewGroup) ((ViewGroup) gone.getParent()).removeView(gone);
         }).start();
+        a.armQuiet();                    // the home screen's quiet wait starts again from now, not from the last key before
     }
 
-    /** Back closes the pane; every other key goes on to the box and the results as usual. */
+    /**
+     * Back closes the pane; every other key goes on to the box and the results as usual, except that the arrows
+     * and Menu never reach what is under the pane: Down past the last result used to land on a dock tile (and OK
+     * then opened that app), Up and Right on the top bar, and Menu opened the Control Center under the pane.
+     */
     boolean onKey(KeyEvent e) {
-        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+        int k = e.getKeyCode();
+        if (k == KeyEvent.KEYCODE_BACK) {
             if (e.getAction() == KeyEvent.ACTION_UP) close();
             return true;
         }
-        return a.plainKey(e);
+        if (k == KeyEvent.KEYCODE_MENU) return true;
+        if (a.plainKey(e)) return true;              // the box moved its cursor, or the results scrolled
+        int dir = k == KeyEvent.KEYCODE_DPAD_UP ? View.FOCUS_UP : k == KeyEvent.KEYCODE_DPAD_DOWN ? View.FOCUS_DOWN
+                : k == KeyEvent.KEYCODE_DPAD_LEFT ? View.FOCUS_LEFT : k == KeyEvent.KEYCODE_DPAD_RIGHT ? View.FOCUS_RIGHT : 0;
+        if (dir == 0) return false;
+        if (e.getAction() != KeyEvent.ACTION_DOWN || layer == null) return true;
+        // Nothing in the pane took the arrow, so Android would move focus by itself, out of the pane if nothing in
+        // it lies that way. The pane moves it instead, and only to its own box and rows.
+        View from = layer.findFocus();
+        if (from == null) {
+            if (box != null) box.requestFocus();
+            return true;
+        }
+        View next = from.focusSearch(dir);
+        if (next != null && next != from && inside(next, layer)) next.requestFocus(dir);
+        return true;
+    }
+
+    private static boolean inside(View v, View layer) {
+        for (android.view.ViewParent p = v.getParent(); p != null; p = p.getParent()) if (p == layer) return true;
+        return false;
     }
 
     private void focusFirst() {

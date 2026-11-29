@@ -74,6 +74,8 @@ public class HomeWatchService extends Service {
                 .setContentText("Home button opens this launcher");
         startForeground(1, nb.build());
         running = true;
+        LocalAdb.allowOneAsk();          // this start of the service may put up "Allow USB debugging?" once
+
         new Thread(this::watch, "home-watch").start();
         new Thread(this::startHelper, "helper-start").start();
     }
@@ -99,8 +101,9 @@ public class HomeWatchService extends Service {
     private void watch() {
         while (running) {
             try {
-                // Only new ActivityManager lines; blocks until one arrives, so no polling.
-                logcat = new ProcessBuilder("logcat", "-v", "brief", "-T", "1", "ActivityManager:I", "*:S")
+                // Only new ActivityManager lines; blocks until one arrives, so no polling. Its START lines are in the
+                // system buffer only: the main and crash buffers (every app's log) need not be read at all.
+                logcat = new ProcessBuilder("logcat", "-b", "system", "-v", "brief", "-T", "1", "ActivityManager:I", "*:S")
                         .redirectErrorStream(true).start();
                 BufferedReader in = new BufferedReader(new InputStreamReader(logcat.getInputStream()));
                 String line;
@@ -113,7 +116,10 @@ public class HomeWatchService extends Service {
                         // 5 seconds after Home, but only once Amazon's home screen has finished coming forward;
                         // a request that lands before that goes straight through. The shell helper (ShellMain),
                         // when it is running, does the same with no such limit.
-                        if (!MainActivity.resumed) {
+                        // The launcher (or the screensaver over it) in front: it is paused only a moment after this
+                        // line is written, so it is watched for that, and then asked back like from any app. It
+                        // used to be left alone, and without the helper Amazon's home screen stayed.
+                        if (!MainActivity.resumed || leftSoon(() -> MainActivity.resumed, 40, 25)) {
                             openLauncher();
                             // Until Android lets the launcher through, a cover that mirrors it (no helper running).
                             if (!homeFast(this)) HomeCover.show(this);
@@ -131,6 +137,23 @@ public class HomeWatchService extends Service {
                 try { Thread.sleep(2000); } catch (InterruptedException ignored) { }
             }
         }
+    }
+
+    /**
+     * True if `inFront` turns false within `steps` checks `stepMs` apart (up to a second as used): the launcher was
+     * in front at the Home press and has now gone behind Amazon's home screen. Checked often, so the request to
+     * come back lands while Amazon's screen is still coming forward, when Android lets it straight through.
+     */
+    static boolean leftSoon(java.util.function.BooleanSupplier inFront, int steps, long stepMs) {
+        for (int i = 0; i < steps; i++) {
+            try {
+                Thread.sleep(stepMs);
+            } catch (InterruptedException e) {
+                return false;
+            }
+            if (!inFront.getAsBoolean()) return true;
+        }
+        return false;
     }
 
     /**
