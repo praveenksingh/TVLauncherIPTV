@@ -15,6 +15,7 @@ composer,http://www.wikidata.org/entity/Q1358202,Ludwig Göransson,37,,,
 best,http://www.wikidata.org/entity/Q2740357,Charles Roven,,tt0468569,,The Dark Knight
 faces,http://www.wikidata.org/entity/Q21935651,Dunkirk,3,tt5013056,2017-07-13T00:00:00Z,23
 self,http://www.wikidata.org/entity/Q108839994,Oppenheimer,,,2023-07-11T00:00:00Z,59
+lang,http://www.wikidata.org/entity/Q108839994,Oppenheimer,,,,Q1860
 faces,http://www.wikidata.org/entity/Q131547207,The Odyssey,3,tt33764258,2026-07-06T00:00:00Z,36
 award,http://www.wikidata.org/entity/Q102427,Academy Award for Best Picture,98,,,
 subject,http://www.wikidata.org/entity/Q127050,Manhattan Project,6,,,
@@ -44,21 +45,21 @@ faces,http://www.wikidata.org/entity/Q137766744,Influenced,3,tt32368538,2026-01-
 period,http://www.wikidata.org/entity/Q6927,20th century,1175,,,
 class,http://www.wikidata.org/entity/Q6927,century,,,,
 place,http://www.wikidata.org/entity/Q61,"Washington, D.C.",506,,,
-both,http://www.wikidata.org/entity/Q61,"Washington, D.C.",7,,,Q36561
 both,http://www.wikidata.org/entity/Q61,"Washington, D.C.",5,,,Q362
+both,http://www.wikidata.org/entity/Q61,"Washington, D.C.",7,,,Q36561
 both,http://www.wikidata.org/entity/Q61,"Washington, D.C.",25,,,Q6927
 class,http://www.wikidata.org/entity/Q61,federal capital,,,,
-class,http://www.wikidata.org/entity/Q61,city in the United States,,,,
-class,http://www.wikidata.org/entity/Q61,big city,,,,
 class,http://www.wikidata.org/entity/Q61,human settlement,,,,
-class,http://www.wikidata.org/entity/Q61,planned national capital,,,,
+class,http://www.wikidata.org/entity/Q61,city in the United States,,,,
 class,http://www.wikidata.org/entity/Q61,political city,,,,
+class,http://www.wikidata.org/entity/Q61,big city,,,,
+class,http://www.wikidata.org/entity/Q61,planned national capital,,,,
 place,http://www.wikidata.org/entity/Q35794,University of Cambridge,1,,,
 both,http://www.wikidata.org/entity/Q35794,University of Cambridge,1,,,Q36561
 both,http://www.wikidata.org/entity/Q35794,University of Cambridge,1,,,Q6927
 both,http://www.wikidata.org/entity/Q35794,University of Cambridge,1,,,Q362
+class,http://www.wikidata.org/entity/Q35794,public research university,,,,
 class,http://www.wikidata.org/entity/Q35794,collegiate university,,,,
 class,http://www.wikidata.org/entity/Q35794,educational organization,,,,
-class,http://www.wikidata.org/entity/Q35794,public research university,,,,
 period,http://www.wikidata.org/entity/Q36561,1940s,528,,,
 class,http://www.wikidata.org/entity/Q36561,decade,,,,

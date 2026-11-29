@@ -14,8 +14,9 @@ best,http://www.wikidata.org/entity/Q1337354,Steven Knight,,tt1130884,,Shutter I
 composer,http://www.wikidata.org/entity/Q4149559,Anthony Green,1,,,
 faces,http://www.wikidata.org/entity/Q12100227,'71,3,tt2614684,2014-02-07T00:00:00Z,19
 self,http://www.wikidata.org/entity/Q14944179,Peaky Blinders,,,2013-09-12T00:00:00Z,79
-faces,http://www.wikidata.org/entity/Q15079316,In the Heart of the Sea,4,tt1390411,2015-12-03T00:00:00Z,20
+lang,http://www.wikidata.org/entity/Q14944179,Peaky Blinders,,,,Q1860
 faces,http://www.wikidata.org/entity/Q17039455,Wolf Hall: The Mirror and the Light,3,tt3556920,2015-01-21T00:00:00Z,44
+faces,http://www.wikidata.org/entity/Q15079316,In the Heart of the Sea,4,tt1390411,2015-12-03T00:00:00Z,20
 faces,http://www.wikidata.org/entity/Q19057481,The Witch,3,tt4263482,2015-01-01T00:00:00Z,5
 faces,http://www.wikidata.org/entity/Q21935651,Dunkirk,3,tt5013056,2017-07-13T00:00:00Z,23
 period,http://www.wikidata.org/entity/Q154611,interwar period,18,,,
@@ -45,8 +46,8 @@ class,http://www.wikidata.org/entity/Q23124,metropolitan county,,,,
 faces,http://www.wikidata.org/entity/Q23572,Game of Thrones,4,tt0944947,2011-04-17T00:00:00Z,133
 place,http://www.wikidata.org/entity/Q84,London,2828,,,
 both,http://www.wikidata.org/entity/Q84,London,2,,,Q154611
-class,http://www.wikidata.org/entity/Q84,city,,,,
 class,http://www.wikidata.org/entity/Q84,megacity,,,,
+class,http://www.wikidata.org/entity/Q84,city,,,,
 class,http://www.wikidata.org/entity/Q84,global city,,,,
 class,http://www.wikidata.org/entity/Q84,metropolis,,,,
 class,http://www.wikidata.org/entity/Q84,political territorial entity,,,,

@@ -5,9 +5,10 @@ place,http://www.wikidata.org/entity/Q1439,Texas,438,,,
 class,http://www.wikidata.org/entity/Q1439,U.S. state,,,,
 faces,http://www.wikidata.org/entity/Q4529,Veronica Mars,3,tt0412253,2004-09-22T00:00:00Z,158
 faces,http://www.wikidata.org/entity/Q23558,House M.D.,5,tt0412142,2004-11-16T00:00:00Z,403
-writer,http://www.wikidata.org/entity/Q111240,Jim Lovell,1,,,
 composer,http://www.wikidata.org/entity/Q106221,James Horner,133,,,
+lang,http://www.wikidata.org/entity/Q106428,Apollo 13,,,,Q1860
 self,http://www.wikidata.org/entity/Q106428,Apollo 13,,,1995-06-30T00:00:00Z,55
+writer,http://www.wikidata.org/entity/Q111240,Jim Lovell,1,,,
 faces,http://www.wikidata.org/entity/Q131864,How the Grinch Stole Christmas,4,tt0170016,2000-11-08T00:00:00Z,26
 faces,http://www.wikidata.org/entity/Q134773,Forrest Gump,3,tt0109830,1994-06-23T00:00:00Z,118
 faces,http://www.wikidata.org/entity/Q164103,A Beautiful Mind,3,tt0268978,2001-12-13T00:00:00Z,19
@@ -15,13 +16,13 @@ faces,http://www.wikidata.org/entity/Q202141,Criminal Minds,4,tt0452046,2005-09-
 faces,http://www.wikidata.org/entity/Q208344,Armageddon,3,tt0120591,1998-01-01T00:00:00Z,45
 faces,http://www.wikidata.org/entity/Q216720,The Rock,3,tt0117500,1996-01-01T00:00:00Z,32
 faces,http://www.wikidata.org/entity/Q223977,Mad Men,3,tt0804503,2007-07-19T00:00:00Z,193
-faces,http://www.wikidata.org/entity/Q691672,Frost/Nixon,9,tt0870111,2008-10-15T00:00:00Z,28
-faces,http://www.wikidata.org/entity/Q754197,JAG,7,tt0112022,1995-09-23T00:00:00Z,442
-faces,http://www.wikidata.org/entity/Q386291,EDtv,3,tt0131369,1999-01-01T00:00:00Z,34
 faces,http://www.wikidata.org/entity/Q839341,Far and Away,3,tt0104231,1992-05-22T00:00:00Z,33
+faces,http://www.wikidata.org/entity/Q386291,EDtv,3,tt0131369,1999-01-01T00:00:00Z,34
 faces,http://www.wikidata.org/entity/Q1105463,Cocoon,3,tt0088933,1985-06-21T00:00:00Z,22
 faces,http://www.wikidata.org/entity/Q1127184,Splash,3,tt0088161,1984-03-09T00:00:00Z,36
 faces,http://www.wikidata.org/entity/Q1137831,Parenthood,4,tt0098067,1989-01-01T00:00:00Z,20
+faces,http://www.wikidata.org/entity/Q691672,Frost/Nixon,9,tt0870111,2008-10-15T00:00:00Z,28
+faces,http://www.wikidata.org/entity/Q754197,JAG,7,tt0112022,1995-09-23T00:00:00Z,442
 faces,http://www.wikidata.org/entity/Q1637139,The Missing,3,tt0338188,2003-01-01T00:00:00Z,15
 writer,http://www.wikidata.org/entity/Q1686458,Jeffrey Kluger,1,,,
 faces,http://www.wikidata.org/entity/Q1747211,The Paper,3,tt0110771,1994-01-01T00:00:00Z,26
@@ -49,9 +50,9 @@ class,http://www.wikidata.org/entity/Q6684149,literary work,,,,
 faces,http://www.wikidata.org/entity/Q2744,The X-Files,5,tt0106179,1993-09-10T00:00:00Z,193
 faces,http://www.wikidata.org/entity/Q4525,NCIS,3,tt0364845,2003-09-23T00:00:00Z,410
 place,http://www.wikidata.org/entity/Q16555,Houston,72,,,
-class,http://www.wikidata.org/entity/Q16555,big city,,,,
+class,http://www.wikidata.org/entity/Q16555,city in the United States,,,,
 class,http://www.wikidata.org/entity/Q16555,county seat,,,,
 class,http://www.wikidata.org/entity/Q16555,port city,,,,
-class,http://www.wikidata.org/entity/Q16555,city in the United States,,,,
+class,http://www.wikidata.org/entity/Q16555,big city,,,,
 subject,http://www.wikidata.org/entity/Q46611,Apollo program,12,,,
 dated,http://www.wikidata.org/entity/Q46611,Apollo program,,,,

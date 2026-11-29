@@ -1068,6 +1068,7 @@ final class Today {
                     if (saved.isEmpty()) body.addView(note("WATCHLIST", "Nothing saved yet. Open a title and choose Watchlist to keep it here."));
                     else pictureBlock("Watchlist", saved.size() + (saved.size() == 1 ? " title" : " titles"), saved, "saved", null, 10);
                     if (!liked.isEmpty()) pictureBlock("Liked", "Your recommendations are drawn from these", liked, "liked", null, 10);
+                    threadsRow(liked.size());
                 });
                 any = true;
             }
@@ -1840,6 +1841,7 @@ final class Today {
     private void openTitle(final String[] item) {
         Charts.seenEpisodes(a.prefs(), item[3]);
         setsAsked.remove(item[3]);
+        connsAsked.remove(item[3]);
         push();
         open = item;
         info = null;
@@ -2238,6 +2240,24 @@ final class Today {
         if (inSeries != null) setRow(rowWords(sets.row(), inSeries), sets.row(), inSeries, item);
         if (inWide != null) setRow("Also in", sets.also(), inWide, item);
 
+        // Connections: one line of capsules (four at most), each opening its list; the remakes as pictures when
+        // there are any (their capsule is then left out). Asked of Wikidata once; nothing shown if nothing came.
+        final Connections.Facts conns = connsOf(item);
+        final List<String[]> remakes = remakesRow(conns, item);
+        final List<Connections.Connection> caps = Connections.shown(conns, Charts.kid, remakes != null);
+        connsDrawn = connsKey(conns, item);
+        if (!caps.isEmpty()) {
+            rowHeading("Connections");
+            LinearLayout line = sideways();
+            for (final Connections.Connection c : caps) line.addView(pill(c.label + "  \u203A", (Runnable) () -> openConnection(c)));
+        }
+        if (remakes != null) {
+            rowHeading("Remakes & originals");
+            int from = items.size();
+            stills(remakes, "set_remakes_" + item[3], 10);
+            markRow(from, item);
+        }
+
         // About: the whole story, and the numbers that did not fit above.
         rowHeading("About");
         LinearLayout cards = sideways();
@@ -2297,11 +2317,7 @@ final class Today {
                 // Nothing new to show (nothing found, or only what a child's profile leaves out): no redraw, which
                 // would rebuild the whole page and fetch its pictures again for nothing.
                 if (got == null || got.all().isEmpty() || setsKey(got, item).equals(setsDrawn)) return;
-                render();
-                // The redraw leaves the picture behind the page undimmed; dim it again for where the page is now.
-                scroll.post(() -> {
-                    if (stage != null && open != null) stageDim.setAlpha(Math.min(1f, scroll.getScrollY() / (float) px(300)));
-                });
+                redrawTitle();
             });
         });
         return null;
@@ -2409,6 +2425,227 @@ final class Today {
         }
     }
 
+    /** When the threads were last asked for (they are worked out again when the liked titles change). */
+    private long threadsAskedAt;
+    /** The threads the page showed when last drawn. */
+    private String threadsDrawn = "";
+
+    /**
+     * Your threads, under For You: what three or more liked titles share, as one line of capsules ("You keep
+     * watching: revenge stories"), each opening its list. Asked in the background now and then; the page is
+     * drawn again once, only when they changed.
+     */
+    private void threadsRow(int liked) {
+        List<Connections.Connection> t = Connections.knownThreads();
+        threadsDrawn = threadWords(t);
+        if (liked >= 3 && System.currentTimeMillis() - threadsAskedAt > 10 * 60_000) {
+            threadsAskedAt = System.currentTimeMillis();
+            final SharedPreferences p = a.prefs();
+            Ui.work(() -> {
+                final List<Connections.Connection> got = Connections.threadsOf(p);
+                a.runOnUiThread(() -> {
+                    if (got == null || threadWords(got).equals(threadsDrawn)) return;
+                    if (page != null && open == null && detail == null && newsOpen == null && mode == MOVIES) render();
+                });
+            });
+        }
+        if (t == null || t.isEmpty() || liked < 3) return;
+        HorizontalScrollView hs = Kit.strip(a);
+        LinearLayout row = new LinearLayout(a);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(px(2), px(14), px(20), px(4));
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
+        TextView l = text("YOU KEEP WATCHING", 11, 0xB3FFFFFF);
+        l.setLetterSpacing(0.14f);
+        l.setPadding(0, 0, px(12), 0);
+        row.addView(l);
+        for (final Connections.Connection c : t)
+            row.addView(pill(c.label.substring(Connections.THREAD_WORDS.length()) + "  \u203A", (Runnable) () -> openConnection(c)));
+        hs.addView(row);
+        body.addView(hs);
+    }
+
+    private static String threadWords(List<Connections.Connection> t) {
+        StringBuilder k = new StringBuilder();
+        if (t != null) for (Connections.Connection c : t) k.append(c.key).append(',');
+        return k.toString();
+    }
+
+    /** Draws the title's page again for what came later; the picture behind it is dimmed again for where it is. */
+    private void redrawTitle() {
+        render();
+        scroll.post(() -> {
+            if (stage != null && open != null) stageDim.setAlpha(Math.min(1f, scroll.getScrollY() / (float) px(300)));
+        });
+    }
+
+    /** The titles whose connections are being asked for, and those asked this visit (main thread only). */
+    private final java.util.Set<String> connsWaiting = new java.util.HashSet<>(), connsAsked = new java.util.HashSet<>();
+    /** What of the connections the title's page showed when last drawn (see connsKey). */
+    private String connsDrawn = "";
+
+    /**
+     * The title's connections, if known; when they are not (or the remakes' pictures are not matched yet), they
+     * are asked for in the background and the page is drawn again once, only if it would show something new.
+     */
+    private Connections.Facts connsOf(final String[] item) {
+        if (info == null || info.imdbId.isEmpty()) return null;
+        final String imdb = info.imdbId;
+        Connections.Facts have = Connections.known(imdb);
+        Connections.Connection r = have == null ? null : have.of(Connections.REMAKE);
+        boolean complete = have != null && (r == null || Connections.knownTitles(r.key, false) != null);
+        if (complete && !Charts.kid) return have;
+        if (connsWaiting.contains(item[3]) || !connsAsked.add(item[3])) return have;
+        connsWaiting.add(item[3]);
+        final SharedPreferences p = a.prefs();
+        final boolean kid = Charts.kid;
+        Ui.work(() -> {
+            final Connections.Facts got = Connections.of(p, imdb);
+            Connections.Connection rm = got == null ? null : got.of(Connections.REMAKE);
+            if (rm != null) Connections.titlesOf(p, rm.key, false);
+            // A child's profile: which capsules' lists hold a title for children (one more question at most).
+            if (got != null && kid) Connections.capsules(p, got, true);
+            a.runOnUiThread(() -> {
+                connsWaiting.remove(item[3]);
+                if (page == null || open == null || !open[3].equals(item[3]) || got == null) return;
+                if (connsKey(got, item).equals(connsDrawn)) return;     // nothing new: no redraw
+                redrawTitle();
+            });
+        });
+        return have;
+    }
+
+    /** The remakes' titles that the title's page shows as pictures, or null when that row is not shown. */
+    private static List<String[]> remakesRow(Connections.Facts f, String[] item) {
+        Connections.Connection r = f == null ? null : f.of(Connections.REMAKE);
+        List<String[]> list = r == null ? null : Connections.knownTitles(r.key, Charts.kid);
+        return list != null && hasOther(list, item[3]) ? list : null;
+    }
+
+    /** Everything of the connections the page would show, in a few words: equal means no redraw is needed. */
+    private static String connsKey(Connections.Facts f, String[] item) {
+        List<String[]> remakes = remakesRow(f, item);
+        StringBuilder k = new StringBuilder();
+        for (Connections.Connection c : Connections.shown(f, Charts.kid, remakes != null)) k.append(c.key).append(',');
+        if (remakes != null) for (String[] t : remakes) k.append('|').append(t[3]);
+        return k.toString();
+    }
+
+    /** The cards drawn since `from`: this title's marked "This one", an original "Original". */
+    private void markRow(int from, String[] item) {
+        for (int k = from; k < items.size(); k++) {
+            View v = items.get(k);
+            if (!(v.getTag() instanceof String[])) continue;
+            String[] t = (String[]) v.getTag();
+            if (item != null && item[3].equals(t[3])) markThisOne(v);
+            else if (Connections.isOriginal(t)) badge(v, "Original");
+        }
+    }
+
+    /** The page of a connection's list ("Same source: Dune (novel)"): its titles in release order. */
+    private static final String CONNECTION = "connection";
+
+    /** Opens a connection's list on a page like a collection's (Back and the kept place work the same way). */
+    private void openConnection(final Connections.Connection c) {
+        push();
+        personName = c.label.startsWith(Connections.THREAD_WORDS) ? c.label.substring(Connections.THREAD_WORDS.length()) : c.label;
+        personId = c.key;
+        personRole = CONNECTION;
+        personInfo = null;
+        final int[] asked = {COLLECTION, 0};
+        detail = asked;
+        detailKind = 0;
+        detailList = Connections.knownTitles(c.key, Charts.kid);
+        listTitle = personName;
+        listNote = "Connection";
+        render();
+        if (detailList != null) return;
+        final SharedPreferences p = a.prefs();
+        final boolean kid = Charts.kid;
+        Ui.work(() -> {
+            List<String[]> got = Connections.titlesOf(p, c.key, kid);
+            final List<String[]> list = got == null ? new ArrayList<String[]>() : got;
+            a.runOnUiThread(() -> {
+                if (detail != asked) return;
+                detailList = list;
+                if (open == null) render();
+            });
+        });
+    }
+
+    /** A connection's page: its words, how many titles, then every title as pictures in release order. */
+    private void renderConnection() {
+        TextView name = text(personName, 28, 0xFFFFFFFF);
+        name.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        name.setPadding(px(2), px(6), 0, 0);
+        body.addView(name);
+        int films = 0, shows = 0;
+        if (detailList != null) for (String[] t : detailList) if (Charts.isSeries(t)) shows++; else films++;
+        TextView meta = text("In release order" + (detailList == null || detailList.isEmpty() ? ""
+                : "   \u00B7   " + films + (films == 1 ? " film" : " films") + (shows > 0 ? ", " + shows + " series" : "")), 13, 0xCCFFFFFF);
+        meta.setPadding(px(2), px(4), 0, 0);
+        body.addView(meta);
+        if (detailList == null || detailList.isEmpty()) {
+            TextView wait = text(detailList == null ? "Loading\u2026" : "Nothing from here is on your services.", 14, 0xB3FFFFFF);
+            wait.setPadding(px(2), px(24), 0, 0);
+            body.addView(wait);
+            return;
+        }
+        heading("IN RELEASE ORDER", detailList.size() + (detailList.size() == 1 ? " title" : " titles"), null);
+        int from = items.size();
+        stills(detailList, "set_conn_" + personId, Connections.MOST);
+        markRow(from, null);
+    }
+
+    /** The connection lists asked for by a series' page (main thread only): asked once a run. */
+    private final java.util.Set<String> connListsAsked = new java.util.HashSet<>();
+
+    /**
+     * A series' page opened from a title in it: after its own sections, the title's versions in other languages
+     * (Drishyam in Hindi, Papanasam), its remakes and its spin-offs, those not shown above, each only when there
+     * are some. Lists not matched yet are asked for and the page is drawn again once when they come.
+     */
+    private void connectedSections(String imdb, List<String[]> above) {
+        final Connections.Facts f = imdb == null || imdb.isEmpty() ? null : Connections.known(imdb);
+        if (f == null) return;
+        java.util.Set<String> used = new java.util.HashSet<>();
+        for (String[] t : above) used.add(t[3]);
+        String[][] parts = {{"versions:", "OTHER LANGUAGE VERSIONS"}, {"remakes:", "REMAKES"}, {"spinoffs:", "SPIN-OFFS"}};
+        final List<String> missing = new ArrayList<>();
+        for (String[] part : parts) {
+            List<String[]> wanted = part[0].equals("versions:") ? f.versions : part[0].equals("spinoffs:") ? f.spinoffs : f.remakes;
+            if (wanted.isEmpty() || part[0].equals("remakes:") && wanted.size() < 2) continue;
+            String key = part[0] + imdb;
+            List<String[]> list = Connections.knownTitles(key, Charts.kid);
+            if (list == null) {
+                if (connListsAsked.add(key)) missing.add(key);
+                continue;
+            }
+            List<String[]> some = new ArrayList<>();
+            for (String[] t : list) if (used.add(t[3])) some.add(t);
+            if (some.isEmpty()) continue;
+            heading(part[1], some.size() + (some.size() == 1 ? " title" : " titles"), null);
+            int from = items.size();
+            stills(some, "set_" + key, 10);
+            markRow(from, null);
+        }
+        if (missing.isEmpty()) return;
+        final int[] asked = detail;
+        final SharedPreferences p = a.prefs();
+        Ui.work(() -> {
+            boolean any = false;
+            for (String key : missing) {
+                List<String[]> got = Connections.titlesOf(p, key, Charts.kid);
+                any |= got != null && !got.isEmpty();
+            }
+            final boolean redraw = any;
+            a.runOnUiThread(() -> {
+                if (redraw && detail == asked && open == null) render();
+            });
+        });
+    }
+
     /** True when `titles` has one other than `id`. */
     static boolean hasOther(List<String[]> titles, String id) {
         for (String[] t : titles) if (!t[3].equals(id)) return true;
@@ -2428,8 +2665,13 @@ final class Today {
     /** The title whose page this is, in its own series row: marked "This one", and OK on it does nothing. */
     private void markThisOne(View card) {
         card.setTag((Runnable) () -> { });
+        badge(card, "This one");
+    }
+
+    /** A small white label on a card's picture, at its top left ("This one", "Original"). */
+    private void badge(View card, String words) {
         if (!(card instanceof ViewGroup) || !(((ViewGroup) card).getChildAt(0) instanceof FrameLayout)) return;
-        TextView badge = text("This one", 11, 0xFF16161C);
+        TextView badge = text(words, 11, 0xFF16161C);
         badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         badge.setPadding(px(7), px(2), px(7), px(2));
         android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
@@ -2455,7 +2697,7 @@ final class Today {
      * in personName, personId, personRole), so Back and the kept place work as for a person's page.
      */
     private void openCollection(final String[] c) {
-        openCollection(c, null, null);
+        openCollection(c, null, null, "");
     }
 
     /**
@@ -2465,18 +2707,24 @@ final class Today {
     private void openCollection(final String[] c, String[] item) {
         Franchise.Links sets = item == null || info == null ? null : Franchise.knownLinks(Franchise.linksKey(info.imdbId, item[3]));
         String[] wide = sets == null ? null : sets.also();
-        if (wide != null && sets.row() != null && sets.row()[1].equals(c[1])) openCollection(wide, c, Franchise.knownTitles(c[1]));
-        else openCollection(c, null, null);
+        String from = info == null ? "" : info.imdbId;
+        if (wide != null && sets.row() != null && sets.row()[1].equals(c[1])) openCollection(wide, c, Franchise.knownTitles(c[1]), from);
+        else openCollection(c, null, null, from);
     }
 
-    /** Opens collection `c`'s page; `lead` (a series in it, with its titles) is shown first when not null. */
-    private void openCollection(final String[] c, String[] lead, List<String[]> leadTitles) {
+    /**
+     * Opens collection `c`'s page; `lead` (a series in it, with its titles) is shown first when not null. `from`
+     * is the IMDb id of the title it was opened from ("" if none): its remakes and spin-offs end the page.
+     */
+    private void openCollection(final String[] c, String[] lead, List<String[]> leadTitles, String from) {
         push();
         personName = c[2];
         personId = c[1];
         personRole = c[0];
         // The series shown first rides in the person's fields, which Back and the kept place carry: {kind, id, name}.
-        personInfo = lead == null || leadTitles == null ? null : new String[]{lead[0], lead[1], lead[2], ""};
+        // The fourth field is the IMDb id of the title it was opened from.
+        personInfo = lead == null || leadTitles == null ? (from.isEmpty() ? null : new String[]{"", "", "", from})
+                : new String[]{lead[0], lead[1], lead[2], from};
         final int[] asked = {COLLECTION, 0};
         detail = asked;
         detailKind = 0;
@@ -2498,6 +2746,10 @@ final class Today {
 
     /** A collection's page: its name, what it is and how many titles, Follow, then every title as pictures. */
     private void renderCollection() {
+        if (CONNECTION.equals(personRole)) {
+            renderConnection();
+            return;
+        }
         final SharedPreferences p = a.prefs();
         final String[] c = {personRole, personId, personName};
         final boolean studio = Franchise.STUDIO.equals(c[0]);
@@ -2546,6 +2798,7 @@ final class Today {
             heading(words.isEmpty() ? "IN RELEASE ORDER" : words.toUpperCase(Locale.US), some.size() + (some.size() == 1 ? " title" : " titles"), null);
             stills(some, "set_" + c[1] + "_" + k, parts.size() == 1 ? Franchise.MOST : 10);
         }
+        connectedSections(lead == null ? "" : lead[3], detailList);
     }
 
     /** A row that scrolls sideways inside the page; returns the row to put things in. */

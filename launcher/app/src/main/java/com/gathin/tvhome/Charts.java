@@ -221,6 +221,34 @@ final class Charts {
         return out;
     }
 
+    /**
+     * The IMDb ids of titles by their ids at the source (fifty to a request): id -> IMDb id, for those that have
+     * one. Network call: off the main thread.
+     */
+    static Map<String, String> imdbIds(SharedPreferences p, List<String> ids) throws Exception {
+        String cc = COUNTRY_IDS[mainCountry(p)];
+        Map<String, String> out = new java.util.HashMap<>();
+        for (int from = 0; from < ids.size(); from += 50) {
+            List<String> part = ids.subList(from, Math.min(ids.size(), from + 50));
+            StringBuilder q = new StringBuilder("query {");
+            for (int i = 0; i < part.size(); i++) {
+                if (!part.get(i).matches("t[ms][0-9]{1,12}")) continue;
+                q.append(" n").append(i).append(": node(id: \"").append(part.get(i)).append("\") { ... on MovieOrShow { content(country: ")
+                        .append(cc).append(", language: \"en\") { externalIds { imdbId } } } }");
+            }
+            q.append(" }");
+            JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
+                    new JSONObject().put("query", q.toString()).toString())).getJSONObject("data");
+            for (int i = 0; i < part.size(); i++) {
+                JSONObject node = data.optJSONObject("n" + i), content = node == null ? null : node.optJSONObject("content");
+                JSONObject ext = content == null ? null : content.optJSONObject("externalIds");
+                String imdb = ext == null || ext.isNull("imdbId") ? "" : ext.optString("imdbId");
+                if (imdb.matches("tt\\d+")) out.put(part.get(i), imdb);
+            }
+        }
+        return out;
+    }
+
     static List<String[]> newEpisodes(SharedPreferences p) {
         List<String[]> out = new ArrayList<>();
         String flagged = "," + p.getString("ep_new", "") + ",";
@@ -407,6 +435,7 @@ final class Charts {
         fetchedAt = 0;
         p.edit().remove("charts_cache5").remove("charts_at5").apply();
         Franchise.purge(p);
+        Connections.purge(p);
     }
 
     /** True in a child's profile: only the children's lists are shown, and nothing is recommended. */

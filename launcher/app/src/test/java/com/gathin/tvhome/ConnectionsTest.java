@@ -124,8 +124,12 @@ public class ConnectionsTest {
         Connections.Facts f = facts("tt0903747");
         assertEquals("From the creator of Better Call Saul", label(f, Connections.CREATOR));
         assertEquals("c:Q4500", f.of(Connections.CREATOR).key);
-        assertEquals("Inspired: Metástasis (2014)", label(f, Connections.REMAKE));
+        // Better Call Saul and El Camino are its spin-offs, not remakes: the Colombian remake is.
+        assertEquals("Remade as: Metástasis (2014)", label(f, Connections.REMAKE));
         assertEquals("tt0903747", f.original);
+        assertEquals(Arrays.asList("tt0903747", "tt3190448"), ids(f.remakes));
+        assertEquals(Arrays.asList("tt3032476", "tt9243946"), ids(f.spinoffs));
+        assertEquals(Arrays.asList("tt3190448"), ids(f.versions));                 // in Spanish
         assertEquals("Set in: Albuquerque", label(f, Connections.SETTING));     // a city before New Mexico
         assertEquals("Also won: Emmy, Best Drama Series", label(f, Connections.AWARD));
         List<String> faces = ids(f.faces);
@@ -133,6 +137,31 @@ public class ConnectionsTest {
         assertFalse(faces.contains("tt0247082"));                                 // CSI only shares guest actors
         assertFalse(faces.contains("tt0452046"));                                 // Criminal Minds too
         assertFalse(faces.contains("tt2301467"));                                 // an episode
+    }
+
+    @Test
+    public void drishyamsRemakesInOtherLanguagesAreItsOtherVersions() throws Exception {
+        Connections.Facts f = facts("tt3417422");                                // Drishyam (2013), in Malayalam
+        assertEquals("Remade as: Drishyam (2015)", label(f, Connections.REMAKE));  // the Hindi one, of the same name
+        assertEquals("tt3417422", f.original);
+        assertTrue(ids(f.versions).containsAll(Arrays.asList("tt4429128", "tt4430212")));   // Papanasam (Tamil), Hindi
+        assertFalse(ids(f.versions).contains("tt3417422"));
+    }
+
+    @Test
+    public void betterCallSaulIsNotARemakeOfBreakingBad() throws Exception {
+        Connections.Facts f = facts("tt3032476");
+        assertNull(f.of(Connections.REMAKE));                                     // what it was spun off from is not its original
+        assertTrue(f.remakes.isEmpty());
+        assertEquals(Arrays.asList("tt20516438"), ids(f.spinoffs));               // Slippin' Jimmy
+    }
+
+    @Test
+    public void languagesAreCompared() {
+        assertTrue(Connections.otherLanguage("Q36236", "Q1568"));
+        assertFalse(Connections.otherLanguage("Q7976", "Q1860"));                 // American English is English
+        assertFalse(Connections.otherLanguage("Q1860 Q1568", "Q1568"));
+        assertFalse(Connections.otherLanguage("", "Q1568"));                      // not known: not called another
     }
 
     @Test

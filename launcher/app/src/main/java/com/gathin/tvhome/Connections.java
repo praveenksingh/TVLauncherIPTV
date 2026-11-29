@@ -40,6 +40,8 @@ final class Connections {
     static final String REMAKE = "remake", SOURCE = "source", CREATOR = "creator", SUBJECT = "subject", SETTING = "setting",
             AWARD = "award", FACES = "faces", COMPOSER = "composer", WRITER = "writer", THREAD = "thread";
 
+    /** What every thread's words start with ("You keep watching: revenge stories"). */
+    static final String THREAD_WORDS = "You keep watching: ";
     /** How long what Wikidata said is trusted before it is asked again. */
     private static final long MAX_AGE_MS = 14L * 24 * 3600_000;
     /** Threads are worked out again at most once a day (or when the liked titles change). */
@@ -100,6 +102,10 @@ final class Connections {
         final List<Connection> all = new ArrayList<>();
         /** The titles of "Remakes & originals" as {IMDb id, name, date}, in release order, this one among them. */
         final List<String[]> remakes = new ArrayList<>();
+        /** Those of the remakes made in another language than this one (Drishyam in Hindi, of the Malayalam one). */
+        final List<String[]> versions = new ArrayList<>();
+        /** Its spin-offs (Better Call Saul, of Breaking Bad) as {IMDb id, name, date}, in release order. */
+        final List<String[]> spinoffs = new ArrayList<>();
         /** The titles with the same faces as {IMDb id, name, date}, in release order. */
         final List<String[]> faces = new ArrayList<>();
         /** The IMDb id of the original among the remakes (the earliest), or "". */
@@ -211,6 +217,8 @@ final class Connections {
     private static final class Linked {
         final String imdb, name, date, how;
         int shared, cast;
+        /** Its languages as Wikidata ids, space separated ("" when not known). */
+        String langs = "";
 
         Linked(String imdb, String name, String date, String how) {
             this.imdb = imdb;
@@ -233,6 +241,7 @@ final class Connections {
         Map<String, Linked> linked = new LinkedHashMap<>();
         List<Linked> faces = new ArrayList<>();
         String[] self = {imdb, "", ""};
+        String selfLangs = "";
         int cast = 0;
         for (int i = 1; i < rows.size(); i++) {
             String[] r = padded(rows.get(i));
@@ -242,13 +251,21 @@ final class Connections {
                     self = new String[]{imdb, name, day(r[5])};
                     cast = parseInt(r[6]);
                     break;
+                case "lang":
+                    selfLangs = r[6].trim();
+                    break;
                 case "up":
                 case "down":
                 case "side":
-                    // A title linked two ways (a remake that is also its sibling's) counts as the closer one.
+                case "spin":
+                case "spunfrom":
+                    // A title linked two ways counts as the closest: a spin-off before a remake before a sibling.
                     if (IMDB.matcher(r[4]).matches() && !imdb.equals(r[4]) && !name.isEmpty()
-                            && (!linked.containsKey(r[4]) || "side".equals(linked.get(r[4]).how)))
-                        linked.put(r[4], new Linked(r[4], name, day(r[5]), k));
+                            && (!linked.containsKey(r[4]) || closeness(k) > closeness(linked.get(r[4]).how))) {
+                        Linked l = new Linked(r[4], name, day(r[5]), k);
+                        l.langs = r[6].trim();
+                        linked.put(r[4], l);
+                    }
                     break;
                 case "faces":
                     if (!IMDB.matcher(r[4]).matches() || name.isEmpty()) break;
@@ -280,7 +297,7 @@ final class Connections {
             }
         }
         Facts out = new Facts();
-        remakes(out, self, linked);
+        remakes(out, self, linked, selfLangs);
         source(out, shared, kinds);
         String creator = creator(out, shared, best, auteurs);
         subject(out, shared, dated);
@@ -291,26 +308,57 @@ final class Connections {
         return out;
     }
 
-    /** "Remake of: Oldboy (2003)", "Based on: Infernal Affairs (2002)", "Remade as: …", "Inspired: …". */
-    private static void remakes(Facts out, String[] self, Map<String, Linked> linked) {
+    /** How close a link is: a spin-off (either way) before a remake (either way) before a sibling remake. */
+    private static int closeness(String how) {
+        return "spin".equals(how) || "spunfrom".equals(how) ? 2 : "side".equals(how) ? 0 : 1;
+    }
+
+    /**
+     * "Remake of: Oldboy (2003)", "Based on: Infernal Affairs (2002)", "Remade as: Oldboy (2013)". Spin-offs are
+     * kept apart (they are not the same story told again), and so are the remakes in another language.
+     */
+    private static void remakes(Facts out, String[] self, Map<String, Linked> linked, String selfLangs) {
         Linked up = null, down = null, sameDown = null;
+        // A title with no language in Wikidata speaks that of its spin-offs (Breaking Bad: that of Better Call Saul).
+        if (selfLangs.isEmpty()) for (Linked l : linked.values()) if (closeness(l.how) == 2 && !l.langs.isEmpty()) selfLangs = l.langs;
+        List<String[]> spins = new ArrayList<>(), all = new ArrayList<>(), versions = new ArrayList<>();
+        all.add(self);
         for (Linked l : linked.values()) {
+            String[] t = {l.imdb, l.name, l.date};
+            if ("spin".equals(l.how)) spins.add(t);
+            if (closeness(l.how) == 2) continue;
+            all.add(t);
+            if (otherLanguage(selfLangs, l.langs)) versions.add(t);
             if ("up".equals(l.how) && (up == null || earlier(l.date, up.date))) up = l;
             if ("down".equals(l.how) && (down == null || earlier(l.date, down.date))) down = l;
             if ("down".equals(l.how) && Franchise.plain(l.name).equals(Franchise.plain(self[1])) && (sameDown == null || earlier(l.date, sameDown.date))) sameDown = l;
         }
+        sortByRelease(spins);
+        out.spinoffs.addAll(spins);
         if (up == null && down == null) return;
-        List<String[]> all = new ArrayList<>();
-        all.add(self);
-        for (Linked l : linked.values()) all.add(new String[]{l.imdb, l.name, l.date});
         sortByRelease(all);
+        sortByRelease(versions);
         out.remakes.addAll(all);
+        out.versions.addAll(versions);
         out.original = all.get(0)[2].isEmpty() ? "" : all.get(0)[0];
         String label;
         if (up != null) label = (Franchise.plain(up.name).equals(Franchise.plain(self[1])) ? "Remake of: " : "Based on: ") + named(up.name, up.date);
-        else if (sameDown != null) label = "Remade as: " + named(sameDown.name, sameDown.date);
-        else label = "Inspired: " + named(down.name, down.date);
+        else label = "Remade as: " + named(sameDown != null ? sameDown.name : down.name, sameDown != null ? sameDown.date : down.date);
         out.all.add(new Connection(REMAKE, label, "remakes:" + self[0]));
+    }
+
+    /** True when two titles' languages (Wikidata ids, space separated) are both known and share none. */
+    static boolean otherLanguage(String here, String there) {
+        if (here == null || there == null || here.trim().isEmpty() || there.trim().isEmpty()) return false;
+        List<String> mine = new ArrayList<>();
+        for (String l : here.trim().split("\\s+")) mine.add(language(l));
+        for (String l : there.trim().split("\\s+")) if (mine.contains(language(l))) return false;
+        return true;
+    }
+
+    /** American and British English (as Wikidata sometimes has them) are English. */
+    private static String language(String id) {
+        return "Q7976".equals(id) || "Q7979".equals(id) ? "Q1860" : id;
     }
 
     /** "Oldboy (2003)", or the name alone when the year is not known. */
@@ -486,7 +534,7 @@ final class Connections {
             String[] t = thread(s, kinds.get(s.id));
             if (t == null) continue;
             ids.add(s.id);
-            out.add(new Connection(THREAD, "You keep watching: " + t[0], t[1] + s.id));
+            out.add(new Connection(THREAD, THREAD_WORDS + t[0], t[1] + s.id));
         }
         return out;
     }
@@ -559,8 +607,9 @@ final class Connections {
     private static final String DATED = "wdt:P580|wdt:P585|wdt:P619";
 
     /**
-     * Everything a title (by IMDb id) is connected by, in one question: its date and cast size ("self"); titles
-     * it is based on ("up"), based on it ("down") and made from the same title ("side"); its sources, creators,
+     * Everything a title (by IMDb id) is connected by, in one question: its date and cast size ("self") and
+     * languages ("lang"); titles it is based on ("up"), based on it ("down"), made from the same title ("side"),
+     * its spin-offs ("spin") and what it is one of ("spunfrom"), each with its languages; its sources, creators,
      * producers (a series'), writers, composers, places, periods, subjects (and what a dated one is part of),
      * major awards, and places with periods ("both"), each with how many titles share it; the kinds of its
      * sources, places and periods ("class"); which subjects are dated ("dated"); which writers directed it too
@@ -573,11 +622,14 @@ final class Connections {
         StringBuilder q = new StringBuilder("SELECT ?k ?v ?name ?n ?oi ?od ?x WHERE { hint:Query hint:optimizer \"None\".");
         q.append(" { SELECT ?v (\"self\" AS ?k) (MIN(?d) AS ?od) (COUNT(DISTINCT ?b) AS ?x) WHERE { ?v wdt:P345 \"").append(imdb)
                 .append("\". OPTIONAL { ?v wdt:P577|wdt:P580 ?d } OPTIONAL { ?v wdt:P161 ?b } } GROUP BY ?v }");
-        q.append(" UNION { SELECT ?k ?v (SAMPLE(?i) AS ?oi) (MIN(?d) AS ?od) WHERE { ").append(f)
+        q.append(" UNION { SELECT (\"lang\" AS ?k) ?v (GROUP_CONCAT(DISTINCT STRAFTER(STR(?l), \"entity/\"); separator=\" \") AS ?x) WHERE { ?v wdt:P345 \"")
+                .append(imdb).append("\"; wdt:P364 ?l. } GROUP BY ?v }");
+        q.append(" UNION { SELECT ?k ?v (SAMPLE(?i) AS ?oi) (MIN(?d) AS ?od) (GROUP_CONCAT(DISTINCT STRAFTER(STR(?l), \"entity/\"); separator=\" \") AS ?x) WHERE { ").append(f)
                 .append(" { ?f wdt:P144|wdt:P5059 ?v. BIND(\"up\" AS ?k) } UNION { ?v wdt:P4969 ?f. BIND(\"up\" AS ?k) }")
                 .append(" UNION { ?v wdt:P144|wdt:P5059 ?f. BIND(\"down\" AS ?k) } UNION { ?f wdt:P4969 ?v. BIND(\"down\" AS ?k) }")
                 .append(" UNION { ?f wdt:P144|wdt:P5059 ?s. ?s wdt:P345 ?si. FILTER(STRSTARTS(?si, \"tt\")) ?v wdt:P144|wdt:P5059 ?s. BIND(\"side\" AS ?k) }")
-                .append(" ?v wdt:P345 ?i. FILTER(STRSTARTS(?i, \"tt\") && ?v != ?f) OPTIONAL { ?v wdt:P577|wdt:P580 ?d } } GROUP BY ?k ?v }");
+                .append(" UNION { ?f wdt:P2512 ?v. BIND(\"spin\" AS ?k) } UNION { ?v wdt:P2512 ?f. BIND(\"spunfrom\" AS ?k) }")
+                .append(" ?v wdt:P345 ?i. FILTER(STRSTARTS(?i, \"tt\") && ?v != ?f) OPTIONAL { ?v wdt:P577|wdt:P580 ?d } OPTIONAL { ?v wdt:P364 ?l } } GROUP BY ?k ?v }");
         q.append(" UNION { SELECT (\"source\" AS ?k) ?v (COUNT(DISTINCT ?m) AS ?n) WHERE { ").append(f)
                 .append(" ?f wdt:P144|^wdt:P4969 ?v. FILTER NOT EXISTS { ?v wdt:P345 [] } ?m wdt:P144|^wdt:P4969 ?v; ").append(TITLE).append(NOT_EPISODE)
                 .append(" } GROUP BY ?v }");
@@ -795,13 +847,30 @@ final class Connections {
         boolean asked = false;
         for (Connection c : f.all) {
             if (out.size() >= CAPSULES) break;
-            boolean inline = c.key.startsWith("remakes:") || c.key.startsWith("faces:");
+            boolean inline = inline(c.key);
             List<String[]> list = knownTitles(c.key, true);
             if (list == null && (inline || !asked)) {
                 asked |= !inline;
                 list = titlesOf(p, c.key, true);
             }
             if (list != null && !list.isEmpty()) out.add(c);
+        }
+        return out;
+    }
+
+    /**
+     * The capsules to draw now (no network, main thread is fine): four at most, without the remakes' when they
+     * have a row of pictures of their own (`remakesRow`). In a child's profile only those whose list is known to
+     * hold a title for children (see capsules, which asks for them).
+     */
+    static List<Connection> shown(Facts f, boolean kid, boolean remakesRow) {
+        List<Connection> out = new ArrayList<>();
+        if (f == null) return out;
+        for (Connection c : f.all) {
+            if (out.size() >= CAPSULES) break;
+            if (remakesRow && REMAKE.equals(c.kind)) continue;
+            List<String[]> list = kid ? knownTitles(c.key, true) : null;
+            if (!kid || list != null && !list.isEmpty()) out.add(c);
         }
         return out;
     }
@@ -830,33 +899,46 @@ final class Connections {
         }
     }
 
+    /** True for a list that comes with a title's facts (no Wikidata question of its own): "remakes:tt…" and so on. */
+    static boolean inline(String key) {
+        return key.startsWith("remakes:") || key.startsWith("faces:") || key.startsWith("versions:") || key.startsWith("spinoffs:");
+    }
+
     /** A list's titles from the catalogue: the remakes and faces from the title's facts, others asked of Wikidata. */
     private static List<String[]> fetch(SharedPreferences p, String key) throws Exception {
-        if (key.startsWith("remakes:") || key.startsWith("faces:")) {
+        if (inline(key)) {
             Facts f = known(key.substring(key.indexOf(':') + 1));
             if (f == null) return null;
             if (key.startsWith("faces:")) return Charts.byImdb(p, f.faces);
+            if (key.startsWith("spinoffs:")) return Charts.byImdb(p, f.spinoffs);
             String originalYear = "";
             for (String[] r : f.remakes) if (r[0].equals(f.original)) originalYear = year(r[2]);
-            return markOriginal(Charts.byImdb(p, f.remakes), originalYear);
+            List<String[]> wanted = key.startsWith("versions:") ? f.versions : f.remakes;
+            // The original is marked only in the full list (the other-language one may not hold it).
+            return markOriginal(Charts.byImdb(p, wanted), wanted == f.remakes ? originalYear : "");
         }
         String q = membersQuery(key);
         return q == null ? null : Charts.byImdb(p, wanted(Franchise.csv(ask(q))));
     }
 
     /**
-     * The viewer's threads, from the titles they liked (the newest hundred with an IMDb id), worked out again
-     * when those change or a day has passed; an empty list when fewer than three are liked; null when Wikidata
-     * could not be reached. Off the main thread.
+     * The viewer's threads, from the titles they liked (the newest hundred), worked out again when those change
+     * or a day has passed; an empty list when fewer than three are liked; null when they could not be worked out.
+     * The lists keep no IMDb ids, so they are asked of the catalogue once for each title (and kept). Off the
+     * main thread.
      */
     static List<Connection> threadsOf(SharedPreferences p) {
         restore(p);
-        List<String> liked = new ArrayList<>();
-        for (JSONArray t : Library.raw(p)) {
-            String imdb = t.optString(11);
-            if ((t.optInt(6) & Library.LIKED) != 0 && IMDB.matcher(imdb).matches()) liked.add(imdb);
+        List<String> ids = new ArrayList<>();
+        for (String[] t : Library.list(p, Library.LIKED)) if (ids.size() < MOST_LIKED) ids.add(t[3]);
+        if (ids.size() < THREAD_MIN) return new ArrayList<>();
+        List<String> liked;
+        try {
+            liked = imdbOf(p, ids);
+        } catch (Exception e) {
+            Log.w(TAG, "liked ids failed: " + e.getClass().getSimpleName());
+            return knownThreads();
         }
-        if (liked.size() > MOST_LIKED) liked = liked.subList(liked.size() - MOST_LIKED, liked.size());
         if (liked.size() < THREAD_MIN) return new ArrayList<>();
         List<String> sorted = new ArrayList<>(liked);
         Collections.sort(sorted);
@@ -880,12 +962,44 @@ final class Connections {
         }
     }
 
+    /** The catalogue's ids -> IMDb ids, as asked (the newest 400): "" for a title that has none. */
+    private static final Map<String, String> imdbIds = new LinkedHashMap<String, String>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > 400;
+        }
+    };
+
+    /** The IMDb ids of titles (by their ids in the catalogue), asking the catalogue for those not known yet. */
+    private static List<String> imdbOf(SharedPreferences p, List<String> ids) throws Exception {
+        List<String> missing = new ArrayList<>();
+        synchronized (Connections.class) {
+            for (String id : ids) if (!imdbIds.containsKey(id)) missing.add(id);
+        }
+        if (!missing.isEmpty()) {
+            Map<String, String> got = Charts.imdbIds(p, missing);
+            synchronized (Connections.class) {
+                for (String id : missing) imdbIds.put(id, got.containsKey(id) ? got.get(id) : "");
+            }
+            save(p);
+        }
+        List<String> out = new ArrayList<>();
+        synchronized (Connections.class) {
+            for (String id : ids) {
+                String imdb = imdbIds.get(id);
+                if (imdb != null && IMDB.matcher(imdb).matches()) out.add(imdb);
+            }
+        }
+        return out;
+    }
+
     /** Lite mode: everything kept is forgotten. */
     static synchronized void purge(SharedPreferences p) {
         facts.clear();
         lists.clear();
         threads = null;
-        p.edit().remove("conn_facts1").remove("conn_lists1").remove("conn_threads1").apply();
+        imdbIds.clear();
+        p.edit().remove("conn_facts1").remove("conn_lists1").remove("conn_threads1").remove("conn_imdb1").apply();
     }
 
     // ---- on the stick -----------------------------------------------------------------------------------------
@@ -929,9 +1043,10 @@ final class Connections {
         return out;
     }
 
-    /** Facts as kept: [when, connections, remakes, faces, original]. */
+    /** Facts as kept: [when, connections, remakes, faces, original, versions, spin-offs]. */
     static JSONArray toJson(Facts f, long at) {
-        return new JSONArray().put(at).put(connections(f.all)).put(strings(f.remakes)).put(strings(f.faces)).put(f.original);
+        return new JSONArray().put(at).put(connections(f.all)).put(strings(f.remakes)).put(strings(f.faces)).put(f.original)
+                .put(strings(f.versions)).put(strings(f.spinoffs));
     }
 
     static Facts fromJson(JSONArray arr) throws Exception {
@@ -940,6 +1055,8 @@ final class Connections {
         f.remakes.addAll(rows(arr.optJSONArray(2)));
         f.faces.addAll(rows(arr.optJSONArray(3)));
         f.original = arr.optString(4);
+        f.versions.addAll(rows(arr.optJSONArray(5)));
+        f.spinoffs.addAll(rows(arr.optJSONArray(6)));
         return f;
     }
 
@@ -959,15 +1076,18 @@ final class Connections {
         try {
             JSONObject f = new JSONObject(), l = new JSONObject();
             JSONArray t = null;
+            JSONObject ids = new JSONObject();
             synchronized (Connections.class) {
                 // Oldest first (the maps are in order of use), so capping drops the least used.
                 for (Map.Entry<String, Object[]> e : facts.entrySet()) f.put(e.getKey(), toJson((Facts) e.getValue()[0], (Long) e.getValue()[1]));
                 for (Map.Entry<String, Object[]> e : lists.entrySet())
                     l.put(e.getKey(), new JSONArray().put((Long) e.getValue()[1]).put(strings((List<String[]>) e.getValue()[0])));
                 if (threads != null) t = new JSONArray().put(threads[0]).put(threads[1]).put(connections((List<Connection>) threads[2]));
+                for (Map.Entry<String, String> e : imdbIds.entrySet()) ids.put(e.getKey(), e.getValue());
             }
             SharedPreferences.Editor ed = p.edit().putString("conn_facts1", capped(f)).putString("conn_lists1", capped(l));
             if (t != null) ed.putString("conn_threads1", t.toString());
+            ed.putString("conn_imdb1", ids.toString());
             ed.apply();
         } catch (Exception e) {
             Log.w(TAG, "save failed: " + e.getClass().getSimpleName());
@@ -983,6 +1103,7 @@ final class Connections {
         try {
             JSONObject f = new JSONObject(p.getString("conn_facts1", "{}")), l = new JSONObject(p.getString("conn_lists1", "{}"));
             JSONArray t = new JSONArray(p.getString("conn_threads1", "[]"));
+            JSONObject ids = new JSONObject(p.getString("conn_imdb1", "{}"));
             synchronized (Connections.class) {
                 for (java.util.Iterator<String> it = f.keys(); it.hasNext(); ) {
                     String k = it.next();
@@ -993,6 +1114,10 @@ final class Connections {
                     String k = it.next();
                     JSONArray arr = l.getJSONArray(k);
                     if (!lists.containsKey(k)) lists.put(k, new Object[]{rows(arr.optJSONArray(1)), arr.getLong(0)});
+                }
+                for (java.util.Iterator<String> it = ids.keys(); it.hasNext(); ) {
+                    String k = it.next();
+                    if (!imdbIds.containsKey(k)) imdbIds.put(k, ids.getString(k));
                 }
                 if (threads == null && t.length() == 3) threads = new Object[]{t.getString(0), t.getLong(1), connections(t.getJSONArray(2))};
             }
