@@ -148,8 +148,15 @@ final class Xtream {
 
     /** Drops the saved libraries (another account, or signed out). */
     private static void forget(Context c) {
-        IptvDb.get(c).clear();
-        prefs(c).edit().remove("at0").remove("at1").remove("at2").apply();
+        boolean running;
+        synchronized (LOCK) {
+            account++;                   // a refresh under way sees this and keeps nothing more of the old account
+            running = busy;
+        }
+        prefs(c).edit().remove("at0").remove("at1").remove("at2").remove("n0").remove("n1").remove("n2").apply();
+        // A refresh saving a library holds the database for many seconds, and sign out is pressed on the screen:
+        // emptying it here froze the screen until then. That refresh empties it instead, as it stops.
+        if (!running) IptvDb.get(c).clear();
         for (int k = 0; k < 3; k++) {
             new File(c.getCacheDir(), "iptv_list" + k + ".json").delete();
             new File(c.getCacheDir(), "iptv_cats" + k + ".json").delete();
@@ -170,6 +177,10 @@ final class Xtream {
 
     /** True while the libraries are being fetched; `status` says how far it has got, for any screen to show. */
     static volatile boolean busy;
+    /** Guards `busy` and `account` together, so a sign-out and the end of a refresh cannot miss each other. */
+    private static final Object LOCK = new Object();
+    /** Counts sign-outs and account changes in this run: a refresh keeps its lists only if this did not move. */
+    private static volatile int account;
     static volatile String status = "";
     static volatile String problem = "";
     /** How far a refresh has got, 0 to 1 over all three libraries, for a progress bar. */
@@ -178,6 +189,11 @@ final class Xtream {
     /** When a library was last fetched (0 if never). */
     static long fetchedAt(Context c, int kind) {
         return prefs(c).getLong("at" + kind, 0);
+    }
+
+    /** True when the last fetch of a library found it empty at the provider (an account with no series, say). */
+    static boolean emptyAtProvider(Context c, int kind) {
+        return prefs(c).getInt("n" + kind, -1) == 0;
     }
 
     /** How many days old the lists may get before they are fetched again by themselves; 0 means never. */
@@ -205,14 +221,19 @@ final class Xtream {
      * fetched once (finishing an interrupted first load). Calls `done` on that thread when finished.
      */
     static void refresh(final Context ctx, final boolean onlyMissing, final Runnable done) {
-        if (busy) return;
-        busy = true;
+        final int mine;
+        synchronized (LOCK) {
+            if (busy) return;
+            busy = true;
+            mine = account;
+        }
         problem = "";
         final Context c = ctx.getApplicationContext();
         new Thread(() -> {
             try {
                 for (int k = 0; k < 3; k++) {
                     if (onlyMissing && fetchedAt(c, k) > 0) continue;
+                    if (account != mine) break;          // signed out (or another account): nothing more is fetched
                     final int kind = k;
                     File cat = new File(c.getCacheDir(), "iptv_cats" + k + ".json"), list = new File(c.getCacheDir(), "iptv_list" + k + ".json");
                     try {
@@ -225,10 +246,16 @@ final class Xtream {
                         progress = base + 0.06f;
                         save(api(c, LIST[k]), list);
                         progress = base + 0.4f / 3f;
+                        if (account != mine) break;
                         int before = IptvDb.get(c).count(k);
                         final int expect = Math.max(1, before > 0 ? before : (int) (list.length() / 600));
                         int n = IptvDb.get(c).replace(k, cat, list, count -> progress = base + (0.4f + 0.6f * Math.min(1f, count / (float) expect)) / 3f);
-                        prefs(c).edit().putLong("at" + k, System.currentTimeMillis()).apply();
+                        synchronized (LOCK) {
+                            // Signed out while this library was saved: it is the old account's, and is emptied below.
+                            if (account != mine) break;
+                            // How many came is kept too: a library the provider has nothing in is not fetched again on every open.
+                            prefs(c).edit().putLong("at" + k, System.currentTimeMillis()).putInt("n" + k, n).apply();
+                        }
                         Log.i(TAG, NAMES[k] + ": " + n);
                     } catch (Exception e) {
                         Log.w(TAG, "refresh of " + NAMES[k] + " failed: " + e.getClass().getSimpleName());   // never the message: it can hold the address, with the account in it
@@ -241,8 +268,28 @@ final class Xtream {
             } finally {
                 status = "";
                 progress = 0f;
-                busy = false;
+                // Signed out meanwhile: the database is emptied here, off the screen's thread (see forget), as many
+                // times as that happened, and only then is the refresh over.
+                int cleared = mine;
+                while (true) {
+                    int now;
+                    synchronized (LOCK) {
+                        now = account;
+                        if (now == cleared) {
+                            busy = false;
+                            break;
+                        }
+                    }
+                    cleared = now;
+                    try {
+                        IptvDb.get(c).clear();
+                    } catch (Exception e) {
+                        Log.w(TAG, "emptying the lists failed: " + e.getClass().getSimpleName());
+                    }
+                }
                 if (done != null) done.run();
+                // An account signed in while this was stopping was refused a refresh (one runs at a time): it gets one now.
+                if (cleared != mine && signedIn(c)) refresh(c, true, null);
             }
         }, "iptv-refresh").start();
     }

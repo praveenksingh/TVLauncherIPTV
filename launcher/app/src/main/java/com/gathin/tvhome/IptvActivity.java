@@ -140,6 +140,7 @@ public class IptvActivity extends Activity {
             Ui.keepInk();                  // the one rule for the selected look: see Ui.select()
             return true;
         });
+        root.getViewTreeObserver().addOnScrollChangedListener(this::hideTipIfCovered);
         testAccount(getIntent());
         final Intent first = getIntent();
         if (Xtream.signedIn(this)) {
@@ -287,6 +288,13 @@ public class IptvActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        // Opened again, so the player started earlier was left some other way (Home pressed in it): that player's
+        // marks are over. Kept, they closed IPTV the moment it showed (see onResume). Its progress is drawn now.
+        tunedFromHome = false;
+        if (returning) {
+            returning = false;
+            if (current != null && root.getChildCount() > 0) redrawAfterPlayer();
+        }
         testAccount(intent);
         open(intent);
     }
@@ -308,8 +316,10 @@ public class IptvActivity extends Activity {
                 Log.w(TAG, "folding names failed: " + e);
             }
         });
-        // A library that is empty on disk (a new version of the app rebuilt its store) counts as never fetched.
-        for (int k = 0; k < 3; k++) if (!Xtream.busy && db.count(k) == 0) Xtream.prefs(this).edit().remove("at" + k).apply();
+        // A library that is empty on disk (a new version of the app rebuilt its store) counts as never fetched,
+        // unless the provider itself had nothing in it last time (no series, say): that one waits for the usual refresh.
+        for (int k = 0; k < 3; k++)
+            if (!Xtream.busy && db.count(k) == 0 && !Xtream.emptyAtProvider(this, k)) Xtream.prefs(this).edit().remove("at" + k).apply();
         if (Xtream.busy || !Xtream.due(this)) return;
         boolean first = false;
         for (int k = 0; k < 3; k++) if (Xtream.fetchedAt(this, k) == 0) first = true;
@@ -447,7 +457,8 @@ public class IptvActivity extends Activity {
             finish();
             return;
         }
-        if (current != null && root.getChildCount() > 0 && returning) rebuild();       // back from the player: progress has moved
+        if (profileChanged()) returning = false;                                      // drawn afresh for the new profile
+        if (current != null && root.getChildCount() > 0 && returning) redrawAfterPlayer();       // back from the player: progress has moved
         returning = false;
         fillScores();
         inFront = true;
@@ -467,6 +478,45 @@ public class IptvActivity extends Activity {
                 notice(day.greeting);
             }, 900);
         }
+    }
+
+    /**
+     * Back from the player: the screen is drawn again (progress has moved) as Back from a page draws it, so a
+     * library's list keeps the selector on what was played, not on its categories.
+     */
+    private void redrawAfterPlayer() {
+        backing = true;
+        try {
+            rebuild();
+        } finally {
+            backing = false;
+        }
+    }
+
+    /** The profile these screens were drawn for (its id); another one chosen meanwhile means they are redrawn. */
+    private String drawnFor;
+
+    /**
+     * True when the profile changed since these screens were last in front (on the home screen, with IPTV left
+     * open behind it): they are drawn again from the tabs for the new one, in its colour, with nothing of the
+     * last person's pages or search left. A child's profile thereby gets its filters at once.
+     */
+    private boolean profileChanged() {
+        String who = Profiles.current(this)[0];
+        if (drawnFor == null || who.equals(drawnFor)) {
+            drawnFor = who;
+            return false;
+        }
+        drawnFor = who;
+        Ui.FOCUS = Extras.themeColor(Profiles.prefs(this));
+        lastSearch = "";
+        for (int k = 0; k < 3; k++) sectionSearch[k] = "";
+        if (current == null || root.getChildCount() == 0 || !Xtream.signedIn(this)) return false;
+        stack.clear();
+        leftOn.clear();
+        current = this::tabs;
+        rebuild();
+        return true;
     }
 
     @Override
@@ -649,6 +699,8 @@ public class IptvActivity extends Activity {
             if (done) drawnForRefresh = -1;
             // Not while something is being typed (the Search tab keeps what is there) or a page is open over the
             // tabs (Back draws the tab afresh).
+            // Signed out meanwhile: the sign-in screen is left as it is (what was typed in it stays), and nothing is said.
+            if (!Xtream.signedIn(IptvActivity.this)) again = done = false;
             if (again && stack.isEmpty() && current != null && !(root.findFocus() instanceof EditText)) redrawDue = true;
             // A drop-down only puts it off until it closes. Behind the player nothing is drawn: coming back does it.
             if (redrawDue && inFront && stack.isEmpty() && current != null && menuView == null && !(root.findFocus() instanceof EditText)) {
@@ -1215,7 +1267,7 @@ public class IptvActivity extends Activity {
 
     /** Shows the shortcut of the thing selected, at the bottom right; hides it when that thing has none. */
     private void showTip(View now) {
-        java.util.function.Supplier<String> w = now == null || menuView != null || navView != null ? null : tips.get(now);
+        java.util.function.Supplier<String> w = now == null || menuView != null || navView != null || tipCovered(now) ? null : tips.get(now);
         if (tipView == null) {
             if (w == null) return;
             tipView = new LinearLayout(this);
@@ -1241,6 +1293,24 @@ public class IptvActivity extends Activity {
         tipView.animate().alpha(w == null ? 0f : 1f).setDuration(Ui.FOCUS_MS).start();
         main.removeCallbacks(tipAway);
         if (w != null) main.postDelayed(tipAway, 3000);
+    }
+
+    /**
+     * The tip's place at the top centre is free only while the page of the selected thing is at its top. Scrolled
+     * (Home's lower rows), titles pass up under it, and it showed between the posters there, faint as it faded.
+     */
+    private boolean tipCovered(View v) {
+        for (View p = v; p != null; p = p.getParent() instanceof View ? (View) p.getParent() : null)
+            if (p instanceof ScrollView && p.getScrollY() > 0) return true;
+        return false;
+    }
+
+    /** A page scrolled while the tip shows (the selector moved down a row): the tip goes at once. */
+    private void hideTipIfCovered() {
+        if (tipView == null || tipView.getAlpha() == 0f || !tipCovered(root.findFocus())) return;
+        main.removeCallbacks(tipAway);
+        tipView.animate().cancel();
+        tipView.animate().alpha(0f).setDuration(Ui.FOCUS_MS).start();
     }
 
     /** The category list at the left of the section in front (Live TV, Movies, Series), if one is showing. */
@@ -1733,6 +1803,33 @@ public class IptvActivity extends Activity {
         return out;
     }
 
+    /**
+     * The categories of a library that are kept out of its lists: the hidden ones, and in a child's profile also
+     * those whose names say they are for adults (in every library, not only Live TV). `cats` may be null.
+     */
+    private List<String> shut(int kind, List<Xtream.Cat> cats) {
+        List<String> out = hidden(kind);
+        out.addAll(adultCats(kind, cats));
+        return out;
+    }
+
+    /** In a child's profile, the ids of a library's categories named for adults; empty in any other profile. */
+    private List<String> adultCats(int kind, List<Xtream.Cat> cats) {
+        List<String> out = new ArrayList<>();
+        if (!Profiles.kid(this)) return out;
+        for (Xtream.Cat c : cats != null ? cats : db.cats(kind)) if (ADULT.matcher(c.name).find()) out.add(c.id);
+        return out;
+    }
+
+    /** Search results without the titles and channels of the categories kept from a child (see adultCats). */
+    private List<Xtream.Item> forProfile(List<Xtream.Item> found, int kind) {
+        List<String> adult = adultCats(kind, null);
+        if (adult.isEmpty()) return found;
+        List<Xtream.Item> out = new ArrayList<>();
+        for (Xtream.Item x : found) if (!adult.contains(x.cat)) out.add(x);
+        return out;
+    }
+
     // ---- OpenSubtitles: the viewer's own key and account, typed here -----------------------------------------
 
     /**
@@ -2124,7 +2221,7 @@ public class IptvActivity extends Activity {
             final java.util.Set<String> deadNow = new java.util.HashSet<>(IptvStore.deadToday(this));
             java.util.Collections.sort(channels, (x, y) -> Boolean.compare(deadNow.contains(x.id), deadNow.contains(y.id)));
             final String langs = Xtream.languageFilter(this), rank = Xtream.rank(this);
-            final List<Xtream.Item> films = db.recent(Xtream.MOVIES, 18, hidden(Xtream.MOVIES), langs, rank), shows = db.recent(Xtream.SERIES, 18, hidden(Xtream.SERIES), langs, rank);
+            final List<Xtream.Item> films = db.recent(Xtream.MOVIES, 18, shut(Xtream.MOVIES, null), langs, rank), shows = db.recent(Xtream.SERIES, 18, shut(Xtream.SERIES, null), langs, rank);
             // From the home screen's Watch Next: its watchlist and its recommendations, where this account has the title.
             Charts.load(Profiles.prefs(this));            // the home screen's own lists, if it has not loaded them in this run
             final List<Xtream.Item> saved = matched(Library.list(Profiles.prefs(this), Library.WATCHLIST), 16), picks = playable(Charts.picks(), 16),
@@ -3317,7 +3414,7 @@ public class IptvActivity extends Activity {
         final boolean posters = kind != Xtream.LIVE;
         final SharedPreferences store = Profiles.prefs(this);
         final List<Xtream.Cat> cats = db.cats(kind);
-        final List<String> hide = hidden(kind);
+        final List<String> hide = shut(kind, cats);
         final List<String[]> names = new ArrayList<>();           // {category id, name}
         names.add(new String[]{"*", "All"});
         names.add(new String[]{"+", "Favourites"});
@@ -3411,9 +3508,11 @@ public class IptvActivity extends Activity {
         // Live TV: the selected channel's schedule, at the right.
         final LinearLayout guide = new LinearLayout(this);
         guide.setOrientation(LinearLayout.VERTICAL);
+        // Live TV: the column of the preview and the schedule. While the categories show it is pushed past the
+        // right edge, so it is faded out with them: shown, its preview box peeked in there ("Rest c…").
+        final LinearLayout col = new LinearLayout(this);
         if (!posters) {
             // Above the schedule: the channel itself, small, with sound, once the selector rests on it a second.
-            LinearLayout col = new LinearLayout(this);
             col.setOrientation(LinearLayout.VERTICAL);
             LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(px(246), -1);
             cl.setMargins(px(10), px(2), 0, px(26));
@@ -3436,7 +3535,7 @@ public class IptvActivity extends Activity {
             side.setAlpha(f);
             right.setTranslationX(sideW * f);
             if (posters) for (View b : pinned) b.setTranslationX(-sideW * f);
-            if (!posters) guide.setAlpha(1f - f);
+            if (!posters) col.setAlpha(1f - f);
         };
         final android.animation.ValueAnimator[] slide = new android.animation.ValueAnimator[1];
         final boolean[] wantOpen = {open[0] > 0.5f};
@@ -3569,9 +3668,11 @@ public class IptvActivity extends Activity {
                     if (posters) {
                         activate(x, null);
                     } else {
-                        // The channels around this one, so Up and Down in the player change channel.
-                        int at = Math.max(0, h.getBindingAdapterPosition());
-                        activate(x, db.rows(pager.ids, Math.max(0, at - 100), 200));
+                        // The channels around this one, so Up and Down in the player change channel. Its place is
+                        // looked up in the list as it is now: pressed while the list reloads, the row's own place is
+                        // unknown or another channel's, and the neighbours (and what played) came from the top.
+                        int at = IptvStore.placeOf(pager.ids, x.row, h.getBindingAdapterPosition());
+                        activate(x, at < 0 ? null : db.rows(pager.ids, Math.max(0, at - 100), 200));
                     }
                 });
                 h.itemView.setOnKeyListener((v, code, e) -> {
@@ -4478,11 +4579,17 @@ public class IptvActivity extends Activity {
         List<IptvPlayer.Entry> queue = new ArrayList<>();
         int index = 0;
         List<Xtream.Item> channels = around == null || around.isEmpty() ? java.util.Collections.singletonList(x) : around;
+        boolean found = false;
         for (Xtream.Item c : channels) {
             if (c.kind != Xtream.LIVE) continue;
-            if (c.id.equals(x.id)) index = queue.size();
+            if (c.id.equals(x.id)) {
+                index = queue.size();
+                found = true;
+            }
             queue.add(IptvPlayer.Entry.live(this, c));
         }
+        // The channel pressed is always the one that plays: missing from its neighbours, it leads them.
+        if (!found) queue.add(0, IptvPlayer.Entry.live(this, x));
         returning = true;
         IptvPlayer.start(this, queue, index);
     }
@@ -4543,9 +4650,10 @@ public class IptvActivity extends Activity {
                 final String rank = Xtream.rank(this);
                 final int most = all ? 30 : 60;
                 final List<Xtream.Item> none = new ArrayList<>();
-                final List<Xtream.Item> films = all || only == Xtream.MOVIES ? db.search(q, Xtream.MOVIES, most, "", rank) : none,
-                        shows = all || only == Xtream.SERIES ? db.search(q, Xtream.SERIES, most, "", rank) : none,
-                        live = all || only == Xtream.LIVE ? db.search(q, Xtream.LIVE, most) : none;
+                // In a child's profile, nothing from the categories its lists leave out (adultCats).
+                final List<Xtream.Item> films = all || only == Xtream.MOVIES ? forProfile(db.search(q, Xtream.MOVIES, most, "", rank), Xtream.MOVIES) : none,
+                        shows = all || only == Xtream.SERIES ? forProfile(db.search(q, Xtream.SERIES, most, "", rank), Xtream.SERIES) : none,
+                        live = all || only == Xtream.LIVE ? forProfile(db.search(q, Xtream.LIVE, most), Xtream.LIVE) : none;
                 main.post(() -> {
                     // Only the latest words: a slower search for "ba" must not cover the one for "batman".
                     if (mine != gen || asked != searchGen || !results.isAttachedToWindow()) return;
