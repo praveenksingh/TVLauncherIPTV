@@ -249,8 +249,14 @@ final class SearchOverlay {
             if (box != null) box.requestFocus();
             return true;
         }
-        View next = from.focusSearch(dir);
-        if (next != null && next != from && inside(next, layer)) next.requestFocus(dir);
+        // Searched among the pane's own things only: a search over the whole window found the page under the pane
+        // nearest (the pane floats over it), threw that away, and Down from the box reached nothing.
+        View next = Kit.nextWithin(layer, from, dir);
+        if (next == null) {
+            View any = from.focusSearch(dir);
+            if (any != null && any != from && inside(any, layer)) next = any;
+        }
+        if (next != null && next != from) next.requestFocus(dir);
         return true;
     }
 
