@@ -1857,7 +1857,7 @@ final class Today {
             try {
                 got = Charts.info(item);
             } catch (Exception e) {
-                Log.w(TAG, "title info failed: " + e);
+                Log.w(TAG, "title info failed: " + e.getClass().getSimpleName());
             }
             final Charts.Info result = got;
             a.runOnUiThread(() -> {
@@ -1977,10 +1977,7 @@ final class Today {
 
     /** Fetches and decodes one picture (off the main thread); null when it could not be read. */
     private static Bitmap fetchPicture(String address, int targetPx) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
-        c.setConnectTimeout(8000);
-        c.setReadTimeout(10000);
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV) tvhome");
+        HttpURLConnection c = Kit.openPicture(address, 8000, 10000, "Mozilla/5.0 (Linux; Android TV) tvhome", null);   // never from an address at home
         java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
         try (InputStream in = c.getInputStream()) {
             byte[] chunk = new byte[8192];
@@ -3001,7 +2998,10 @@ final class Today {
             android.content.Intent i = android.content.Intent.parseUri(link, android.content.Intent.URI_INTENT_SCHEME);
             i.setComponent(null);
             i.setSelector(null);
-            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            // Set, not added: a link can carry flags of its own, and one granting access to this app's files
+            // (or its clip of files) must never reach the app it opens.
+            i.setFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            i.setClipData(null);
             return i;
         } catch (Exception e) {
             return null;
@@ -3467,7 +3467,7 @@ final class Today {
             try {
                 got = Charts.byIds(a.prefs(), ids);
             } catch (Exception e) {
-                Log.w(TAG, "import failed: " + e);
+                Log.w(TAG, "import failed: " + e.getClass().getSimpleName());
             }
             final List<String[]> found = got;
             a.runOnUiThread(() -> {
@@ -3576,12 +3576,12 @@ final class Today {
                 got = mode != -6 ? Charts.byPerson(a.prefs(), person, 60) : like == null ? Charts.surprise(a.prefs())
                         : Charts.like(a.prefs(), like, likeGenres);
             } catch (Exception e) {
-                Log.w(TAG, "list failed: " + e);
+                Log.w(TAG, "list failed: " + e.getClass().getSimpleName());
             }
             try {
                 if (mode == -5) who = Charts.person(a.prefs(), person);
             } catch (Exception e) {
-                Log.w(TAG, "person failed: " + e);
+                Log.w(TAG, "person failed: " + e.getClass().getSimpleName());
             }
             final List<String[]> list = got == null ? new ArrayList<String[]>() : got;
             final String[] whoIs = who;
@@ -3783,7 +3783,7 @@ final class Today {
             try {
                 got = Library.unwatched(a.prefs(), source.call());
             } catch (Exception e) {
-                Log.w(TAG, what + " failed: " + e);
+                Log.w(TAG, what + " failed: " + e.getClass().getSimpleName());
             }
             final List<String[]> list = got == null ? new ArrayList<String[]>() : got;
             a.runOnUiThread(() -> {
@@ -5098,7 +5098,7 @@ final class Today {
                 try {
                     items = parse(Weather.get(src[1]));
                 } catch (Throwable ex) {             // even running out of memory on a huge feed: the count must go down
-                    Log.w(TAG, "feed failed: " + src[1] + " " + ex);
+                    Log.w(TAG, "feed failed: " + ex.getClass().getSimpleName());
                 }
                 try {
                     fetchLogo(a, src[2]);
@@ -5154,7 +5154,7 @@ final class Today {
                 f.delete();
             }
         } catch (Exception e) {
-            Log.w(TAG, "logo failed: " + site + " " + e);
+            Log.w(TAG, "logo failed: " + site + " " + e.getClass().getSimpleName());
         }
     }
 
@@ -5169,7 +5169,7 @@ final class Today {
             }
             a.prefs().edit().putString("news_cache3", all.toString()).putLong("news_at3", fetchedAt).apply();
         } catch (Exception e) {
-            Log.w(TAG, "save failed: " + e);
+            Log.w(TAG, "save failed: " + e.getClass().getSimpleName());
         }
     }
 
@@ -5196,7 +5196,7 @@ final class Today {
                 }
             }
         } catch (Exception e) {
-            Log.w(TAG, "restore failed: " + e);
+            Log.w(TAG, "restore failed: " + e.getClass().getSimpleName());
         }
     }
 

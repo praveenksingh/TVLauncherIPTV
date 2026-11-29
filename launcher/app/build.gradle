@@ -24,17 +24,28 @@ android {
     }
 
     buildTypes {
-        // The build that goes on the TV: unused library code and unused resources are stripped.
+        // Both builds: unused library code and unused resources are stripped.
         debug {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
+        // The build that goes on the stick: not debuggable (no `run-as`, no debugger can attach to read the
+        // account), but signed with the same debug key as ever, so `pm install -r` updates the installed app in place.
         release {
+            signingConfig signingConfigs.debug
+            debuggable false
+            // As the debug build: the PNG optimiser fails on a folder name with a space ("Application Support").
+            crunchPngs false
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
+    }
+
+    // The release build is for this stick, not for Google Play: Play's target-SDK rule must not stop it.
+    lint {
+        checkReleaseBuilds false
     }
 
     compileOptions {

@@ -195,7 +195,7 @@ public class HomeWatchService extends Service {
                 Log.i(TAG, "helper: " + out.trim());
                 return;
             } catch (Throwable e) {
-                Log.w(TAG, "helper start attempt " + attempt + " failed: " + e);
+                Log.w(TAG, "helper start attempt " + attempt + " failed: " + e.getClass().getSimpleName());
                 try { Thread.sleep(20_000); } catch (InterruptedException ignored) { }
             }
         }

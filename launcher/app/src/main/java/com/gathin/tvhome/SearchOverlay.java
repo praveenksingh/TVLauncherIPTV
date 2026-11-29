@@ -319,7 +319,7 @@ final class SearchOverlay {
                     }
                 }
             } catch (Exception e) {
-                Log.w(TAG, "Encore search failed: " + e);
+                Log.w(TAG, "Encore search failed: " + e.getClass().getSimpleName());
             }
             main.post(() -> {
                 if (mineAsk != asked || results == null) return;
@@ -332,7 +332,7 @@ final class SearchOverlay {
             try {
                 got = Charts.search(a.prefs(), words);
             } catch (Exception e) {
-                Log.w(TAG, "catalogue search failed: " + e);
+                Log.w(TAG, "catalogue search failed: " + e.getClass().getSimpleName());
             }
             final List<String[]> list = got;
             main.post(() -> {

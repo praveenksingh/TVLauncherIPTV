@@ -44,8 +44,8 @@ APK=dist/tvhome.apk
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}" ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
 if [ -x "$JAVA_HOME/bin/java" ] && [ -d "$ANDROID_HOME" ]; then
   echo "Building…"
-  ( cd launcher && { [ -f local.properties ] || echo "sdk.dir=$ANDROID_HOME" > local.properties; } && PATH="$JAVA_HOME/bin:$PATH" ./gradlew assembleDebug -q --console=plain )
-  mkdir -p dist && cp launcher/app/build/outputs/apk/debug/app-debug.apk "$APK"
+  ( cd launcher && { [ -f local.properties ] || echo "sdk.dir=$ANDROID_HOME" > local.properties; } && PATH="$JAVA_HOME/bin:$PATH" ./gradlew assembleRelease -q --console=plain )
+  mkdir -p dist && cp launcher/app/build/outputs/apk/release/app-release.apk "$APK"
 elif [ -f "$APK" ]; then
   echo "No Android toolchain here: installing the ready-built copy in $APK."
 else

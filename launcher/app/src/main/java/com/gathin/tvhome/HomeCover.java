@@ -55,7 +55,7 @@ final class HomeCover {
             try {
                 up(app.getApplicationContext());
             } catch (Throwable t) {
-                Log.w(TAG, "cover failed: " + t);
+                Log.w(TAG, "cover failed: " + t.getClass().getSimpleName());
                 down();
             }
         });
@@ -134,7 +134,7 @@ final class HomeCover {
                 }
             }
         } catch (Throwable t) {
-            Log.w(TAG, "key failed: " + t);
+            Log.w(TAG, "key failed: " + t.getClass().getSimpleName());
         }
         keepDrawing(450);
     }
@@ -168,7 +168,7 @@ final class HomeCover {
             decor.draw(new Canvas(picture));
             if (cover != null) cover.invalidate();
         } catch (Throwable t) {
-            Log.w(TAG, "draw failed: " + t);
+            Log.w(TAG, "draw failed: " + t.getClass().getSimpleName());
         }
     }
 }

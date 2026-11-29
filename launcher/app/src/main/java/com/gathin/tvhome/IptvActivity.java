@@ -330,10 +330,17 @@ public class IptvActivity extends Activity {
     }
 
     /**
+     * The door the test hooks come through: `am start -n com.gathin.tvhome/.IptvHooks ...` (an alias of this screen
+     * only the adb shell can open). The same extras on an ordinary start do nothing.
+     */
+    static final String HOOKS = "IptvHooks";
+
+    /**
      * For testing against the stand-in provider only: an account passed in when none is saved yet, and a way to
      * sign that stand-in account out. A real account is never added, replaced or removed this way.
      */
     private void testAccount(Intent i) {
+        if (!Kit.fromAdb(i, HOOKS)) return;
         if (i != null && i.getBooleanExtra("test_signout", false) && Xtream.user(this).equals("test")) {
             Xtream.signOut(this);
             stack.clear();
@@ -380,6 +387,19 @@ public class IptvActivity extends Activity {
             if (x != null) main.post(() -> activate(x, near));
             else if (tune) notice("That channel is no longer in your provider's list");
         }
+        // A search from the home screen: an ordinary start, from this app itself.
+        final String find = i.getStringExtra("find");
+        if (find != null) {
+            lastSearch = find;
+            main.postDelayed(() -> {
+                stack.clear();
+                tab = SEARCH;
+                current = this::tabs;
+                rebuild();
+            }, 600);
+        }
+        // Everything below is for testing from a computer, and only through the IptvHooks door.
+        if (!Kit.fromAdb(i, HOOKS)) return;
         // `--ei newest 1` (or 2): what a Home row's See all does for films (or series), for checking from a computer.
         final int newestOf = i.getIntExtra("newest", -1);
         if (newestOf == Xtream.MOVIES || newestOf == Xtream.SERIES) main.postDelayed(() -> {
@@ -390,16 +410,19 @@ public class IptvActivity extends Activity {
         //   --es menu sort|filter|category|version   opens that drop-down on the screen in front
         //   --ei pick N                   chooses row N of the open drop-down;  --ez closemenu true  closes it
         //   --es transfer receive|send            opens that screen
-        //   --es transfer receive_test --es code N   waits for a test stand-in only (a real setup is refused)
-        //   --es transfer send_test --es code N      sends a test stand-in (nothing of the owner's) to whoever waits with N
+        //   --es transfer receive_test --es code N   waits for a test stand-in only (a real setup is refused); N is
+        //                                            eight digits (this TV's address part is added) or all eleven
+        //   --es transfer send_test --es code N      sends a test stand-in (nothing of the owner's) to the TV whose
+        //                                            eleven-digit code is N (the last three: its address's last part)
         final String move = i.getStringExtra("transfer"), moveCode = i.getStringExtra("code");
         if ("receive".equals(move)) main.post(() -> go(this::receiveSetup));
         if ("send".equals(move)) main.post(() -> go(this::sendSetup));
         if ("receive_test".equals(move) && moveCode != null) {
-            boolean on = Transfer.waitFor(moveCode, true, setup -> {
+            String full = moveCode.length() == 8 ? Transfer.withHost(moveCode, LocalAdb.wifiAddress(this)) : moveCode;
+            boolean on = full != null && Transfer.waitFor(full, true, setup -> {
                 Log.i("UiAudit", "transfer: test stand-in received and unlocked");
                 return true;
-            });
+            }, () -> Log.i("UiAudit", "transfer: twenty tries used, waiting stopped"));
             Log.i("UiAudit", "transfer: waiting for a test stand-in: " + on);
         }
         if ("send_test".equals(move) && moveCode != null) Ui.work(() -> {
@@ -436,12 +459,10 @@ public class IptvActivity extends Activity {
             if (!gs.isEmpty()) main.postDelayed(() -> scoreAlert(gs.get(0), "Score"), 1500);
         });
         final int section = i.getIntExtra("section", -1);
-        final String find = i.getStringExtra("find");
-        if (find != null) lastSearch = find;
-        if (find != null || (section >= 0 && section <= 4)) {
+        if (find == null && section >= 0 && section <= 4) {
             main.postDelayed(() -> {
                 stack.clear();
-                tab = find != null ? SEARCH : section + 1;
+                tab = section + 1;
                 current = this::tabs;
                 rebuild();
             }, 600);
@@ -5161,14 +5182,15 @@ public class IptvActivity extends Activity {
 
     /** The receiving side: a code to enter on the other TV, and the wait for it. */
     private void receiveSetup() {
-        final String code = Transfer.newCode();
+        // The code names this TV's address too, so the other TV talks to this one and no other.
+        final String code = Transfer.withHost(Transfer.newCode(), LocalAdb.wifiAddress(this));
         LinearLayout col = page("Receive a setup", "Back cancels");
         TextView say = text("On the TV that already has everything: open IPTV, select the profile picture, choose "
                 + "\u201CSend this setup to another TV\u201D and enter this code. Both TVs must be on the same Wi-Fi.", 15, 0xD9FFFFFF);
         say.setLineSpacing(0f, 1.3f);
         say.setPadding(0, px(16), px(260), px(10));
         col.addView(say);
-        TextView big = text(Transfer.spaced(code), 58, 0xFFFFFFFF);
+        TextView big = text(code == null ? "" : Transfer.shown(code), 58, 0xFFFFFFFF);
         big.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
         big.setLetterSpacing(0.06f);
         big.setPadding(0, px(10), 0, px(10));
@@ -5187,6 +5209,10 @@ public class IptvActivity extends Activity {
         cancel.setTag("first");
         acts.addView(cancel);
         col.addView(acts);
+        if (code == null) {
+            state.setText("This TV is not on Wi-Fi. Connect it to the same Wi-Fi as the other TV, then open this screen again.");
+            return;
+        }
         boolean listening = Transfer.waitFor(code, false, setup -> {
             try {
                 final String got = Transfer.apply(this, setup);
@@ -5196,7 +5222,12 @@ public class IptvActivity extends Activity {
                 Log.w(TAG, "a setup arrived but could not be used: " + e.getClass().getSimpleName());
                 return false;
             }
-        });
+        }, () -> main.post(() -> {
+            // Twenty tries came and none had the code: this code is done with. The screen closes; opening it
+            // again makes a new code.
+            if (col.isAttachedToWindow()) onBackPressed();
+            notice("Too many tries with a wrong code. Open Receive again for a new code.");
+        }));
         if (!listening) state.setText("This TV could not start waiting. Close and open this screen again.");
     }
 
@@ -5224,7 +5255,7 @@ public class IptvActivity extends Activity {
         say.setLineSpacing(0f, 1.3f);
         say.setPadding(0, px(16), px(260), px(16));
         col.addView(say);
-        final EditText code = field("The 8 digits shown on the other TV", InputType.TYPE_CLASS_NUMBER);
+        final EditText code = field("The 11 digits shown on the other TV", InputType.TYPE_CLASS_NUMBER);
         code.setTag("first");
         col.addView(code, new LinearLayout.LayoutParams(px(420), px(48)));
         final TextView state = text(Xtream.connections(this) == 1 ? "Note: this IPTV account plays on one TV at a time." : "", 13, 0xB8FFFFFF);
@@ -5234,9 +5265,9 @@ public class IptvActivity extends Activity {
         final boolean[] thenLeave = {false};
         final Runnable hand = () -> {
             final String digits = code.getText().toString().replaceAll("\\D", "");
-            if (digits.length() != 8) {
+            if (digits.length() != 11) {
                 state.setTextColor(0xFFFFB4A8);
-                state.setText("The code is eight digits.");
+                state.setText("The code is eleven digits.");
                 return;
             }
             state.setTextColor(0xD9FFFFFF);
@@ -5276,7 +5307,7 @@ public class IptvActivity extends Activity {
         col.addView(state);
         TextView what = text("What is sent: the IPTV account, your languages and hidden categories, and each profile's watchlist, marks, "
                 + "favourites, followed people and home screen settings. It is locked with the code and goes straight to the other TV "
-                + "over your Wi-Fi; it replaces what that TV has. "
+                + "over your Wi-Fi, to that TV alone; it replaces what that TV has. "
                 + "This TV keeps everything unless you choose \u201CSend, then sign out here\u201D.", 12, 0x99FFFFFF);
         what.setLineSpacing(0f, 1.25f);
         what.setPadding(0, px(14), px(300), 0);

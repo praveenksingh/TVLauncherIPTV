@@ -394,7 +394,7 @@ final class Charts {
                 try {
                     a.getApplicationContext().startActivity(video.setPackage(app));
                 } catch (Exception e) {
-                    Log.w(TAG, "YouTube did not take the address: " + e);
+                    Log.w(TAG, "YouTube did not take the address: " + e.getClass().getSimpleName());
                 }
             }, 2500);
             return true;
@@ -429,7 +429,7 @@ final class Charts {
                 c.disconnect();
             }
         } catch (Exception e) {
-            Log.w(TAG, "video lookup failed: " + e);
+            Log.w(TAG, "video lookup failed: " + e.getClass().getSimpleName());
         }
         return search;
     }
@@ -517,17 +517,17 @@ final class Charts {
             try {
                 if (!kid && Extras.on(p, "x_people")) fromPeople(p, got);
             } catch (Exception e) {
-                Log.w(TAG, "people failed: " + e);
+                Log.w(TAG, "people failed: " + e.getClass().getSimpleName());
             }
             try {
                 recommend(p, got);                         // after the people's titles: it mixes a few of them in
             } catch (Exception e) {
-                Log.w(TAG, "recommendations failed: " + e);
+                Log.w(TAG, "recommendations failed: " + e.getClass().getSimpleName());
             }
             try {
                 if (!kid && Extras.on(p, "x_episodes")) checkEpisodes(p);
             } catch (Exception e) {
-                Log.w(TAG, "episode check failed: " + e);
+                Log.w(TAG, "episode check failed: " + e.getClass().getSimpleName());
             }
             a.runOnUiThread(() -> {
                 if (gen != generation) return;            // a reset came meanwhile: these lists are not this profile's
@@ -641,7 +641,7 @@ final class Charts {
             try {
                 recommend(p, got);
             } catch (Exception e) {
-                Log.w(TAG, "recommendations failed: " + e);
+                Log.w(TAG, "recommendations failed: " + e.getClass().getSimpleName());
             }
             a.runOnUiThread(() -> {
                 if (!stillFor(a, who, gen) || mine != picksGen) return;   // another profile's, or a newer one is coming
@@ -930,7 +930,7 @@ final class Charts {
             String u = b == null || b.length() == 0 ? "" : b.getJSONObject(0).optString("backdropUrl", "");
             if (!u.isEmpty()) out = "https://images.justwatch.com" + u.replace("{profile}", "s1440").replace("{format}", "webp");
         } catch (Exception e) {
-            Log.w(TAG, "backdrop failed: " + e);
+            Log.w(TAG, "backdrop failed: " + e.getClass().getSimpleName());
             return out;                          // not kept: a failed lookup is tried again next time
         }
         wide.put(item[3], out);
@@ -1118,7 +1118,7 @@ final class Charts {
                 out.put(ask.get(i), u);
             }
         } catch (Exception e) {
-            Log.w(TAG, "portraits failed: " + e);
+            Log.w(TAG, "portraits failed: " + e.getClass().getSimpleName());
         }
         return out;
     }
@@ -1699,7 +1699,7 @@ final class Charts {
                 o.write(body.getBytes(StandardCharsets.UTF_8));
             }
             try (InputStream in = c.getInputStream()) {
-                return new String(Kit.readAll(in, Integer.MAX_VALUE), "UTF-8");
+                return new String(Kit.readCapped(in, 8_000_000), "UTF-8");   // a list page is well under 1 MB
             }
         } finally {
             c.disconnect();
@@ -1717,7 +1717,7 @@ final class Charts {
             p.edit().putString("charts_cache5", all.toString()).putLong("charts_at5", fetchedAt).apply();
             saveMinutes(p);
         } catch (Exception e) {
-            Log.w(TAG, "save failed: " + e);
+            Log.w(TAG, "save failed: " + e.getClass().getSimpleName());
         }
     }
 
@@ -1744,7 +1744,7 @@ final class Charts {
                 cache.put(k, titles);
             }
         } catch (Exception e) {
-            Log.w(TAG, "restore failed: " + e);
+            Log.w(TAG, "restore failed: " + e.getClass().getSimpleName());
         }
     }
 }

@@ -16,10 +16,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import javax.crypto.Cipher;
 import javax.crypto.SecretKeyFactory;
@@ -32,10 +28,14 @@ import javax.crypto.spec.SecretKeySpec;
  * category choices, and each profile's own things (watchlist and marks, followed people, favourites, where each
  * title was left, the home screen's settings and layout).
  *
- * The TV that is to receive shows a code of eight digits and waits. On the TV that has the setup, the owner
- * enters that code; the setup is locked with a key made from the code and delivered straight to the waiting TV
- * over the home network. Without the code what travels cannot be read, and a TV accepts nothing unless its
- * receive screen is open. Nothing is sent anywhere else, and nothing is written to the log.
+ * The TV that is to receive shows a code of eleven digits and waits: eight made up for this wait, then the last
+ * part of its own address on the home network (three digits). On the TV that has the setup, the owner enters
+ * that code; the sender talks only to that one address. Before anything of the setup leaves, the two TVs make
+ * a fresh key between them (elliptic-curve Diffie-Hellman, P-256) and each proves to the other that it knows
+ * the code (receiver first asks, sender proves, then receiver proves back). The setup is then locked with a
+ * key made from both the code and that fresh key, so a copy of what travelled cannot be opened by guessing the
+ * code afterwards. A TV accepts nothing unless its receive screen is open, and gives a caller twenty tries in
+ * all before it stops waiting. Nothing is sent anywhere else, and nothing is written to the log.
  *
  * Not carried: saved lists of channels and titles (the receiving TV fetches its own), pictures, weather and
  * news, and anything about which apps were used on the sending TV.
@@ -55,6 +55,202 @@ final class Transfer {
     }
 
     // ---- locking and unlocking -------------------------------------------------------------------------
+
+    // ---- the handshake: a fresh shared key, and each side proving it knows the code -----------------------
+
+    /** Says this is the second way of handing over (the first sent the locked setup to any address that answered). */
+    static final byte[] MAGIC = {'T', 'V', 'H', '2'};
+    /** Longest public key accepted (a P-256 key in X.509 form is 91 bytes); longest locked setup. */
+    private static final int MAX_KEY = 200, MAX_SETUP = 4_000_000;
+
+    /** A key pair made for one handing over only, then forgotten. */
+    static java.security.KeyPair ephemeral() throws Exception {
+        java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("EC");
+        g.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+        return g.generateKeyPair();
+    }
+
+    /**
+     * The key both sides arrive at: the code (stretched, salted with both sides' random numbers) mixed with the
+     * Diffie-Hellman secret of the two fresh keys and everything both sides said. A wrong code, or anyone in
+     * between swapping a key, gives another key, and every proof below then fails.
+     */
+    static byte[] sessionKey(String code, byte[] nonceR, byte[] pubR, byte[] nonceS, byte[] pubS,
+                             java.security.PrivateKey mine, byte[] theirPub) throws Exception {
+        java.security.PublicKey their = java.security.KeyFactory.getInstance("EC")
+                .generatePublic(new java.security.spec.X509EncodedKeySpec(theirPub));
+        javax.crypto.KeyAgreement ka = javax.crypto.KeyAgreement.getInstance("ECDH");
+        ka.init(mine);
+        ka.doPhase(their, true);
+        byte[] shared = ka.generateSecret();
+        byte[] codeKey = key(code, concat(nonceR, nonceS)).getEncoded();
+        return hmac(codeKey, concat("tvhome-transfer-2".getBytes(StandardCharsets.US_ASCII), shared, nonceR, pubR, nonceS, pubS));
+    }
+
+    /** A proof made with the session key, one for each side so neither can echo the other's. */
+    static byte[] proof(byte[] session, String who) throws Exception {
+        return hmac(session, ("proof:" + who).getBytes(StandardCharsets.US_ASCII));
+    }
+
+    /** `plain` locked with the session key: 12 bytes of nonce, then the sealed bytes. */
+    static byte[] lock(byte[] session, byte[] plain) throws Exception {
+        byte[] iv = new byte[12];
+        new SecureRandom().nextBytes(iv);
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(hmac(session, "lock".getBytes(StandardCharsets.US_ASCII)), "AES"),
+                new GCMParameterSpec(128, iv));
+        byte[] sealed = c.doFinal(plain);
+        return concat(iv, sealed);
+    }
+
+    /** What lock() locked, or null when it was locked with another key or altered on the way. */
+    static byte[] unlock(byte[] session, byte[] locked) {
+        try {
+            if (locked == null || locked.length < 29) return null;
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(hmac(session, "lock".getBytes(StandardCharsets.US_ASCII)), "AES"),
+                    new GCMParameterSpec(128, locked, 0, 12));
+            return c.doFinal(locked, 12, locked.length - 12);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static byte[] hmac(byte[] key, byte[] data) throws Exception {
+        javax.crypto.Mac m = javax.crypto.Mac.getInstance("HmacSHA256");
+        m.init(new SecretKeySpec(key, "HmacSHA256"));
+        return m.doFinal(data);
+    }
+
+    private static byte[] concat(byte[]... parts) {
+        int n = 0;
+        for (byte[] p : parts) n += p.length;
+        byte[] out = new byte[n];
+        int at = 0;
+        for (byte[] p : parts) {
+            System.arraycopy(p, 0, out, at, p.length);
+            at += p.length;
+        }
+        return out;
+    }
+
+    private static byte[] random(int n) {
+        byte[] b = new byte[n];
+        new SecureRandom().nextBytes(b);
+        return b;
+    }
+
+    /** A length-prefixed piece, refused when it is empty or longer than `max`. */
+    private static byte[] readPiece(DataInputStream in, int max) throws java.io.IOException {
+        int n = in.readInt();
+        if (n <= 0 || n > max) throw new java.io.IOException("bad length");
+        byte[] b = new byte[n];
+        in.readFully(b);
+        return b;
+    }
+
+    private static void writePiece(DataOutputStream out, byte[] b) throws java.io.IOException {
+        out.writeInt(b.length);
+        out.write(b);
+    }
+
+    /**
+     * The receiving side of one caller, over any pair of streams: asks, checks the caller's proof of the code,
+     * proves back, then takes the locked setup. Returns the setup's bytes, or null when the caller did not know
+     * the code (it is told "NO" and nothing of this side's proof). Throws on anything malformed.
+     */
+    static byte[] receive(DataInputStream in, DataOutputStream out, String code) throws Exception {
+        java.security.KeyPair mine = ephemeral();
+        byte[] nonceR = random(16), pubR = mine.getPublic().getEncoded();
+        out.write(MAGIC);
+        out.write(nonceR);
+        writePiece(out, pubR);
+        out.flush();
+        byte[] nonceS = new byte[16];
+        in.readFully(nonceS);
+        byte[] pubS = readPiece(in, MAX_KEY), theirProof = new byte[32];
+        in.readFully(theirProof);
+        byte[] session = sessionKey(code, nonceR, pubR, nonceS, pubS, mine.getPrivate(), pubS);
+        if (!java.security.MessageDigest.isEqual(theirProof, proof(session, "sender"))) {
+            out.writeBytes("NO");
+            out.flush();
+            return null;
+        }
+        out.writeBytes("OK");
+        out.write(proof(session, "receiver"));
+        out.flush();
+        byte[] plain = unlock(session, readPiece(in, MAX_SETUP));
+        if (plain == null) {                         // proved the code, then sent something else: refused all the same
+            out.writeBytes("NO");
+            out.flush();
+        }
+        return plain;
+    }
+
+    /**
+     * The sending side, over any pair of streams: answers the receiver's ask with its proof, checks the
+     * receiver's proof back, and only then sends `payload` locked. Returns "OK" when the receiver took it,
+     * "NO" when it refused it or the code was wrong, "FAKE" when the other side could not prove the code
+     * (nothing of the setup was sent then).
+     */
+    static String hand(DataInputStream in, DataOutputStream out, String code, byte[] payload) throws Exception {
+        byte[] magic = new byte[4];
+        in.readFully(magic);
+        if (!java.util.Arrays.equals(magic, MAGIC)) return "FAKE";
+        byte[] nonceR = new byte[16];
+        in.readFully(nonceR);
+        byte[] pubR = readPiece(in, MAX_KEY);
+        java.security.KeyPair mine = ephemeral();
+        byte[] nonceS = random(16), pubS = mine.getPublic().getEncoded();
+        byte[] session = sessionKey(code, nonceR, pubR, nonceS, pubS, mine.getPrivate(), pubR);
+        out.write(nonceS);
+        writePiece(out, pubS);
+        out.write(proof(session, "sender"));
+        out.flush();
+        byte[] said = new byte[2];
+        in.readFully(said);
+        if (!"OK".equals(new String(said, StandardCharsets.US_ASCII))) return "NO";
+        byte[] theirProof = new byte[32];
+        in.readFully(theirProof);
+        if (!java.security.MessageDigest.isEqual(theirProof, proof(session, "receiver"))) return "FAKE";
+        writePiece(out, lock(session, payload));
+        out.flush();
+        in.readFully(said);
+        return "OK".equals(new String(said, StandardCharsets.US_ASCII)) ? "OK" : "NO";
+    }
+
+    // ---- the code ----------------------------------------------------------------------------------------
+
+    /** The code a receiving TV shows: the eight digits, then its address's last part as three ("…036"); null off the network. */
+    static String withHost(String eight, String address) {
+        if (eight == null || address == null || address.lastIndexOf('.') < 0) return null;
+        try {
+            int last = Integer.parseInt(address.substring(address.lastIndexOf('.') + 1));
+            if (last < 1 || last > 254) return null;
+            return eight + String.format(java.util.Locale.US, "%03d", last);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** The receiving TV's address a typed code points to, on the sender's own network; null if it names none. */
+    static String hostOf(String code, String mine) {
+        if (code == null || code.length() != 11 || mine == null || mine.lastIndexOf('.') < 0) return null;
+        try {
+            int last = Integer.parseInt(code.substring(8));
+            if (last < 1 || last > 254) return null;
+            return mine.substring(0, mine.lastIndexOf('.') + 1) + last;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** Eleven digits as people read them: "1234 5678 036". */
+    static String shown(String code) {
+        return code.length() == 11 ? spaced(code.substring(0, 8)) + " " + code.substring(8) : spaced(code);
+    }
+
+    // ---- the first way's lock, kept for its tests: a setup locked with the code alone -----------------------
 
     private static SecretKeySpec key(String code, byte[] salt) throws Exception {
         PBEKeySpec spec = new PBEKeySpec(code.toCharArray(), salt, ROUNDS, 256);
@@ -209,13 +405,17 @@ final class Transfer {
         boolean take(JSONObject setup);
     }
 
+    /** How many callers a wait answers, right or wrong, before it stops: a guesser gets this many tries in all. */
+    static final int TRIES = 20;
+
     private static ServerSocket waiting;
 
     /**
-     * Waits for a setup locked with `code` until stopWaiting() or one arrives. With `testOnly`, only a test
-     * stand-in is accepted (for checking the wiring from a computer): a real setup is refused.
+     * Waits for a setup sent with `code` (all eleven digits) until stopWaiting() or one arrives. With `testOnly`,
+     * only a test stand-in is accepted (for checking the wiring from a computer): a real setup is refused.
+     * `gaveUp` runs (on the waiting thread) when TRIES callers came and none delivered: the wait is over then.
      */
-    static synchronized boolean waitFor(final String code, final boolean testOnly, final Arrived then) {
+    static synchronized boolean waitFor(final String code, final boolean testOnly, final Arrived then, final Runnable gaveUp) {
         stopWaiting();
         try {
             final ServerSocket server = new ServerSocket();
@@ -223,33 +423,32 @@ final class Transfer {
             server.bind(new InetSocketAddress(PORT));
             waiting = server;
             new Thread(() -> {
-                int wrong = 0;
-                while (!server.isClosed() && wrong < 20) {             // a guesser gets twenty tries, then the door shuts
+                int callers = 0;
+                boolean done = false;
+                // Every caller counts, whatever it sent (a wrong proof, a bad length, nothing at all): twenty, then the door shuts.
+                while (!server.isClosed() && callers < TRIES) {
                     try (Socket s = server.accept()) {
+                        callers++;
                         s.setSoTimeout(15000);
-                        DataInputStream in = new DataInputStream(s.getInputStream());
-                        DataOutputStream out = new DataOutputStream(s.getOutputStream());
-                        int n = in.readInt();
-                        if (n < 45 || n > 4_000_000) continue;
-                        byte[] sealed = new byte[n];
-                        in.readFully(sealed);
-                        byte[] plain = open(code, sealed);
-                        if (plain == null) {
-                            wrong++;
-                            out.writeBytes("NO");
-                            continue;
-                        }
+                        DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(s.getInputStream()));
+                        DataOutputStream out = new DataOutputStream(new java.io.BufferedOutputStream(s.getOutputStream()));
+                        byte[] plain = receive(in, out, code);
+                        if (plain == null) continue;
                         JSONObject setup = new JSONObject(new String(plain, StandardCharsets.UTF_8));
                         boolean ok = (!testOnly || setup.optBoolean("test")) && then.take(setup);
                         out.writeBytes(ok ? "OK" : "NO");
                         out.flush();
-                        if (ok) break;
+                        if (ok) {
+                            done = true;
+                            break;
+                        }
                     } catch (Exception e) {
                         if (server.isClosed()) break;
                         Log.w(TAG, "receive: " + e.getClass().getSimpleName());
                     }
                 }
-                stopWaiting(server);              // only this wait's door: a newer one may be open by now
+                boolean mine = stopWaiting(server);          // only this wait's door: a newer one may be open by now
+                if (!done && mine && callers >= TRIES && gaveUp != null) gaveUp.run();
             }, "transfer-receive").start();
             return true;
         } catch (Exception e) {
@@ -258,12 +457,15 @@ final class Transfer {
         }
     }
 
-    private static synchronized void stopWaiting(ServerSocket mine) {
+    /** Closes this wait's door; true when it was still the current wait (not replaced by a newer one). */
+    private static synchronized boolean stopWaiting(ServerSocket mine) {
         try {
             mine.close();
         } catch (Exception ignored) {
         }
-        if (waiting == mine) waiting = null;
+        boolean current = waiting == mine;
+        if (current) waiting = null;
+        return current;
     }
 
     static synchronized void stopWaiting() {
@@ -277,50 +479,30 @@ final class Transfer {
     // ---- sending -----------------------------------------------------------------------------------------
 
     /**
-     * Looks for a TV on this network that is waiting and hands it `payload` locked with `code`. Returns null
-     * when a TV took it, else a line saying what went wrong. Blocks for a few seconds: call it off the main thread.
+     * Hands `payload` to the TV whose code (eleven digits) was typed, at the one address the code names. Returns
+     * null when that TV took it, else a line saying what went wrong. Blocks for a few seconds: call it off the
+     * main thread.
      */
     static String send(Context c, String code, byte[] payload) {
         final String mine = LocalAdb.wifiAddress(c);
         if (mine == null || mine.lastIndexOf('.') < 0) return "This TV is not on Wi-Fi.";
-        final byte[] sealed;
-        try {
-            sealed = seal(code, payload);
+        final String host = hostOf(code, mine);
+        if (host == null) return "That is not a code a TV shows. Check the eleven digits.";
+        if (host.equals(mine)) return "That is this TV's own code. Enter the code the other TV shows.";
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress(host, PORT), 3000);
+            s.setSoTimeout(20000);
+            // Buffered, so each piece leaves whole, not a byte at a time.
+            DataOutputStream out = new DataOutputStream(new java.io.BufferedOutputStream(s.getOutputStream(), 65536));
+            DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(s.getInputStream()));
+            String said = hand(in, out, code, payload);
+            return "OK".equals(said) ? null : "FAKE".equals(said) ? "Something at that address is not the other TV. Nothing was sent."
+                    : "The other TV did not accept it. Check the code and try again.";
+        } catch (java.net.SocketTimeoutException | java.net.ConnectException e) {
+            return "No TV is waiting at that code. Open its receive screen first, on the same Wi-Fi.";
         } catch (Exception e) {
-            return "Could not prepare the setup on this TV.";
+            Log.w(TAG, "send: " + e.getClass().getSimpleName());
+            return "The other TV stopped answering. Open its receive screen again and use its new code.";
         }
-        final String net = mine.substring(0, mine.lastIndexOf('.') + 1);
-        final AtomicReference<String> result = new AtomicReference<>("none");
-        ExecutorService pool = Executors.newFixedThreadPool(32);
-        for (int h = 1; h < 255; h++) {
-            final String host = net + h;
-            if (host.equals(mine)) continue;
-            pool.execute(() -> {
-                if ("OK".equals(result.get())) return;
-                try (Socket s = new Socket()) {
-                    s.connect(new InetSocketAddress(host, PORT), 350);
-                    s.setSoTimeout(20000);
-                    // Buffered, so the length and the setup leave as one piece, not a byte at a time.
-                    DataOutputStream out = new DataOutputStream(new java.io.BufferedOutputStream(s.getOutputStream(), 65536));
-                    out.writeInt(sealed.length);
-                    out.write(sealed);
-                    out.flush();
-                    byte[] reply = new byte[2];
-                    new DataInputStream(s.getInputStream()).readFully(reply);
-                    String said = new String(reply, StandardCharsets.US_ASCII);
-                    if ("OK".equals(said)) result.set("OK");
-                    else if (!"OK".equals(result.get())) result.set("NO");
-                } catch (Exception ignored) {                          // nothing is waiting at this address
-                }
-            });
-        }
-        pool.shutdown();
-        try {
-            pool.awaitTermination(40, TimeUnit.SECONDS);
-        } catch (InterruptedException ignored) {
-        }
-        String r = result.get();
-        return "OK".equals(r) ? null : "NO".equals(r) ? "The other TV did not accept it. Check the code and try again."
-                : "No TV on this Wi-Fi is waiting to receive. Open its receive screen first.";
     }
 }

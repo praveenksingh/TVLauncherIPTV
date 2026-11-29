@@ -433,7 +433,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             lp.preferredDisplayModeId = modes[at].getModeId();
             getWindow().setAttributes(lp);
         } catch (Throwable t) {
-            Log.w(TAG, "frame rate not matched: " + t);
+            Log.w(TAG, "frame rate not matched: " + t.getClass().getSimpleName());
         }
     }
 
@@ -673,7 +673,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             }
             if (changed) player.setTrackSelectionParameters(b.build());
         } catch (Exception e) {
-            Log.w(TAG, "kept tracks not applied: " + e);
+            Log.w(TAG, "kept tracks not applied: " + e.getClass().getSimpleName());
         }
     }
 
@@ -713,7 +713,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
 
     @Override
     public void onPlayerError(PlaybackException error) {
-        Log.w(TAG, "playback error: " + error.getErrorCodeName() + " " + error.getMessage());
+        Log.w(TAG, "playback error: " + error.getErrorCodeName());
         // A channel that will not start as a segmented stream is tried once as a plain one; otherwise two retries.
         if (now.live && !triedAlt && !now.alt.isEmpty()) {
             triedAlt = true;
@@ -1491,7 +1491,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             louder.setTargetGain(boost[which]);
             louder.setEnabled(boost[which] > 0);
         } catch (Throwable e) {
-            Log.w(TAG, "sound effects not available: " + e);
+            Log.w(TAG, "sound effects not available: " + e.getClass().getSimpleName());
             releaseEffects();
             if (say) {                           // chosen just now: say so, and fall back to Normal
                 flash("This stick does not allow sound effects for this stream");

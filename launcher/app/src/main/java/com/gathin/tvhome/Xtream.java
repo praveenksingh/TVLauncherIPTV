@@ -93,6 +93,15 @@ final class Xtream {
         return p.getString("user", "") + (until.isEmpty() ? "" : "   ·   until " + until);
     }
 
+    /** The provider's host name ("" when signed out): its own pictures may come from a server at home. */
+    static String providerHost(Context c) {
+        try {
+            return new URL(prefs(c).getString("server", "")).getHost();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     /** How many streams the account may play at once (1 if the provider does not say). */
     static int connections(Context c) {
         return Math.max(1, prefs(c).getInt("connections", 1));
@@ -109,14 +118,62 @@ final class Xtream {
     }
 
     /**
+     * The addresses to try for a server, in turn: the https:// one first (the password travels in every request),
+     * then, unless the owner typed https:// himself, the plain http:// one that most providers still use.
+     */
+    static List<String> tries(String server) {
+        String s = tidy(server);
+        List<String> out = new ArrayList<>();
+        if (s.isEmpty()) return out;
+        if (s.regionMatches(true, 0, "https://", 0, 8)) {
+            out.add(s);
+            return out;
+        }
+        out.add("https://" + s.substring("http://".length()));
+        out.add(s);
+        return out;
+    }
+
+    /** The same server with http and https taken as one: "https://a.tv:8080" and "http://a.tv:8080" match. */
+    static boolean sameServer(String a, String b) {
+        return a.replaceFirst("(?i)^https?://", "").equalsIgnoreCase(b.replaceFirst("(?i)^https?://", ""));
+    }
+
+    /** The other scheme's form of a server address. */
+    private static String otherScheme(String server) {
+        return server.regionMatches(true, 0, "https://", 0, 8) ? "http://" + server.substring(8)
+                : server.regionMatches(true, 0, "http://", 0, 7) ? "https://" + server.substring(7) : server;
+    }
+
+    /**
+     * The provider's answer about an account, from the first of tries() that answers like a provider, with the
+     * address that did; the last failure is thrown when none does.
+     */
+    private static Object[] firstAnswer(String server, String user, String pass) throws Exception {
+        Exception last = new java.io.IOException("no address");
+        List<String> all = tries(server);
+        for (int i = 0; i < all.size(); i++) {
+            boolean probe = i < all.size() - 1;         // an https try that fails must not hold the sign-in long
+            try {
+                JSONObject o = new JSONObject(text(api(all.get(i), user, pass, null), probe ? 6000 : 15000));
+                if (o.optJSONObject("user_info") != null || !probe) return new Object[]{o, all.get(i)};
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw last;
+    }
+
+    /**
      * Checks an account with the provider and, if it is accepted, keeps it. Returns null on success, or a
      * sentence saying what went wrong. Network call: off the main thread.
      */
     static String signIn(Context c, String server, String user, String pass) {
-        server = tidy(server);
-        if (server.isEmpty() || user.trim().isEmpty() || pass.isEmpty()) return "Fill in all three: the address, the username and the password.";
+        if (tidy(server).isEmpty() || user.trim().isEmpty() || pass.isEmpty()) return "Fill in all three: the address, the username and the password.";
         try {
-            JSONObject o = new JSONObject(text(api(server, user.trim(), pass.trim(), null)));
+            Object[] answer = firstAnswer(server, user.trim(), pass.trim());
+            JSONObject o = (JSONObject) answer[0];
+            server = (String) answer[1];                 // remembered as it worked: https when the provider has it
             JSONObject info = o.optJSONObject("user_info");
             if (info == null || info.optInt("auth", 0) != 1) return "The provider did not accept that username and password.";
             String status = info.optString("status", "Active");
@@ -124,9 +181,10 @@ final class Xtream {
             String until = "";
             long exp = info.optLong("exp_date", 0);
             if (exp > 0) until = new java.text.SimpleDateFormat("d MMM yyyy", Locale.US).format(new java.util.Date(exp * 1000));
-            boolean same = server.equals(prefs(c).getString("server", "")) && user.trim().equals(prefs(c).getString("user", ""));
+            // The same provider reached over https now counts as the same account: its lists and marks stay.
+            boolean same = sameServer(server, prefs(c).getString("server", "")) && user.trim().equals(prefs(c).getString("user", ""));
             prefs(c).edit().putString("server", server).putString("user", user.trim()).putString("pass", pass.trim())
-                    .putString("expires", until).putInt("connections", info.optInt("max_connections", 1)).apply();
+                    .putString(TLS_TRIED, server).putString("expires", until).putInt("connections", info.optInt("max_connections", 1)).apply();
             if (!same) {
                 forgetTitlesIfNew(c, server, user.trim());
                 forget(c);
@@ -159,7 +217,8 @@ final class Xtream {
     private static void forgetTitlesIfNew(Context c, String server, String user) {
         SharedPreferences owner = c.getApplicationContext().getSharedPreferences("iptv_owner", Context.MODE_PRIVATE);
         String mark = accountMark(server, user), was = owner.getString("mark", "");
-        if (!was.isEmpty() && !was.equals(mark)) {
+        // The mark kept from the same provider over the other scheme (before https was tried) is the same account.
+        if (!was.isEmpty() && !was.equals(mark) && !was.equals(accountMark(otherScheme(server), user))) {
             for (String[] p : Profiles.all(c)) {
                 SharedPreferences.Editor e = c.getSharedPreferences(Profiles.file(p[0]), Context.MODE_PRIVATE).edit()
                         .remove("iptv_fav").remove("iptv_seen");
@@ -309,9 +368,10 @@ final class Xtream {
         }
         problem = "";
         final Context c = ctx.getApplicationContext();
-        noteOwner(c);
         new Thread(() -> {
             try {
+                tryHttps(c);
+                noteOwner(c);
                 for (int k = 0; k < 3; k++) {
                     if (onlyMissing && fetchedAt(c, k) > 0) continue;
                     if (account != mine) break;          // signed out (or another account): nothing more is fetched
@@ -379,6 +439,33 @@ final class Xtream {
                 if (cleared != mine && signedIn(c)) refresh(c, true, null);
             }
         }, "iptv-refresh").start();
+    }
+
+    /** The server address an https try was last made for, so a provider without https is asked only once. */
+    private static final String TLS_TRIED = "tls_tried";
+
+    /**
+     * An account kept with an http:// address (signed in before https was tried, or a provider that had none then)
+     * is tried once over https; when the provider answers there and accepts the account, https is kept from now on.
+     */
+    private static void tryHttps(Context c) {
+        SharedPreferences p = prefs(c);
+        String server = p.getString("server", "");
+        if (!server.regionMatches(true, 0, "http://", 0, 7) || server.equals(p.getString(TLS_TRIED, ""))) return;
+        p.edit().putString(TLS_TRIED, server).apply();
+        String secure = otherScheme(server);
+        try {
+            JSONObject info = new JSONObject(text(api(secure, p.getString("user", ""), p.getString("pass", ""), null), 6000))
+                    .optJSONObject("user_info");
+            if (info == null || info.optInt("auth", 0) != 1) return;
+            synchronized (LOCK) {
+                // Only if the account was not changed meanwhile.
+                if (server.equals(p.getString("server", ""))) p.edit().putString("server", secure).putString(TLS_TRIED, secure).apply();
+            }
+            Log.i(TAG, "provider reached over https: kept");
+        } catch (Exception e) {
+            Log.i(TAG, "provider has no https: " + e.getClass().getSimpleName());
+        }
     }
 
     /** A series' episodes, in season and episode order. Network call: off the main thread. */
@@ -775,10 +862,21 @@ final class Xtream {
         return c;
     }
 
+    /**
+     * Replies read into memory (the account, a series' episodes, a film's details, a guide) are capped: the big
+     * lists never come this way, save() streams them to disk.
+     */
+    static final int TEXT_CAP = 32 * 1024 * 1024;
+
     private static String text(String address) throws Exception {
+        return text(address, 15000);
+    }
+
+    private static String text(String address, int connectMs) throws Exception {
         HttpURLConnection c = open(address);
+        c.setConnectTimeout(connectMs);
         try (InputStream in = c.getInputStream()) {
-            return new String(Kit.readAll(in, Integer.MAX_VALUE), "UTF-8");
+            return new String(Kit.readCapped(in, TEXT_CAP), "UTF-8");
         } finally {
             c.disconnect();
         }

@@ -20,12 +20,15 @@ import java.util.concurrent.Executors;
 
 /**
  * Takes one profile to a TV in another home through a file (see ProfileFile for what it holds and what it never
- * holds). The file is written to this app's own folder on the stick's storage, which a computer reads over adb
- * without root; nothing is sent anywhere.
+ * holds). Nothing is sent anywhere.
  *
- * The main profile's file is also kept fresh by itself (profile-main-latest.json, and the day's dated copy):
- * when the TV goes to sleep, and at most once an hour while the home screen is in front, each time only when
- * something changed. Importing a newer file under the same name brings the imported profile up to date.
+ * The main profile's file is kept fresh by itself (profile-main-latest.json, and the day's dated copy): when the
+ * TV goes to sleep, and at most once an hour while the home screen is in front, each time only when something
+ * changed. Those copies stay in this app's private folder, which no other app can read. Only when the owner asks
+ * (Save to a file for another TV, or `--es export_profile` from a computer) is a copy put in this app's folder
+ * on the shared storage (Android/data/<this app>/files), where adb pulls it without root; on Android 7 other
+ * apps with storage access could read it there, so `--ez export_cleanup true` deletes those copies once pulled.
+ * Importing a newer file under the same name brings the imported profile up to date.
  */
 final class ProfileMove {
 
@@ -44,9 +47,19 @@ final class ProfileMove {
     private ProfileMove() {
     }
 
-    /** Where the files go: Android/data/<this app>/files on the stick's storage. */
+    /** Where the files are kept: this app's private folder (profiles/ under its files). */
     static File dir(Context c) {
+        return new File(c.getFilesDir(), "profiles");
+    }
+
+    /** Where a copy asked for is put for adb to pull: Android/data/<this app>/files on the shared storage. */
+    static File outbox(Context c) {
         return c.getExternalFilesDir(null);
+    }
+
+    /** True for a file this class writes: profile-<id>-<day or latest>.json (and its .part while written). */
+    static boolean profileFile(String name) {
+        return name.startsWith("profile-") && (name.endsWith(".json") || name.endsWith(".json.part"));
     }
 
     private static String day() {
@@ -107,13 +120,55 @@ final class ProfileMove {
         return name;
     }
 
-    /** export() off the main thread; `done` gets the file name or a line saying what went wrong, on the main thread. */
+    /**
+     * Profile `id`'s file written (as export()) and copied, the dated one and the latest, to outbox() for adb to
+     * pull. Returns the dated file's name.
+     */
+    static String publish(Context c, String id) throws Exception {
+        String name = export(c, id);
+        File out = outbox(c);
+        if (out == null || (!out.isDirectory() && !out.mkdirs())) throw new IllegalArgumentException("The stick's storage is not ready");
+        String text = read(new File(dir(c), name));
+        write(out, name, text);
+        write(out, ProfileFile.fileName(id, "latest"), text);
+        return name;
+    }
+
+    /** Deletes every profile file from outbox() (the copies adb pulled); returns how many went. */
+    static int cleanup(Context c) {
+        File out = outbox(c);
+        File[] all = out == null ? null : out.listFiles();
+        int n = 0;
+        if (all != null) for (File f : all) if (profileFile(f.getName()) && f.delete()) n++;
+        return n;
+    }
+
+    /** cleanup() off the main thread, its count in the log (tag TvHomeCmd). */
+    static void cleanupLater(Context c) {
+        final Context app = c.getApplicationContext();
+        WORKER.execute(() -> Log.i(CMD, "export cleanup: " + cleanup(app) + " removed"));
+    }
+
+    private static String read(File f) throws Exception {
+        byte[] bytes = new byte[(int) f.length()];
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            int got = 0;
+            while (got < bytes.length) {
+                int n = in.read(bytes, got, bytes.length - got);
+                if (n < 0) break;
+                got += n;
+            }
+        }
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    /** publish() off the main thread; `done` gets the file name or a line saying what went wrong, on the main thread. */
     static void exportLater(final Context c, final String id, final java.util.function.Consumer<String> done) {
         final Context app = c.getApplicationContext();
         WORKER.execute(() -> {
             String said;
             try {
-                said = export(app, id);
+                said = publish(app, id);
                 Log.i(CMD, "exported " + said);
             } catch (IllegalArgumentException e) {
                 said = e.getMessage();
@@ -142,7 +197,9 @@ final class ProfileMove {
                 String text = text(app, "main");
                 if (text == null) return;
                 String print = ProfileFile.fingerprint(text);
-                File dir = dir(app), latest = dir == null ? null : new File(dir, ProfileFile.fileName("main", "latest"));
+                File dir = dir(app), latest = new File(dir, ProfileFile.fileName("main", "latest"));
+                // The first fresh copy kept privately: the ones an older version kept on the shared storage go.
+                if (!latest.exists()) Log.i(CMD, "old shared copies removed: " + cleanupMain(app));
                 synchronized (ProfileMove.class) {
                     if (print.equals(lastPrint) && latest != null && latest.exists()) return;
                 }
@@ -151,6 +208,15 @@ final class ProfileMove {
                 Log.w(CMD, "keep fresh: " + e.getClass().getSimpleName());
             }
         });
+    }
+
+    /** Deletes the main profile's files from outbox(): what older versions wrote there by themselves. */
+    private static int cleanupMain(Context c) {
+        File out = outbox(c);
+        File[] all = out == null ? null : out.listFiles();
+        int n = 0;
+        if (all != null) for (File f : all) if (f.getName().startsWith("profile-main-") && profileFile(f.getName()) && f.delete()) n++;
+        return n;
     }
 
     private static final Runnable TICK = new Runnable() {

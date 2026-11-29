@@ -548,7 +548,7 @@ final class Sports {
                 if (g.playing() || (g.done() && g.start >= startOfToday()) || ("pre".equals(g.state) && g.start > now - 3600_000L && g.start < now + 7 * 86_400_000L))
                     mine.put(g.id, g);
             } catch (Exception e) {
-                Log.w(TAG, "team: " + e);
+                Log.w(TAG, "team: " + e.getClass().getSimpleName());
                 allKnown = false;
             }
         }
@@ -622,7 +622,7 @@ final class Sports {
                     }
                 }
             } catch (Exception e) {
-                Log.w(TAG, "board: " + e);
+                Log.w(TAG, "board: " + e.getClass().getSimpleName());
             }
         }
         List<Game> a = new ArrayList<>(all.values());
@@ -675,13 +675,13 @@ final class Sports {
                     if (path.equals(F1)) out.addAll(sessions(path, leagueName, logo, ev.getJSONObject(i)));
                     else out.add(game(p, path, leagueName, ev.getJSONObject(i)));
                 } catch (Exception e) {
-                    Log.w(TAG, "event: " + e);
+                    Log.w(TAG, "event: " + e.getClass().getSimpleName());
                 }
             }
             boards.put(address, new Object[]{now, out});
             return out;
         } catch (Exception e) {
-            Log.w(TAG, "board failed: " + path + " " + e);
+            Log.w(TAG, "board failed: " + path + " " + e.getClass().getSimpleName());
             if (have != null) {
                 @SuppressWarnings("unchecked") List<Game> was = (List<Game>) have[1];
                 for (Game g : was) markStale(g, (Long) have[0], now);
@@ -1220,7 +1220,7 @@ final class Sports {
             a.startActivity(go.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return true;
         } catch (Exception e) {
-            Log.w(TAG, "could not open " + g.app + ": " + e);
+            Log.w(TAG, "could not open " + g.app + ": " + e.getClass().getSimpleName());
             return false;
         }
     }

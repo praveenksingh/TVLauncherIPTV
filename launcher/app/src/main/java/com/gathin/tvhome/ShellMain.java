@@ -40,7 +40,13 @@ public final class ShellMain {
             else if (types[i] == int.class) call[i] = 0;
             else call[i] = null;
         }
-        System.out.println("tvhome_home: watching for Home");
+        // Who may speak to this helper through the log: the launcher itself (its sleep timer) and the system
+        // (ActivityManager's START lines). Any app can write a line with those tags; only these uids are believed.
+        // If this TV hides other processes from the shell, nothing can be checked: the helper then works as before
+        // rather than not at all (the Home redirect is the reason it runs).
+        final int appUid = uidOf("/data/data/com.gathin.tvhome");
+        final boolean canCheck = uidOf("/proc/1") == 0 && appUid > 0;
+        System.out.println("tvhome_home: watching for Home" + (canCheck ? "" : " (log senders cannot be checked here)"));
         while (true) {
             // Two buffers only: ActivityManager's START lines are in the system buffer, the launcher's TvHomeCmd line
             // (an app's own log) in the main one. The crash buffer is not read.
@@ -51,29 +57,54 @@ public final class ShellMain {
             String line;
             while ((line = in.readLine()) != null) {
                 if (line.contains("TvHomeCmd") && line.contains("sleep-now")) {
+                    if (canCheck && uidOf("/proc/" + pidOf(line)) != appUid) continue;   // not the launcher's own line
                     // Sleep timer in the launcher: it cannot sleep the TV itself, the shell user can.
                     try {
                         Runtime.getRuntime().exec(new String[]{"input", "keyevent", "223"});
                     } catch (Exception e) {
-                        System.out.println("tvhome_home: sleep failed: " + e);
+                        System.out.println("tvhome_home: sleep failed: " + e.getClass().getSimpleName());
                     }
                     continue;
                 }
                 if (line.contains("START u0")
                         && line.contains("cat=[android.intent.category.HOME]")
                         && line.contains("cmp=com.amazon.tv.launcher/")
-                        && line.contains("from uid 1000")) {
+                        && line.contains("from uid 1000")
+                        && (!canCheck || uidOf("/proc/" + pidOf(line)) == 1000)) {      // written by the system itself
                     if (apk != null && !apk.exists()) return;   // launcher removed or updated: stop
                     try {
                         start.invoke(am, call);
                     } catch (Exception e) {
-                        System.out.println("tvhome_home: start failed: " + e);
+                        System.out.println("tvhome_home: start failed: " + e.getClass().getSimpleName());
                     }
                 }
             }
             logcat.destroy();
             if (apk != null && !apk.exists()) return;
             Thread.sleep(2000);
+        }
+    }
+
+    /**
+     * The process id in a line of `logcat -v brief` ("I/TvHomeCmd( 1234): sleep-now"), or -1. The brief format is
+     * kept rather than `-v uid`, which Fire OS 6's logcat may not know: a refused option would stop the helper.
+     */
+    static int pidOf(String line) {
+        int open = line.indexOf('('), close = open < 0 ? -1 : line.indexOf("):", open);
+        if (close < 0) return -1;
+        try {
+            return Integer.parseInt(line.substring(open + 1, close).trim());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** The uid owning a path (a process's /proc folder, an app's data folder), or -1 when it cannot be read. */
+    private static int uidOf(String path) {
+        try {
+            return android.system.Os.stat(path).st_uid;
+        } catch (Throwable e) {
+            return -1;
         }
     }
 }

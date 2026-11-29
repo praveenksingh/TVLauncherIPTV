@@ -454,7 +454,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             grid.postDelayed(() -> today.openPersonFromOutside(who), 500);
         }
         // Started by `--ez closepicker true` (testing from a computer): no "Who's watching?" this time.
-        if (started != null && started.getBooleanExtra("closepicker", false)) {
+        if (Kit.fromAdb(started, HOOKS) && started.getBooleanExtra("closepicker", false)) {
             started.removeExtra("closepicker");
             slept = false;
             firstShow = false;
@@ -578,7 +578,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** True while networkCallback is registered (between onResume and onPause). */
     private boolean netWatched;
 
-    /** `am start ... --ez edit true` opens the home screen straight into edit mode (handy from a computer). */
+    /**
+     * The door the test hooks below come through: `am start -n com.gathin.tvhome/.Hooks --ez edit true` (an alias
+     * of this screen only the adb shell can open). The same extras on an ordinary start do nothing.
+     */
+    static final String HOOKS = "Hooks";
+
+    /** `am start -n com.gathin.tvhome/.Hooks --ez edit true` opens the home screen straight into edit mode (handy from a computer). */
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -597,7 +603,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (today != null && today.isOpen() && !backToPage) today.close();
             if (editMode) stopEdit();
         }
-        if (intent != null && intent.getBooleanExtra("edit", false)) grid.postDelayed(this::startEdit, 400);
+        // The IPTV player asking for one person's page: an ordinary start, from this app itself.
+        if (intent != null && intent.getStringArrayExtra("open_person") != null) {
+            final String[] who = intent.getStringArrayExtra("open_person");
+            if (picker.isOpen()) picker.close();
+            grid.postDelayed(() -> today.openPersonFromOutside(who), 300);
+        }
+        // Everything below is for testing from a computer, and only through the Hooks door.
+        if (!Kit.fromAdb(intent, HOOKS)) return;
+        if (intent.getBooleanExtra("edit", false)) grid.postDelayed(this::startEdit, 400);
         // `--ei trywp N` shows wallpaper N until the launcher restarts (for checking glass against any picture).
         if (intent != null && intent.getIntExtra("trywp", -1) >= 0) previewWallpaper(intent.getIntExtra("trywp", -1));
         if (intent != null && intent.getBooleanExtra("panel", false)) grid.postDelayed(this::showControlCenter, 400);
@@ -623,11 +637,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (intent != null && intent.getBooleanExtra("homehelp", false)) grid.postDelayed(() -> {
             if (!sheet.isOpen()) sheet.show(sheet::homePage, null);
         }, 400);
-        if (intent != null && intent.getStringArrayExtra("open_person") != null) {
-            final String[] who = intent.getStringArrayExtra("open_person");
-            if (picker.isOpen()) picker.close();
-            grid.postDelayed(() -> today.openPersonFromOutside(who), 300);
-        }
         // `--es searchnext "words"`: the search as Watch Next's own box opens it (Watch Next only).
         if (intent != null && intent.getStringExtra("searchnext") != null) {
             final String words = intent.getStringExtra("searchnext");
@@ -639,10 +648,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (picker.isOpen()) picker.close();
             grid.postDelayed(() -> search.show(words), 400);
         }
-        // `--es export_profile main` writes that profile's file for another TV (log tag TvHomeCmd: its name only).
+        // `--es export_profile main` writes that profile's file for another TV where adb can pull it (log tag
+        // TvHomeCmd: its name only); `--ez export_cleanup true` deletes those copies again once pulled.
         if (intent != null && intent.getStringExtra("export_profile") != null) {
             ProfileMove.exportLater(this, intent.getStringExtra("export_profile"), null);
         }
+        if (intent != null && intent.getBooleanExtra("export_cleanup", false)) ProfileMove.cleanupLater(this);
         // `--es import_profile /sdcard/.../file.json --es import_as Rohan` makes (or updates) a profile from a file.
         if (intent != null && intent.getStringExtra("import_profile") != null) {
             ProfileMove.importLater(this, intent.getStringExtra("import_profile"), intent.getStringExtra("import_as"), this::notice);

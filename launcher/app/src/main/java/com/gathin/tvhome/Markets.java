@@ -265,7 +265,7 @@ final class Markets {
                     .getJSONObject("chart").getJSONArray("result").getJSONObject(0);
             return parse(symbol, r);
         } catch (Exception e) {
-            Log.w(TAG, "quote failed: " + symbol + " " + e);
+            Log.w(TAG, "quote failed: " + e.getClass().getSimpleName());
             return null;
         }
     }
@@ -340,7 +340,7 @@ final class Markets {
                         q.optString("exchDisp", "")});
             }
         } catch (Exception e) {
-            Log.w(TAG, "search failed: " + e);
+            Log.w(TAG, "search failed: " + e.getClass().getSimpleName());
         }
         return out;
     }
@@ -373,7 +373,7 @@ final class Markets {
             news.put(key, out);
             newsAt.put(key, System.currentTimeMillis());
         } catch (Exception e) {
-            Log.w(TAG, "news failed: " + key + " " + e);
+            Log.w(TAG, "news failed: " + e.getClass().getSimpleName());
         }
         return out;
     }

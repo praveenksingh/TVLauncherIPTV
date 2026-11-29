@@ -51,7 +51,8 @@ final class UiAudit {
             }
         };
         try {
-            a.registerReceiver(r, new android.content.IntentFilter(ACTION));
+            // Only a sender holding DUMP (the adb shell has it, no app does) can ask: the audit writes the screen's words to the log.
+            a.registerReceiver(r, new android.content.IntentFilter(ACTION), "android.permission.DUMP", null);
             watching.put(a, r);
         } catch (Throwable ignored) {
         }

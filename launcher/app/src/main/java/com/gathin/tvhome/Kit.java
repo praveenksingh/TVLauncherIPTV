@@ -110,12 +110,88 @@ final class Kit {
         return v;
     }
 
+    /**
+     * True when `i` came through the hooks door named `alias` (an activity-alias in the manifest that only a sender
+     * holding DUMP can open: the adb shell, never an app). The test hooks are honoured only then; an ordinary
+     * start of the same screen opens it as usual and any hook extras it carries are ignored.
+     */
+    static boolean fromAdb(android.content.Intent i, String alias) {
+        return i != null && i.getComponent() != null && hookDoor(i.getComponent().getClassName(), alias);
+    }
+
+    /** True when a started screen's class name is the hooks alias `alias` (not the screen's own name). */
+    static boolean hookDoor(String className, String alias) {
+        return ("com.gathin.tvhome." + alias).equals(className);
+    }
+
     /** All of a stream, stopping once `cap` bytes are in (Integer.MAX_VALUE: no limit). */
     static byte[] readAll(InputStream in, int cap) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] b = new byte[16384];
         for (int n; (n = in.read(b)) > 0 && out.size() < cap; ) out.write(b, 0, n);
         return out.toByteArray();
+    }
+
+    /**
+     * All of a reply held in memory, or an IOException once it passes `cap` bytes: a server answering without end
+     * must not fill the stick's memory, and a reply cut short would only fail later as broken text.
+     */
+    static byte[] readCapped(InputStream in, int cap) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] b = new byte[16384];
+        for (int n; (n = in.read(b)) > 0; ) {
+            if (out.size() + n > cap) throw new IOException("reply too big");
+            out.write(b, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    /**
+     * True for an address inside this TV or its home network (loopback, the home's private ranges, link-local,
+     * multicast, "any"): a picture's address from a provider's list or a web page is never fetched from there, so
+     * a list cannot make the TV poke at the router or the other devices at home.
+     */
+    static boolean homeAddress(java.net.InetAddress a) {
+        if (a.isLoopbackAddress() || a.isSiteLocalAddress() || a.isLinkLocalAddress() || a.isMulticastAddress()
+                || a.isAnyLocalAddress()) return true;
+        byte[] b = a.getAddress();
+        return b.length == 16 && (b[0] & 0xFE) == 0xFC;                    // IPv6 unique local (fc00::/7)
+    }
+
+    /** True when `host` names (or resolves to) any address homeAddress() refuses. A name that does not resolve fails later anyway. */
+    static boolean homeHost(String host) {
+        if (host == null || host.isEmpty()) return true;
+        try {
+            for (java.net.InetAddress a : java.net.InetAddress.getAllByName(host)) if (homeAddress(a)) return true;
+            return false;
+        } catch (java.net.UnknownHostException e) {
+            return false;
+        }
+    }
+
+    /**
+     * A connection for a picture at `address`, following up to four redirects itself so each place it is sent to
+     * is checked by homeHost() too. Throws IOException for an address in the home network, except `trusted` (the
+     * IPTV provider's own host, which may well be a server at home).
+     */
+    static java.net.HttpURLConnection openPicture(String address, int connectMs, int readMs, String agent, String trusted) throws IOException {
+        java.net.URL url = new java.net.URL(address);
+        for (int hop = 0; hop < 5; hop++) {
+            String scheme = url.getProtocol();
+            if (!"http".equals(scheme) && !"https".equals(scheme)) throw new IOException("not a web address");
+            if (!url.getHost().equalsIgnoreCase(trusted == null ? "" : trusted) && homeHost(url.getHost())) throw new IOException("home network address");
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) url.openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(connectMs);
+            c.setReadTimeout(readMs);
+            if (agent != null) c.setRequestProperty("User-Agent", agent);
+            int code = c.getResponseCode();
+            String next = code >= 300 && code < 400 ? c.getHeaderField("Location") : null;
+            if (next == null) return c;
+            c.disconnect();
+            url = new java.net.URL(url, next);
+        }
+        throw new IOException("too many redirects");
     }
 
     /** A sideways-scrolling row with no scroll bar that lets selected pieces grow past its edges. */

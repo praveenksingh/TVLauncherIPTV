@@ -167,7 +167,7 @@ final class Weather {
                 e.putLong("wx_at2", System.currentTimeMillis()).apply();
                 fetchAir(p);
             } catch (Exception ex) {
-                Log.w(TAG, "weather fetch failed: " + ex);
+                Log.w(TAG, "weather fetch failed: " + ex.getClass().getSimpleName());
             } finally {
                 fetching = false;
                 activity.runOnUiThread(() -> {
@@ -193,7 +193,7 @@ final class Weather {
                     .putString("loc_lon", String.valueOf(j.getDouble("longitude")))
                     .putString("loc_name", j.optString("city", "Here")).commit();
         } catch (Exception ex) {
-            Log.w(TAG, "automatic place failed: " + ex);
+            Log.w(TAG, "automatic place failed: " + ex.getClass().getSimpleName());
         }
     }
 
@@ -328,7 +328,7 @@ final class Weather {
             JSONObject cur = j.optJSONObject("current");
             if (cur != null && !cur.isNull("us_aqi")) p.edit().putInt("wx_aqi", cur.getInt("us_aqi")).apply();
         } catch (Exception ex) {
-            Log.w(TAG, "air quality fetch failed: " + ex);
+            Log.w(TAG, "air quality fetch failed: " + ex.getClass().getSimpleName());
         }
     }
 
@@ -597,7 +597,7 @@ final class Weather {
             ((ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE)).getMemoryInfo(mi);
             sb.append("  ·  ").append("RAM ").append(mi.availMem / (1024 * 1024)).append(" MB free");
         } catch (Exception e) {
-            Log.w(TAG, "status failed: " + e);
+            Log.w(TAG, "status failed: " + e.getClass().getSimpleName());
         }
         return sb.toString();
     }
@@ -683,7 +683,7 @@ final class Weather {
         c.setReadTimeout(10_000);
         c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV) tvhome");
         try (InputStream in = c.getInputStream()) {
-            return new String(Kit.readAll(in, Integer.MAX_VALUE), "UTF-8");
+            return new String(Kit.readCapped(in, 16_000_000), "UTF-8");   // news feeds come this way too: none is near this
         } finally {
             c.disconnect();
         }

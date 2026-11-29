@@ -447,9 +447,8 @@ final class IptvStore {
                     for (int n; at < all.length && (n = in.read(all, at, all.length - at)) > 0; ) at += n;
                 }
             } else {
-                HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
-                h.setConnectTimeout(6000);
-                h.setReadTimeout(10000);
+                // Never from an address at home (but the provider's own server, which may be one).
+                HttpURLConnection h = Kit.openPicture(url, 6000, 10000, null, Xtream.providerHost(c));
                 try (InputStream in = h.getInputStream()) {
                     all = Kit.readAll(in, 3_000_000);
                 } finally {
