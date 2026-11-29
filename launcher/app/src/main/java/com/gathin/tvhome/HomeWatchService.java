@@ -108,10 +108,7 @@ public class HomeWatchService extends Service {
                 BufferedReader in = new BufferedReader(new InputStreamReader(logcat.getInputStream()));
                 String line;
                 while (running && (line = in.readLine()) != null) {
-                    if (line.contains("START u0")
-                            && line.contains("cat=[android.intent.category.HOME]")
-                            && line.contains("cmp=com.amazon.tv.launcher/")
-                            && line.contains("from uid 1000")) {
+                    if (homeLine(line)) {
                         // Ask for the launcher at once. Android holds activity starts from background apps for
                         // 5 seconds after Home, but only once Amazon's home screen has finished coming forward;
                         // a request that lands before that goes straight through. The shell helper (ShellMain),
@@ -119,7 +116,9 @@ public class HomeWatchService extends Service {
                         // The launcher (or the screensaver over it) in front: it is paused only a moment after this
                         // line is written, so it is watched for that, and then asked back like from any app. It
                         // used to be left alone, and without the helper Amazon's home screen stayed.
-                        if (!MainActivity.resumed || leftSoon(() -> MainActivity.resumed, 40, 25)) {
+                        // With the fast helper running it brings the launcher back itself, so the launcher in front is
+                        // left alone here: a hold-Home menu or a voice "open ..." logged like Home must not be covered.
+                        if (!MainActivity.resumed || !homeFast(this) && leftSoon(() -> MainActivity.resumed, 40, 25)) {
                             openLauncher();
                             // Until Android lets the launcher through, a cover that mirrors it (no helper running).
                             if (!homeFast(this)) HomeCover.show(this);
@@ -131,12 +130,24 @@ public class HomeWatchService extends Service {
                     }
                 }
             } catch (Exception e) {
-                Log.w(TAG, "log watch stopped: " + e);
+                Log.w(TAG, "log watch stopped: " + e.getClass().getSimpleName());
             }
             if (running) {
                 try { Thread.sleep(2000); } catch (InterruptedException ignored) { }
             }
         }
+    }
+
+    /**
+     * The line ActivityManager writes when the Home key (uid 1000, the system) starts Amazon's home screen: the plain
+     * MAIN + HOME start, with HOME its only category. Amazon's launcher starting itself has its own uid.
+     */
+    static boolean homeLine(String line) {
+        return line.contains("START u0")
+                && line.contains("act=android.intent.action.MAIN")
+                && line.contains("cat=[android.intent.category.HOME]")
+                && line.contains("cmp=com.amazon.tv.launcher/")
+                && line.contains("from uid 1000");
     }
 
     /**

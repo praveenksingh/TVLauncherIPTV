@@ -68,13 +68,34 @@ final class LocalAdb {
         return asked.compareAndSet(false, true);
     }
 
+    /** Background calls (mayAsk null) share the service's one ask; an on-screen command has its own single ask. */
+    private static boolean take(java.util.concurrent.atomic.AtomicBoolean mayAsk) {
+        return mayAsk == null ? takeAsk() : mayAsk.getAndSet(false);
+    }
+
+    /**
+     * True when the last try failed only because the key is not approved yet and the box was not put up (already
+     * asked in this start of the service, or something was playing). Not a refusal: a press on screen may ask again.
+     */
+    static volatile boolean needsApproval;
+
     /** True while the last try was refused (recently, on a stick where it has worked before). */
     static boolean refused() {
+        if (needsApproval) return false;
         if (state < 0 && everWorked && System.currentTimeMillis() - refusedAt > 10 * 60_000L) state = 0;
         return state < 0;
     }
 
     static String shell(Context ctx, String command, int approvalTimeoutMs) throws Exception {
+        return shell(ctx, command, approvalTimeoutMs, false);
+    }
+
+    /**
+     * onScreen: the user asked for this on screen (Stop it completely, Clear saved data), so the approval box may
+     * come up once for this command even after the service's one ask is used; still never while something plays.
+     */
+    static String shell(Context ctx, String command, int approvalTimeoutMs, boolean onScreen) throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean mayAsk = onScreen ? new java.util.concurrent.atomic.AtomicBoolean(true) : null;
         Exception last = null;
         // Some Fire OS builds hang up on loopback connections, so the TV's own Wi-Fi address is tried too.
         java.util.List<String> hosts = new java.util.ArrayList<>(java.util.Arrays.asList("127.0.0.1", wifiAddress(ctx), "::1"));
@@ -90,12 +111,13 @@ final class LocalAdb {
         for (String host : hosts) {
             if (host == null) continue;
             try {
-                String out = shellAt(ctx, host, command, approvalTimeoutMs);
+                String out = shellAt(ctx, host, command, approvalTimeoutMs, mayAsk);
                 state = 1;
                 everWorked = true;
+                needsApproval = false;
                 return out;
             } catch (Exception e) {
-                android.util.Log.i("LocalAdb", host + ": " + e);
+                android.util.Log.i("LocalAdb", host + ": " + e.getClass().getSimpleName());
                 last = e;
             }
         }
@@ -115,7 +137,8 @@ final class LocalAdb {
         }
     }
 
-    private static String shellAt(Context ctx, String host, String command, int approvalTimeoutMs) throws Exception {
+    private static String shellAt(Context ctx, String host, String command, int approvalTimeoutMs,
+                                  java.util.concurrent.atomic.AtomicBoolean mayAsk) throws Exception {
         KeyPair keys = keys(ctx);
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress(host, 5555), 3000);
@@ -139,7 +162,11 @@ final class LocalAdb {
                     // Key not known to the TV yet: offer it and wait for the owner to approve on screen. Only once
                     // per start of the service (by whichever address got here first), and never while something
                     // plays: the box would come up over it.
-                    if (playing(ctx) || !takeAsk()) throw new IllegalStateException("key not approved on the TV");
+                    if (playing(ctx) || !take(mayAsk)) {
+                        needsApproval = true;
+                        throw new IllegalStateException("key not approved on the TV");
+                    }
+                    needsApproval = false;           // asked: if it fails now, the owner said no or let it time out
                     s.setSoTimeout(approvalTimeoutMs);
                     send(out, AUTH, 3, 0, publicKey((RSAPublicKey) keys.getPublic()));
                 }

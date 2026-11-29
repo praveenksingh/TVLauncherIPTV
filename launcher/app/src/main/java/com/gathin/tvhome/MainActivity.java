@@ -961,20 +961,22 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             otherwise.run();
             return;
         }
-        Ui.work(() -> {
+        // Its own thread: the approval box may wait for the owner, and that must not hold up the shared workers.
+        new Thread(() -> {
             boolean ok = false;
             try {
-                String out = LocalAdb.shell(getApplicationContext(), command + "; echo rc=$?", 8_000);
+                // Asked for on screen, so it may put up "Allow USB debugging?" again (never while something plays).
+                String out = LocalAdb.shell(getApplicationContext(), command + "; echo rc=$?", 30_000, true);
                 ok = out != null && out.contains("rc=0");
             } catch (Throwable t) {
-                android.util.Log.i("tvhome", "shell not available: " + t);
+                android.util.Log.i("tvhome", "shell not available: " + t.getClass().getSimpleName());
             }
             final boolean worked = ok;
             runOnUiThread(() -> {
                 if (worked) notice(done);
                 else otherwise.run();
             });
-        });
+        }, "shell").start();
     }
 
     void startEdit() {
