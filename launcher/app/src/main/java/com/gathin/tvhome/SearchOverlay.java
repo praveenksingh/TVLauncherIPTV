@@ -200,6 +200,9 @@ final class SearchOverlay {
     }
 
     void close() {
+        // Encore's quick menu, opened on a result, goes with the pane: left behind it took every key over the home
+        // screen (or the page) and no other quick menu could open.
+        if (a.today != null) a.today.closeQuick();
         if (layer == null) return;
         main.removeCallbacksAndMessages(this);
         asked++;

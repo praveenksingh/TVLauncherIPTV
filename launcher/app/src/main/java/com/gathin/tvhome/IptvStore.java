@@ -327,22 +327,54 @@ final class IptvStore {
     private static final Map<String, Bitmap> pictures = new LinkedHashMap<String, Bitmap>(64, 0.75f, true);
     private static int held;
     private static final int HOLD = 20 * 1024 * 1024;
-    /** How many picture jobs may wait: a page drawn again and again (or a long search) queued hundreds. */
-    static final int MOST_WAITING = 60;
+    /**
+     * How many picture jobs may wait: a page drawn again and again (or a long search) queued hundreds. More than a
+     * page of pictures, so on a cold start the first ones asked for (the top of the page, on screen) are not let go;
+     * a waiting job holds only its ImageView.
+     */
+    static final int MOST_WAITING = 250;
 
     /** The newest request is served first: what is on screen now matters more than what scrolled past. */
     private static final java.util.concurrent.LinkedBlockingDeque<Runnable> waiting = newestFirst(MOST_WAITING);
     private static final ExecutorService fetch = new java.util.concurrent.ThreadPoolExecutor(5, 5, 30, java.util.concurrent.TimeUnit.SECONDS, waiting);
 
+    /** Says whether a waiting job is no longer wanted (its picture scrolled away, its page drawn again or closed). */
+    interface Stale {
+        boolean stale();
+    }
+
+    /** A job that knows when it is no longer wanted: the queue lets those go first when it is full. */
+    static final class Job implements Runnable {
+        final Runnable run;
+        final Stale stale;
+
+        Job(Stale stale, Runnable run) {
+            this.stale = stale;
+            this.run = run;
+        }
+
+        @Override
+        public void run() {
+            run.run();
+        }
+    }
+
     /**
-     * A queue for a pool of workers that serves the newest job first and, past `most` waiting, lets the oldest
-     * go (they are for pictures scrolled past or pages already thrown away).
+     * A queue for a pool of workers that serves the newest job first. Past `most` waiting, the jobs no longer wanted
+     * go first; only when it is still too long does the oldest go. (Letting the oldest go at once dropped the top of
+     * a page drawn on a cold start: asked for first, served last, and never loaded.)
      */
     static java.util.concurrent.LinkedBlockingDeque<Runnable> newestFirst(final int most) {
         return new java.util.concurrent.LinkedBlockingDeque<Runnable>() {
             @Override
             public boolean offer(Runnable r) {
                 boolean in = offerFirst(r);
+                if (size() > most) {
+                    for (java.util.Iterator<Runnable> it = iterator(); it.hasNext(); ) {
+                        Runnable w = it.next();
+                        if (w instanceof Job && ((Job) w).stale.stale()) it.remove();
+                    }
+                }
                 while (size() > most) pollLast();
                 return in;
             }
@@ -351,11 +383,12 @@ final class IptvStore {
 
     /**
      * Film databases serve posters in several sizes; the provider's lists name the largest. A grid needs a
-     * small one: a fifth of the bytes, so it arrives several times sooner.
+     * small one: a fifth of the bytes, so it arrives several times sooner. A picture that fills the screen gets
+     * w780 (a size both posters and backdrops have): w500 was soft on a 1920 px screen.
      */
     static String sized(String address, int widthPx) {
         if (address == null || !address.contains("image.tmdb.org/t/p/")) return address;
-        String size = widthPx <= 220 ? "w185" : widthPx <= 400 ? "w342" : "w500";
+        String size = widthPx <= 220 ? "w185" : widthPx <= 400 ? "w342" : widthPx <= 640 ? "w500" : "w780";
         return address.replaceFirst("/t/p/[^/]+/", "/t/p/" + size + "/");
     }
 
@@ -495,7 +528,7 @@ final class IptvStore {
         }
         into.setImageDrawable(null);
         final Context c = into.getContext().getApplicationContext();
-        fetch.execute(() -> {
+        fetch.execute(new Job(() -> !url.equals(into.getTag(R.id.icon)), () -> {
             // Scrolled away or redrawn meanwhile. Not "is it on screen": a card built before it is added, or a row the
             // list prepares ahead, is not attached yet and still wants its picture (post() waits for it to attach).
             if (!url.equals(into.getTag(R.id.icon))) return;
@@ -542,7 +575,7 @@ final class IptvStore {
                 into.setAlpha(0f);
                 into.animate().alpha(1f).setDuration(160).start();
             });
-        });
+        }));
     }
 
     /**

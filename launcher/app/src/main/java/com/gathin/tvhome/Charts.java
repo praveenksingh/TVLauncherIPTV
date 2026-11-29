@@ -231,11 +231,16 @@ final class Charts {
         for (int from = 0; from < ids.size(); from += 50) {
             List<String> part = ids.subList(from, Math.min(ids.size(), from + 50));
             StringBuilder q = new StringBuilder("query {");
+            int asked = 0;
             for (int i = 0; i < part.size(); i++) {
                 if (!part.get(i).matches("t[ms][0-9]{1,12}")) continue;
+                asked++;
                 q.append(" n").append(i).append(": node(id: \"").append(part.get(i)).append("\") { ... on MovieOrShow { content(country: ")
                         .append(cc).append(", language: \"en\") { externalIds { imdbId } } } }");
             }
+            // Nothing worth asking in this fifty (a list's own ids, say): an empty "query { }" is refused (HTTP 422),
+            // which failed the whole lookup.
+            if (asked == 0) continue;
             q.append(" }");
             JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
                     new JSONObject().put("query", q.toString()).toString())).getJSONObject("data");
@@ -1467,11 +1472,16 @@ final class Charts {
      * catalogue does not have are left out. Thirty to a request. Network call: off the main thread.
      */
     static List<String[]> byImdb(SharedPreferences p, List<String[]> wanted) throws Exception {
+        return byImdb(p, wanted, new ArrayList<Integer>());
+    }
+
+    /** As above; `from` is filled with, for each title found, the place in `wanted` of what it was found for. */
+    static List<String[]> byImdb(SharedPreferences p, List<String[]> wanted, List<Integer> from) throws Exception {
         String cc = COUNTRY_IDS[mainCountry(p)];
         List<String[]> out = new ArrayList<>();
         List<String> ids = new ArrayList<>();
-        for (int from = 0; from < wanted.size(); from += 30) {
-            List<String[]> part = wanted.subList(from, Math.min(wanted.size(), from + 30));
+        for (int start = 0; start < wanted.size(); start += 30) {
+            List<String[]> part = wanted.subList(start, Math.min(wanted.size(), start + 30));
             StringBuilder q = new StringBuilder("query {");
             for (int i = 0; i < part.size(); i++)
                 q.append(" m").append(i).append(": popularTitles(country: ").append(cc).append(", first: 4, filter: {searchQuery: ")
@@ -1504,6 +1514,7 @@ final class Charts {
                 // Seventh field its certificate, eighth the sub-series it is in (see Franchise.pickGroups).
                 out.add(row(node, content, cc, content.isNull("ageCertification") ? "" : content.optString("ageCertification"),
                         part.get(i).length > 3 ? part.get(i)[3] : ""));
+                from.add(start + i);
             }
         }
         return out;
@@ -1531,13 +1542,32 @@ final class Charts {
 
     /** Titles matching a name, most popular first, from every service. Network call: off the main thread. */
     static List<String[]> search(SharedPreferences p, String words) throws Exception {
+        return search(p, words, false);
+    }
+
+    /**
+     * As above; with `rated`, each title has a seventh field, its certificate, as a collection's titles do (a
+     * child's profile shows a collection's titles by it: without it the catalogue's own series showed nothing there).
+     */
+    static List<String[]> search(SharedPreferences p, String words, boolean rated) throws Exception {
         String cc = COUNTRY_IDS[mainCountry(p)];
+        String node = String.format(NODE, cc);
+        if (rated) node = node.replace(" scoring {", " ageCertification scoring {");
         String q = "query { l: popularTitles(country: " + cc + ", first: 40, sortBy: POPULAR, filter: {searchQuery: "
                 + JSONObject.quote(words) + (kid ? ", ageCertifications: [\"TV-Y\", \"TV-G\", \"G\", \"TV-Y7\"]" : "") + "})"
-                + String.format(NODE, cc) + "}";
+                + node + "}";
         JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
                 new JSONObject().put("query", q).toString())).getJSONObject("data");
-        return parse(data.getJSONObject("l").getJSONArray("edges"), cc);
+        JSONArray edges = data.getJSONObject("l").getJSONArray("edges");
+        List<String[]> out = parse(edges, cc);
+        if (!rated) return out;
+        for (int i = 0; i < out.size(); i++) {
+            JSONObject content = edges.getJSONObject(i).getJSONObject("node").getJSONObject("content");
+            String[] r = java.util.Arrays.copyOf(out.get(i), 7);
+            r[6] = content.isNull("ageCertification") ? "" : content.optString("ageCertification");
+            out.set(i, r);
+        }
+        return out;
     }
 
     /**

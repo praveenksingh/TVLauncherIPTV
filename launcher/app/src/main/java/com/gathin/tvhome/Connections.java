@@ -1000,6 +1000,7 @@ final class Connections {
         threads = null;
         imdbIds.clear();
         p.edit().remove("conn_facts1").remove("conn_lists1").remove("conn_threads1").remove("conn_imdb1").apply();
+        Kept.delete(FILE);
     }
 
     // ---- on the stick -----------------------------------------------------------------------------------------
@@ -1072,7 +1073,18 @@ final class Connections {
         return s;
     }
 
+    /** The file they are kept in (see Kept): once in the settings, where every title's page rewrote all of them. */
+    private static final String FILE = "connections.json";
+    /** Where they were kept before (in the settings): read once, then taken out of them. */
+    private static final String[] OLD_KEYS = {"conn_facts1", "conn_lists1", "conn_threads1", "conn_imdb1"};
+
+    /** Keeps everything on the stick, a few seconds later and off the main thread (several answers make one write). */
     private static void save(SharedPreferences p) {
+        Kept.later(FILE, Connections::keptJson);
+    }
+
+    /** Everything kept, as one JSON text: {facts, lists, threads, imdb}; null when it could not be made. */
+    private static String keptJson() {
         try {
             JSONObject f = new JSONObject(), l = new JSONObject();
             JSONArray t = null;
@@ -1085,25 +1097,48 @@ final class Connections {
                 if (threads != null) t = new JSONArray().put(threads[0]).put(threads[1]).put(connections((List<Connection>) threads[2]));
                 for (Map.Entry<String, String> e : imdbIds.entrySet()) ids.put(e.getKey(), e.getValue());
             }
-            SharedPreferences.Editor ed = p.edit().putString("conn_facts1", capped(f)).putString("conn_lists1", capped(l));
-            if (t != null) ed.putString("conn_threads1", t.toString());
-            ed.putString("conn_imdb1", ids.toString());
-            ed.apply();
+            return "{\"facts\":" + capped(f) + ",\"lists\":" + capped(l) + ",\"threads\":" + (t == null ? "[]" : t.toString())
+                    + ",\"imdb\":" + ids + "}";
         } catch (Exception e) {
             Log.w(TAG, "save failed: " + e.getClass().getSimpleName());
+            return null;
         }
     }
 
-    /** Reads what was kept on the stick, once a run (off the main thread). */
+    /**
+     * Reads what was kept on the stick, once a run (off the main thread). Not before the launcher has said where
+     * its files are (Kept.at): then it is read on the next ask.
+     */
     private static void restore(SharedPreferences p) {
+        synchronized (Connections.class) {
+            if (restored) return;
+        }
+        String kept = Kept.read(FILE);
+        if (kept == null) return;
         synchronized (Connections.class) {
             if (restored) return;
             restored = true;
         }
         try {
-            JSONObject f = new JSONObject(p.getString("conn_facts1", "{}")), l = new JSONObject(p.getString("conn_lists1", "{}"));
-            JSONArray t = new JSONArray(p.getString("conn_threads1", "[]"));
-            JSONObject ids = new JSONObject(p.getString("conn_imdb1", "{}"));
+            JSONObject all = kept.isEmpty() ? null : new JSONObject(kept);
+            JSONObject f, l, ids;
+            JSONArray t;
+            if (all != null) {
+                f = all.optJSONObject("facts");
+                l = all.optJSONObject("lists");
+                t = all.optJSONArray("threads");
+                ids = all.optJSONObject("imdb");
+            } else {
+                // Not in a file yet: what the settings held, once.
+                f = new JSONObject(p.getString("conn_facts1", "{}"));
+                l = new JSONObject(p.getString("conn_lists1", "{}"));
+                t = new JSONArray(p.getString("conn_threads1", "[]"));
+                ids = new JSONObject(p.getString("conn_imdb1", "{}"));
+            }
+            if (f == null) f = new JSONObject();
+            if (l == null) l = new JSONObject();
+            if (t == null) t = new JSONArray();
+            if (ids == null) ids = new JSONObject();
             synchronized (Connections.class) {
                 for (java.util.Iterator<String> it = f.keys(); it.hasNext(); ) {
                     String k = it.next();
@@ -1121,9 +1156,11 @@ final class Connections {
                 }
                 if (threads == null && t.length() == 3) threads = new Object[]{t.getString(0), t.getLong(1), connections(t.getJSONArray(2))};
             }
+            if (all == null) save(p);
         } catch (Exception e) {
             Log.w(TAG, "restore failed: " + e.getClass().getSimpleName());
         }
+        Kept.forget(p, OLD_KEYS);
     }
 
     /** A CSV row padded to seven fields, so a short row (empty fields at the end) reads as "". */
@@ -1132,5 +1169,84 @@ final class Connections {
         String[] out = java.util.Arrays.copyOf(r, 7);
         for (int i = r.length; i < 7; i++) out[i] = "";
         return out;
+    }
+
+    /**
+     * Answers kept on the stick in files of their own in the app's cache folder, not in the settings: Android holds
+     * a settings file whole in memory and writes all of it again on every change, and these were over a megabyte,
+     * written twice for each title's page. A write waits a few seconds, so several answers make one, and is done
+     * off the main thread; the file is written whole under another name first, so a half-written one is never read.
+     */
+    static final class Kept {
+        private static volatile java.io.File dir;
+        private static final java.util.concurrent.ScheduledExecutorService writer =
+                java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        private static final Set<String> pending = new HashSet<>();
+        private static final long WAIT_MS = 3000;
+
+        /** Where the files go (the launcher says so as it starts). */
+        static void at(java.io.File cacheDir) {
+            java.io.File d = new java.io.File(cacheDir, "kept");
+            if (!d.exists()) d.mkdirs();
+            dir = d;
+        }
+
+        /** A file's text; "" when there is none yet; null when it is not known yet where the files are. */
+        static String read(String name) {
+            java.io.File d = dir;
+            if (d == null) return null;
+            java.io.File f = new java.io.File(d, name);
+            if (!f.exists()) return "";
+            try (InputStream in = new java.io.FileInputStream(f)) {
+                return new String(Kit.readAll(in, 4_000_000), "UTF-8");
+            } catch (Exception e) {
+                Log.w(TAG, "kept read failed: " + e.getClass().getSimpleName());
+                return "";
+            }
+        }
+
+        /** Writes what `text` makes (null: nothing) to the file a few seconds from now, once for all asks till then. */
+        static void later(final String name, final java.util.concurrent.Callable<String> text) {
+            synchronized (pending) {
+                if (!pending.add(name)) return;
+            }
+            writer.schedule(() -> {
+                synchronized (pending) {
+                    pending.remove(name);
+                }
+                java.io.File d = dir;
+                if (d == null) return;
+                try {
+                    String t = text.call();
+                    if (t == null) return;
+                    java.io.File tmp = new java.io.File(d, name + ".new");
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                        out.write(t.getBytes("UTF-8"));
+                    }
+                    if (!tmp.renameTo(new java.io.File(d, name))) tmp.delete();
+                } catch (Exception e) {
+                    Log.w(TAG, "kept write failed: " + e.getClass().getSimpleName());
+                }
+            }, WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
+
+        /** Lite mode: the file goes (after any write already waiting). */
+        static void delete(final String name) {
+            writer.execute(() -> {
+                java.io.File d = dir;
+                if (d != null) new java.io.File(d, name).delete();
+            });
+        }
+
+        /** Takes keys that once held these answers out of the settings (only those there: no write otherwise). */
+        static void forget(SharedPreferences p, String... keys) {
+            SharedPreferences.Editor ed = null;
+            for (String k : keys) {
+                if (!p.contains(k)) continue;
+                if (ed == null) ed = p.edit();
+                ed.remove(k);
+            }
+            if (ed != null) ed.apply();
+        }
     }
 }

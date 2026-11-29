@@ -590,6 +590,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             boolean backToPage = !resumed && today != null && today.isOpen() && today.stayOpen
                     && leftForApp > 0 && System.currentTimeMillis() - leftForApp < 6 * 3600_000L;
             if (search.isOpen()) search.close();
+            // The quick menu goes whatever is under it (a search result's menu outlives a page that is not open).
+            if (today != null) today.closeQuick();
             closeVpnAsk();
             if (sheet != null && sheet.isOpen()) sheet.close();
             if (today != null && today.isOpen() && !backToPage) today.close();

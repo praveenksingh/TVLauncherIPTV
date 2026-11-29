@@ -418,6 +418,47 @@ final class Franchise {
     }
 
     /**
+     * The members (in release order, see members) reordered for the cut to MOST: the title `keep` and the others of
+     * its own sub-series first, then the rest in the order of the question's rows (the best known first).
+     */
+    static List<String[]> famousFirst(List<String[]> members, List<String[]> rows, String keep) {
+        Map<String, String[]> byImdb = new LinkedHashMap<>();
+        for (String[] m : members) byImdb.put(m[0], m);
+        String[] mine = keep == null ? null : byImdb.get(keep);
+        String group = mine != null && mine.length > 3 ? mine[3] : "";
+        List<String[]> first = new ArrayList<>(), rest = new ArrayList<>();
+        for (int i = 1; i < rows.size(); i++) {
+            String[] m = rows.get(i).length > 1 ? byImdb.remove(rows.get(i)[1].trim()) : null;
+            if (m == null) continue;
+            boolean near = m == mine || !group.isEmpty() && m.length > 3 && group.equals(m[3]);
+            (near ? first : rest).add(m);
+        }
+        if (first.remove(mine)) first.add(0, mine);        // the title itself before the rest of its series
+        first.addAll(rest);
+        first.addAll(byImdb.values());                     // none expected: every member came from a row
+        return first;
+    }
+
+    /**
+     * The catalogue's titles `got` (each found for wanted.get(from.get(i))) cut to MOST in the order they were
+     * wanted, then put back in the collection's own order `inOrder`.
+     */
+    static List<String[]> mostOf(List<String[]> got, List<Integer> from, List<String[]> wanted, List<String[]> inOrder) {
+        final Map<String[], Integer> at = new HashMap<>();
+        for (int i = 0; i < inOrder.size(); i++) at.put(inOrder.get(i), i);
+        List<Integer> picked = new ArrayList<>();
+        for (int i = 0; i < got.size() && picked.size() < MOST; i++) picked.add(i);
+        final List<Integer> fromF = from;
+        java.util.Collections.sort(picked, (x, y) -> {
+            Integer a = at.get(wanted.get(fromF.get(x))), b = at.get(wanted.get(fromF.get(y)));
+            return Integer.compare(a == null ? Integer.MAX_VALUE : a, b == null ? Integer.MAX_VALUE : b);
+        });
+        List<String[]> out = new ArrayList<>();
+        for (int i : picked) out.add(got.get(i));
+        return out;
+    }
+
+    /**
      * Each member's own sub-series, from the names of all the series it is in (its fourth field, "a|b"): the one
      * most members share, short of all of them (the collection itself), lists left out ("Spider-Man" for
      * Homecoming, not "The Infinity Saga" that only two share here). The fourth field is then that name, or "".
@@ -598,14 +639,19 @@ final class Franchise {
         return "SELECT ?m ?imdb (SAMPLE(IF(REGEX(STR(?ml), \"^Q[0-9]+$\") && BOUND(?t), STR(?t), STR(?ml))) AS ?name) (MIN(?d) AS ?date)"
                 + (grouped ? " (GROUP_CONCAT(DISTINCT ?gl; separator=\"|\") AS ?groups)" : "") + " WHERE {"
                 + how + " ?m wdt:P345 ?imdb."
-                // Films and series only: never an episode or a season of one.
-                + " FILTER NOT EXISTS { ?m wdt:P31 wd:Q21191270 } FILTER NOT EXISTS { ?m wdt:P31 wd:Q3464665 }"
-                + (studio ? " ?m wdt:P577 ?d." : " OPTIONAL { ?m wdt:P577|wdt:P580 ?d. }")
+                // Films and series only: never an episode or a season of one, a short film or a theme-park ride,
+                // nor a video game (Star Wars has over a hundred with IMDb ids, which crowded out its newest films).
+                + " FILTER NOT EXISTS { ?m wdt:P31 ?no. VALUES ?no { wd:Q21191270 wd:Q3464665 wd:Q24862 wd:Q17517379 wd:Q1144661 } }"
+                + " FILTER NOT EXISTS { ?m wdt:P31/wdt:P279? wd:Q7889 }"
+                + (studio ? " ?m wdt:P577 ?d." : " OPTIONAL { ?m wdt:P577|wdt:P580 ?d. } OPTIONAL { ?m wikibase:sitelinks ?n }")
                 + " OPTIONAL { ?m wdt:P1476 ?t }"
                 // For a series or universe, the names of the series each title is in, so its page can be grouped.
                 + (grouped ? " OPTIONAL { ?m wdt:P179 ?g. FILTER(?g != wd:" + id + ") ?g rdfs:label ?gl FILTER(lang(?gl) = \"en\") }" : "")
                 + " SERVICE wikibase:label { bd:serviceParam wikibase:language \"en,mul,hi,ml,ta,te,kn,bn,mr,fr,es,de,it,pt,ja,ko,zh\". ?m rdfs:label ?ml. }"
-                + " } GROUP BY ?m ?imdb" + (studio ? " HAVING (MIN(?d) <= NOW()) ORDER BY DESC(?date) LIMIT " + MOST : " LIMIT " + (MOST * 2));
+                // A big series keeps its best-known titles (by how many Wikipedias have a page on each), never a
+                // random hundred and twenty.
+                + " } GROUP BY ?m ?imdb" + (studio ? " HAVING (MIN(?d) <= NOW()) ORDER BY DESC(?date) LIMIT " + MOST
+                : " ORDER BY DESC(MAX(?n)) LIMIT " + (MOST * 2));
     }
 
     private static String ask(String sparql) throws Exception {
@@ -645,10 +691,14 @@ final class Franchise {
     private static final Map<String, Long> failed = new HashMap<>();
     private static boolean restored;
     /**
-     * Where they are kept on the stick. Version 2: universes, sequels, characters and the catalogue's own series
-     * came in, so what version 1 said (often nothing) is asked again.
+     * Where they are kept on the stick: a file of their own (see Connections.Kept), no longer the settings. Version
+     * 3: video games and short films are left out of a collection, and a big one keeps its best-known titles, so
+     * what version 2 said (Star Wars without its newest films) is asked again; its links are still good.
      */
-    private static final String LINKS_KEY = "sets_links2", TITLES_KEY = "sets_titles2";
+    private static final String FILE = "franchise3.json";
+    /** Where they were kept in the settings before: the links are read once from there, then all are taken out. */
+    private static final String OLD_LINKS = "sets_links2";
+    private static final String[] OLD_KEYS = {"sets_links1", "sets_titles1", OLD_LINKS, "sets_titles2"};
 
     /** What a title belongs to if it is known now (no network; null when it must be asked). Main thread is fine. */
     static synchronized Links knownLinks(String imdb) {
@@ -712,7 +762,7 @@ final class Franchise {
                 // The catalogue's own series by name; the big Wikidata one, if any, becomes the bigger one it is also in.
                 List<String[]> same;
                 try {
-                    same = sameBase(plainName, show, Charts.search(p, baseTitle(plainName)));
+                    same = sameBase(plainName, show, Charts.search(p, baseTitle(plainName), true));
                 } catch (Exception e) {
                     same = new ArrayList<>();              // what Wikidata said is still worth keeping
                 }
@@ -747,14 +797,26 @@ final class Franchise {
      * a series and newest first for a studio; null when they could not be fetched. Off the main thread.
      */
     static List<String[]> titlesOf(SharedPreferences p, String[] c) {
+        return titlesOf(p, c, "");
+    }
+
+    /**
+     * As above, asked from the page of the title `keep` (its IMDb id, or ""): when the collection has more titles in
+     * the catalogue than a page shows, that title and the others of its own series are kept, then the best known.
+     * The cut is made after the catalogue has been asked: titles it does not have must not take up places.
+     */
+    static List<String[]> titlesOf(SharedPreferences p, String[] c, String keep) {
         restore(p);
         List<String[]> have = knownTitles(c[1]);
         if (have != null || recentlyFailed("t" + c[1])) return have;
         if (c[1].startsWith("jw:")) return null;          // the catalogue's own series: kept when it was found, or gone
         try {
-            List<String[]> wanted = members(csv(ask(membersQuery(c))), STUDIO.equals(c[0]));
-            if (wanted.size() > MOST) wanted = wanted.subList(0, MOST);
-            List<String[]> got = Charts.byImdb(p, wanted);
+            List<String[]> rows = csv(ask(membersQuery(c)));
+            List<String[]> inOrder = members(rows, STUDIO.equals(c[0]));
+            List<String[]> wanted = famousFirst(inOrder, rows, keep);
+            List<Integer> from = new ArrayList<>();
+            List<String[]> got = Charts.byImdb(p, wanted, from);
+            got = mostOf(got, from, wanted, inOrder);
             if (c[1].startsWith("chain:")) got = sameLine(c[2], got);
             synchronized (Franchise.class) {
                 titles.put(c[1], new Object[]{got, System.currentTimeMillis()});
@@ -773,10 +835,17 @@ final class Franchise {
     static synchronized void purge(SharedPreferences p) {
         links.clear();
         titles.clear();
-        p.edit().remove("sets_links1").remove("sets_titles1").remove(LINKS_KEY).remove(TITLES_KEY).remove("sets_seen1").apply();
+        p.edit().remove("sets_links1").remove("sets_titles1").remove(OLD_LINKS).remove("sets_titles2").remove("sets_seen1").apply();
+        Connections.Kept.delete(FILE);
     }
 
+    /** Keeps what is known on the stick, a few seconds later and off the main thread (see Connections.Kept). */
     private static void save(SharedPreferences p) {
+        Connections.Kept.later(FILE, Franchise::keptJson);
+    }
+
+    /** What is known as one JSON text, {links, titles}; null when it could not be made. */
+    private static String keptJson() {
         try {
             JSONObject l = new JSONObject(), t = new JSONObject();
             synchronized (Franchise.class) {
@@ -797,20 +866,34 @@ final class Franchise {
                     t.put(e.getKey(), arr);
                 }
             }
-            p.edit().putString(LINKS_KEY, l.toString()).putString(TITLES_KEY, t.toString()).remove("sets_links1").remove("sets_titles1").apply();
+            return new JSONObject().put("links", l).put("titles", t).toString();
         } catch (Exception e) {
             Log.w(TAG, "save failed: " + e.getClass().getSimpleName());
+            return null;
         }
     }
 
-    /** Reads what was kept on the stick, once a run (off the main thread: it can be a hundred kilobytes). */
+    /**
+     * Reads what was kept on the stick, once a run (off the main thread: it can be a few hundred kilobytes). Not
+     * before the launcher has said where its files are: then it is read on the next ask.
+     */
     private static void restore(SharedPreferences p) {
+        synchronized (Franchise.class) {
+            if (restored) return;
+        }
+        String kept = Connections.Kept.read(FILE);
+        if (kept == null) return;
         synchronized (Franchise.class) {
             if (restored) return;
             restored = true;
         }
         try {
-            JSONObject l = new JSONObject(p.getString(LINKS_KEY, "{}")), t = new JSONObject(p.getString(TITLES_KEY, "{}"));
+            JSONObject all = kept.isEmpty() ? null : new JSONObject(kept);
+            // Not in a file yet: the links the settings held, once (the titles are asked again, see FILE).
+            JSONObject l = all != null ? all.optJSONObject("links") : new JSONObject(p.getString(OLD_LINKS, "{}"));
+            JSONObject t = all != null ? all.optJSONObject("titles") : null;
+            if (l == null) l = new JSONObject();
+            if (t == null) t = new JSONObject();
             synchronized (Franchise.class) {
                 for (java.util.Iterator<String> it = l.keys(); it.hasNext(); ) {
                     String k = it.next();
@@ -838,9 +921,11 @@ final class Franchise {
                     if (!titles.containsKey(k)) titles.put(k, new Object[]{list, arr.getLong(0)});
                 }
             }
+            if (all == null && l.length() > 0) save(p);
         } catch (Exception e) {
             Log.w(TAG, "restore failed: " + e.getClass().getSimpleName());
         }
+        Connections.Kept.forget(p, OLD_KEYS);
     }
 
     // ---- following, and the names the search knows ------------------------------------------------------------

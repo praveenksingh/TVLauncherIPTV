@@ -3153,7 +3153,7 @@ public class IptvActivity extends Activity {
                         still.setAlpha(0f);
                         still.animate().alpha(poster ? 0.4f : 1f).setDuration(Ui.REVEAL_MS).start();
                     });
-                    IptvStore.picture(pic, still, px(poster ? 200 : 480));
+                    IptvStore.picture(pic, still, poster ? px(200) : getResources().getDisplayMetrics().widthPixels);   // the still fills the screen: decoded that wide
                 });
             });
         };
@@ -5390,7 +5390,7 @@ public class IptvActivity extends Activity {
         wide.cropFromTop(0.2f);                       // heads stay in: the cut comes mostly from the bottom
         titleWide = wide;
         String known = !matchWide.isEmpty() ? matchWide : Xtream.WIDE.get(x.key());
-        if (known != null && !known.isEmpty()) IptvStore.picture(known, wide, px(480));
+        if (known != null && !known.isEmpty()) IptvStore.picture(known, wide, getResources().getDisplayMetrics().widthPixels);
         View fromLeft = new View(this);
         fromLeft.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{0xF2060609, 0xB3060609, 0x00060609}));
         stage.addView(fromLeft, new FrameLayout.LayoutParams(px(680), -1));
@@ -5735,7 +5735,7 @@ public class IptvActivity extends Activity {
         titleEpisodes = () -> {
             below.removeAllViews();
             String w2 = Xtream.WIDE.get(x.key());
-            if (w2 != null && titleWide == wide && wide.getTag(R.id.icon) == null) IptvStore.picture(w2, wide, px(480));
+            if (w2 != null && titleWide == wide && wide.getTag(R.id.icon) == null) IptvStore.picture(w2, wide, getResources().getDisplayMetrics().widthPixels);
             if (episodes == null || episodes.isEmpty()) {
                 TextView wait = text(episodes == null ? "Loading episodes…" : episodesFailed
                         ? "Couldn't reach your provider for the episodes. Press Play to try again."
@@ -5883,7 +5883,7 @@ public class IptvActivity extends Activity {
                 provider = o;
                 matchTried = true;
                 matchWide = wideFinal;
-                if (titleWide != null && !wideFinal.isEmpty() && titleWide.getTag(R.id.icon) == null) IptvStore.picture(wideFinal, titleWide, px(480));
+                if (titleWide != null && !wideFinal.isEmpty() && titleWide.getTag(R.id.icon) == null) IptvStore.picture(wideFinal, titleWide, getResources().getDisplayMetrics().widthPixels);
                 if (titleFill != null) titleFill.run();
             });
         });

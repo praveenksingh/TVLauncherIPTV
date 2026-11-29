@@ -204,6 +204,9 @@ final class Today {
     Today(MainActivity activity) {
         a = activity;
         d = activity.density;
+        // Where Encore's series and connections are kept (files of their own, not the settings): known before the
+        // home screen first asks for its lists.
+        Connections.Kept.at(activity.getCacheDir());
     }
 
     boolean isOpen() {
@@ -1496,7 +1499,9 @@ final class Today {
         } else {
             pic.setTag(R.id.still_id, id);
             final int gen = renderGen;
-            stillWork.execute(() -> {
+            // No longer wanted once the page is drawn again or closed, or the card shows another title.
+            IptvStore.Stale stale = () -> gen != renderGen || page == null || !id.equals(pic.getTag(R.id.still_id));
+            stillWork.execute(new IptvStore.Job(stale, () -> {
                 if (gen != renderGen || page == null) return;          // the page was drawn again or closed meanwhile
                 final String wide = Charts.backdrop(item);
                 if (wide.isEmpty()) return;
@@ -1504,7 +1509,7 @@ final class Today {
                 a.runOnUiThread(() -> {
                     if (id.equals(pic.getTag(R.id.still_id))) IptvStore.picture(small, pic, px(STILL_DP));
                 });
-            });
+            }));
         }
         return card;
     }
@@ -2025,7 +2030,9 @@ final class Today {
             Ui.work(() -> {
                 final String wide = Charts.backdrop(item);
                 a.runOnUiThread(() -> {
-                    if (page != null && forItem.equals(stageFor) && !wide.isEmpty()) loadImage(wide, stageWide, px(480));
+                    // Decoded as wide as the screen it fills (the picture is scaled to the width asked for).
+                    if (page != null && forItem.equals(stageFor) && !wide.isEmpty())
+                        loadImage(wide, stageWide, a.getResources().getDisplayMetrics().widthPixels);
                 });
             });
         }
@@ -2308,9 +2315,11 @@ final class Today {
         Ui.work(() -> {
             final Franchise.Links got = Franchise.linksFor(p, key, imdb, tmdb, name, show);
             String[] r = got == null ? null : got.row();
-            if (r != null) Franchise.titlesOf(p, r);
+            // Asked from this title's page: when a collection is cut to what a page shows, this title stays in it.
+            String keep = imdb == null ? "" : imdb;
+            if (r != null) Franchise.titlesOf(p, r, keep);
             // The bigger one's titles too, when they will be shown (beside a short series): one more question at most.
-            if (got != null && got.also() != null && wideWanted(seriesRow(got, item))) Franchise.titlesOf(p, got.also());
+            if (got != null && got.also() != null && wideWanted(seriesRow(got, item))) Franchise.titlesOf(p, got.also(), keep);
             a.runOnUiThread(() -> {
                 setsWaiting.remove(item[3]);
                 if (page == null || open == null || !open[3].equals(item[3])) return;
@@ -2734,7 +2743,7 @@ final class Today {
         render();
         final SharedPreferences p = a.prefs();
         Ui.work(() -> {
-            List<String[]> got = Franchise.titlesOf(p, c);
+            List<String[]> got = Franchise.titlesOf(p, c, from);
             final List<String[]> list = Franchise.forViewer(got == null ? new ArrayList<String[]>() : got, Charts.kid);
             a.runOnUiThread(() -> {
                 if (detail != asked) return;
@@ -4878,7 +4887,9 @@ final class Today {
         if (quick != null || t == null || t.length < 5) return;
         final SharedPreferences p = a.prefs();
         final int flags = Library.flags(p, t[3]);
-        final int listFlag = page != null && detail != null && detail[0] == -1 && open == null ? detail[1] : 0;
+        // On one of the viewer's own list pages its own "Remove from ..." comes first; not for a search result over
+        // that page, which may not be on the list at all.
+        final int listFlag = page != null && !overlayUp() && detail != null && detail[0] == -1 && open == null ? detail[1] : 0;
         quick = new FrameLayout(a);
         quick.setBackgroundColor(0x66050608);
         quick.setClickable(true);
@@ -4915,7 +4926,10 @@ final class Today {
                 if (changed != null) changed.run();
             });
         }
-        if (Extras.on(p, "x_similar") && !Charts.kid && page != null) quickRow(pane, "More like this", () -> moreLike(t));
+        if (Extras.on(p, "x_similar") && !Charts.kid && page != null) quickRow(pane, "More like this", () -> {
+            if (overlayUp()) a.search.close();       // its list opens on the page, which the search pane would cover
+            moreLike(t);
+        });
         quickRow(pane, "Open its page", () -> {
             if (overlayUp()) a.search.close();
             openTitleNow(t);
@@ -4951,7 +4965,7 @@ final class Today {
         }
     }
 
-    private void closeQuick() {
+    void closeQuick() {
         if (quick == null) return;
         ViewGroup parent = (ViewGroup) quick.getParent();
         if (parent != null) parent.removeView(quick);
