@@ -377,6 +377,19 @@ final class Today {
         if (page != null) page.invalidate();
     }
 
+    /** While set, show() opens the page without drawing it: a title's page is drawn over it at once. */
+    private boolean bare;
+
+    /** Opens the page empty, for a page opened straight on top of it (the main page is drawn on Back). */
+    private void showBare(int which) {
+        bare = true;
+        try {
+            show(which, false);
+        } finally {
+            bare = false;
+        }
+    }
+
     void show(int which, boolean fromRight) {
         if (page != null) {                      // one page is open already: the other one is asked for
             if (which != mode) switchTo(which);
@@ -385,6 +398,8 @@ final class Today {
         // Opened again soon after it was closed (by Back, Home or an app), by the same person, on the same page: it
         // comes back exactly where it was left: the page underneath, the walk that led there, the scroll and the
         // selected thing. Otherwise it starts at the top.
+        dropClosing();                           // opened again while the last one was still sliding away
+        mineFor = "";                            // the IPTV copies are looked up afresh: the lists may have changed
         Object[] k = kept.remove(which);
         boolean resume = k != null && System.currentTimeMillis() - (Long) k[0] < KEEP_MS && Profiles.current(a)[0].equals(k[1]);
         mode = which;
@@ -460,7 +475,14 @@ final class Today {
         header.addView(status);
         header.addView(keyHint(Glyph.KEY_PLAY_PAUSE, "Refresh"));
         header.addView(keyHint(Glyph.KEY_OK, "Open"));
-        header.addView(keyHint(Glyph.KEY_MENU, "Customize"));
+        View menuKey = keyHint(Glyph.KEY_MENU, "Customize");
+        menuHint = (TextView) ((LinearLayout) menuKey).getChildAt(1);
+        header.addView(menuKey);
+        // Once for the window (a listener per page opened would pile up there): the hint follows the selector.
+        if (!hintWatching) {
+            hintWatching = true;
+            a.getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) -> hintMenu(now));
+        }
         // Where the keys lead from here: filled in by every render (see wayHint()).
         way = keyHint(Glyph.KEY_DPAD, "");
         header.addView(way);
@@ -501,7 +523,7 @@ final class Today {
         ((ViewGroup) a.findViewById(android.R.id.content)).addView(root, new FrameLayout.LayoutParams(-1, -1));
         if (a.nightVeil != null) a.nightVeil.bringToFront();
         a.setHomeHidden(true, 56);
-        render();
+        if (!bare) render();
         update(a, false);          // shows what it has at once; fetches only if that is over an hour old
         root.setTranslationX(fromRight ? a.root.getWidth() : -a.root.getWidth());
         // Drawn once into a layer and slid as one piece, like the Control Center: no redraw per frame.
@@ -509,22 +531,90 @@ final class Today {
                 .withLayer().start();
     }
 
+    /** A page sliding away after close(), until its slide ends; it takes no keys meanwhile. */
+    private View closing;
+    private View[] closingGone;
+
     void close() {
+        closeQuick();
         if (page == null) return;
         keepPlace();
         final View p = page;
+        // The page lets go at once, not when its slide ends: keys pressed while it slides away used to go to the
+        // invisible page (OK could open a title on it, a quick Left reversed it). The home screen takes them now.
+        page = null;
+        closing = p;
+        items.clear();
+        before = null;
+        final View[] gone = letGo();
+        closingGone = gone;
+        if (p instanceof ViewGroup) ((ViewGroup) p).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        a.setHomeHidden(false, 0);
         p.animate().translationX(-a.root.getWidth()).setDuration(Ui.SLIDE_OUT_MS + 40)
                 .setInterpolator(new AccelerateInterpolator(1.3f)).withLayer().withEndAction(() -> {
                     ((ViewGroup) a.findViewById(android.R.id.content)).removeView(p);
-                    page = null;
-                    a.setHomeHidden(false, 0);
+                    if (closing == p) {
+                        closing = null;
+                        closingGone = null;
+                    }
+                    empty(gone);
                 }).start();
+    }
+
+    /**
+     * The views of the page being closed, taken from the fields (a page opened meanwhile has its own), so they and
+     * their pictures can be let go once it is off the screen: a closed page used to keep its whole tree.
+     */
+    private View[] letGo() {
+        renderGen++;                             // pieces still queued for the old page stop
+        return new View[]{body, pinned, stagePoster, stageWide};
+    }
+
+    private void empty(View[] gone) {
+        for (View v : gone) {
+            if (v == null) continue;
+            forgetPictures(v);
+            if (v instanceof ViewGroup) ((ViewGroup) v).removeAllViews();
+            if (v instanceof ImageView) ((ImageView) v).setImageDrawable(null);
+        }
+    }
+
+    /**
+     * Every picture in `v` is let go, and its pending load told it is not wanted (a queued job checks the view's
+     * address tag before it reads anything): a redraw used to leave a hundred decodes queued for views gone.
+     */
+    private static void forgetPictures(View v) {
+        if (v instanceof ImageView) {
+            v.setTag(R.id.icon, null);
+            if (v.getTag() instanceof String) v.setTag(null);
+            ((ImageView) v).setImageDrawable(null);
+        } else if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) forgetPictures(g.getChildAt(i));
+        }
+    }
+
+    /** A page still sliding away is taken off at once (a page is opening, or the launcher is leaving). */
+    private void dropClosing() {
+        View p = closing;
+        View[] gone = closingGone;
+        closing = null;
+        closingGone = null;
+        if (p == null) return;
+        if (gone != null) empty(gone);                 // its slide's end, which would have done it, is cancelled
+        p.animate().cancel();
+        ((ViewGroup) a.findViewById(android.R.id.content)).removeView(p);
     }
 
     /** Removes the page at once (the launcher is leaving the screen). */
     void dismissNow() {
+        closeQuick();
+        dropClosing();
         if (page == null) return;
         keepPlace();
+        items.clear();
+        before = null;
+        empty(letGo());
         page.animate().cancel();
         ((ViewGroup) a.findViewById(android.R.id.content)).removeView(page);
         page = null;
@@ -629,6 +719,7 @@ final class Today {
 
     /** Every key while the page is open. */
     boolean onKey(KeyEvent e) {
+        if (quick != null) return quickKey(e);
         if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
         // A key pressed: from now on only the viewer moves the selector. A place kept for the next drawing (from
         // Back, or from opening the page again) is dropped, so no later drawing can send the selector there.
@@ -698,6 +789,11 @@ final class Today {
                     menuOn.get(page.findFocus()).run();
                     break;
                 }
+                // On a picture (or a title's line in a list): what can be done to it, without opening it.
+                if (e.getRepeatCount() == 0 && page != null && page.findFocus() != null && page.findFocus().getTag() instanceof String[]) {
+                    quickMenu((String[]) page.findFocus().getTag(), this::render);
+                    break;
+                }
                 if (e.getRepeatCount() == 0) {
                     final Runnable open = () -> a.sheet.show(() -> a.sheet.settingsPage(a.sheet::close, mode == NEWS ? "News" : "Encore"), this::reload);
                     if (Profiles.kid(a)) a.picker.askPin(open);          // a child's profile: the grown-up's PIN first
@@ -737,6 +833,7 @@ final class Today {
         }
         boolean sheetUp = a.sheet != null && a.sheet.isOpen();     // a redraw under the sheet must not take its focus
         items.clear();
+        forgetPictures(body);
         body.removeAllViews();
         pinned.removeAllViews();
         renderGen++;
@@ -1192,7 +1289,8 @@ final class Today {
     /** The picture grids opened in full with their "All" card (by section), until the page is closed. */
     private final java.util.Set<String> expanded = new java.util.HashSet<>();
     /** Stills are looked up a few at a time, so a long page does not start a hundred lookups at once. */
-    private static final java.util.concurrent.ExecutorService stillWork = java.util.concurrent.Executors.newFixedThreadPool(3);
+    private static final java.util.concurrent.ExecutorService stillWork = new java.util.concurrent.ThreadPoolExecutor(3, 3, 30,
+            java.util.concurrent.TimeUnit.SECONDS, IptvStore.newestFirst(IptvStore.MOST_WAITING));
 
     /** A named block inside a section: its name (with "See all" when `seeAll` is given), a quiet note, pictures. */
     private void pictureBlock(String name, String note, List<String[]> titles, String key, int[] seeAll, int first) {
@@ -1280,6 +1378,13 @@ final class Today {
         if (row != null) for (int k = places % cols == 0 ? cols : places % cols; k < cols; k++)
             row.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));   // a short last row keeps the same sizes
     }
+
+    /**
+     * How wide a still is decoded: about its place on the page (~340 px), so a 640 px still is read at half size.
+     * At full size each held 460 KB, the page's ~160 of them did not fit the picture memory, and every redraw
+     * (Back, an "All" card, a lists update) blanked the visible ones while they were read from disk again.
+     */
+    private static final int STILL_DP = 164;           // a card is 92 dp high at 16:9: about 164 dp wide
 
     /** One medium picture: the title's wide still (its name on graphite until the still arrives), the name under it. */
     private View still(final String[] item, final TextView about) {
@@ -1386,7 +1491,7 @@ final class Today {
         final String id = item[3];
         String known = Charts.knownBackdrop(id);
         if (known != null) {
-            if (!known.isEmpty()) IptvStore.picture(known.replace("s1440", "s640"), pic, px(200));
+            if (!known.isEmpty()) IptvStore.picture(known.replace("s1440", "s640"), pic, px(STILL_DP));
         } else {
             pic.setTag(R.id.still_id, id);
             final int gen = renderGen;
@@ -1396,7 +1501,7 @@ final class Today {
                 if (wide.isEmpty()) return;
                 final String small = wide.replace("s1440", "s640");
                 a.runOnUiThread(() -> {
-                    if (id.equals(pic.getTag(R.id.still_id))) IptvStore.picture(small, pic, px(200));
+                    if (id.equals(pic.getTag(R.id.still_id))) IptvStore.picture(small, pic, px(STILL_DP));
                 });
             });
         }
@@ -1487,8 +1592,9 @@ final class Today {
         body.addView(cols);
     }
 
-    private static String listName(int flag) {
-        return flag == Library.WATCHLIST ? "Watchlist" : flag == Library.LIKED ? "Liked" : flag == Library.WATCHED ? "Watched" : "Disliked";
+    static String listName(int flag) {
+        return flag == Library.WATCHLIST ? "Watchlist" : flag == Library.LIKED ? "Liked" : flag == Library.WATCHED ? "Watched"
+                : flag == Library.DISLIKED ? "Disliked" : "";
     }
 
     /** An empty-state block: a name and a line saying how to fill it. */
@@ -1684,10 +1790,14 @@ final class Today {
     }
 
     /** Remembers where this page is, and starts the next one at its top. */
+    /** How many pages Back can step through. */
+    static final int MOST_BACKS = 20;
+
     private void push() {
         backs.add(new Object[]{new int[]{items.indexOf(page.findFocus()), scroll.getScrollY()}, open, info, infoFailed,
                 detail, detailList, newsOpen, listTitle, listNote, personName, personId, personRole, personInfo, searched,
                 keyOf(page.findFocus()), detailKind});
+        while (backs.size() > MOST_BACKS) backs.remove(0);   // each search then title added one; they held their lists
         place = new int[]{-1, 0};
         placeKey = null;
         // The next page starts clean: a list opened from a title's page is shown instead of that title.
@@ -1722,7 +1832,7 @@ final class Today {
     void openTitleNow(String[] item) {
         if (page == null) {
             forgetKept(MOVIES);
-            show(MOVIES, false);
+            showBare(MOVIES);
         }
         if (page != null) openTitle(item);
     }
@@ -1762,7 +1872,9 @@ final class Today {
     private void mark(int flag) {
         String people = "";
         if (info != null) for (String[] who : info.people) people += (people.isEmpty() ? "" : "|") + who[0];
+        int before = Library.flags(a.prefs(), open[3]);
         Library.toggle(a.prefs(), open, info == null ? "" : info.genreCodes, flag, people, info == null ? 0 : info.minutes);
+        a.notice(markNotice(flag, before, Library.flags(a.prefs(), open[3])));
         // Watched here means watched in IPTV too: the title leaves IPTV's Continue Watching.
         if (flag == Library.WATCHED && open != null && open.length > 3 && (Library.flags(a.prefs(), open[3]) & Library.WATCHED) != 0)
             for (Xtream.Item x : new ArrayList<>(mineList)) IptvStore.forgetTitle(a, x.key());
@@ -1803,6 +1915,7 @@ final class Today {
             into.setImageBitmap(have);
             return;
         }
+        if (stillBad(badPictures, address, System.currentTimeMillis())) return;
         // Already on its way (the page was drawn again meanwhile): the picture goes to every view that asked for it
         // when it comes, instead of being fetched a second time.
         List<java.lang.ref.WeakReference<ImageView>> waiting = loading.get(address);
@@ -1823,7 +1936,10 @@ final class Today {
             final Bitmap got = b;
             a.runOnUiThread(() -> {
                 List<java.lang.ref.WeakReference<ImageView>> to = loading.remove(address);
-                if (got == null) return;
+                if (got == null) {
+                    badPictures.put(address, System.currentTimeMillis() + BAD_PICTURE_MS);
+                    return;
+                }
                 posters.put(address, got);
                 if (to != null) for (java.lang.ref.WeakReference<ImageView> r : to) {
                     ImageView v = r.get();
@@ -1831,6 +1947,22 @@ final class Today {
                 }
             });
         });
+    }
+
+    /**
+     * Addresses that gave no picture lately, and until when they are not asked again (main thread only). Each
+     * redraw of the Daily Brief asked every dead one again, each holding a shared worker up to 18 s.
+     */
+    private static final Map<String, Long> badPictures = new HashMap<>();
+    private static final long BAD_PICTURE_MS = 2 * 60_000L;
+
+    /** True while `address` is among `bad` and its time is not up; a time that is up is forgotten. */
+    static boolean stillBad(Map<String, Long> bad, String address, long now) {
+        Long until = bad.get(address);
+        if (until == null) return false;
+        if (now < until) return true;
+        bad.remove(address);
+        return false;
     }
 
     /** Pictures being fetched now, by address, with the views waiting for each (main thread only). */
@@ -1929,7 +2061,11 @@ final class Today {
         LinearLayout line2 = new LinearLayout(a);
         line2.setGravity(Gravity.CENTER_VERTICAL);
         line2.setPadding(0, px(10), 0, 0);
-        TextView facts = text(Charts.released(item[3], item[1]) + (info != null && info.minutes > 0 ? "   ·   " + info.minutes + " min" : ""), 13, 0xD9FFFFFF);
+        // A series: its seasons and episodes where a film has its length (the length of an episode says little).
+        String length = info == null ? "" : Charts.isSeries(item) ? Charts.seasonWords(info.seasons, info.episodes) : "";
+        if (length.isEmpty() && Charts.isSeries(item)) length = Charts.seasons(item[3]);
+        if (length.isEmpty() && info != null && info.minutes > 0) length = info.minutes + " min";
+        TextView facts = text(Charts.released(item[3], item[1]) + (length.isEmpty() ? "" : "   ·   " + length), 13, 0xD9FFFFFF);
         facts.setSingleLine(true);
         line2.addView(facts);
         String imdb = info != null && !info.imdb.isEmpty() ? info.imdb : item.length > 5 ? item[5] : "";
@@ -1997,13 +2133,14 @@ final class Today {
         }));
         if (!mine.isEmpty() || watch != null) acts.addView(round(Glyph.TRAILER, "Trailer", hint, () -> playTrailer(item)));
         boolean on = (flags & Library.WATCHLIST) != 0;
-        acts.addView(round(on ? Glyph.CHECK : Glyph.PLUS, on ? "On watchlist" : "Watchlist", hint, () -> mark(Library.WATCHLIST)));
+        // Each button says what OK will do now; its icon is filled or ticked while the mark is on.
+        acts.addView(round(on ? Glyph.CHECK : Glyph.PLUS, markLabel(Library.WATCHLIST, on), hint, () -> mark(Library.WATCHLIST)));
         on = (flags & Library.LIKED) != 0;
-        acts.addView(round(on ? Glyph.HEART_FULL : Glyph.HEART, on ? "Liked" : "Like", hint, () -> mark(Library.LIKED)));
+        acts.addView(round(on ? Glyph.HEART_FULL : Glyph.HEART, markLabel(Library.LIKED, on), hint, () -> mark(Library.LIKED)));
         on = (flags & Library.DISLIKED) != 0;
-        acts.addView(round(on ? Glyph.DONE : Glyph.CROSS, on ? "Disliked" : "Dislike", hint, () -> mark(Library.DISLIKED)));
+        acts.addView(round(on ? Glyph.DONE : Glyph.CROSS, markLabel(Library.DISLIKED, on), hint, () -> mark(Library.DISLIKED)));
         on = (flags & Library.WATCHED) != 0;
-        acts.addView(round(on ? Glyph.DONE : Glyph.EYE, on ? "Watched" : "Mark watched", hint, () -> mark(Library.WATCHED)));
+        acts.addView(round(on ? Glyph.DONE : Glyph.EYE, markLabel(Library.WATCHED, on), hint, () -> mark(Library.WATCHED)));
         if (Extras.on(p, "x_similar") && !Charts.kid) acts.addView(round(Glyph.STACK, "More like this", hint, () -> openFetched(-6, "More like " + item[0],
                 "same kind, sharing its genres, on your services", item, info == null ? "" : info.genreCodes)));
 
@@ -2027,6 +2164,8 @@ final class Today {
         }
         rowHeading("Where to Watch");
         LinearLayout offers = sideways();
+        // The selected card grows 5% (about 3 dp a side): room on the left so its rim is not shaved off.
+        offers.setPadding(px(6), offers.getPaddingTop(), offers.getPaddingRight(), offers.getPaddingBottom());
         if (ordered.isEmpty()) {
             TextView none = text("Not on any service here yet.", 13, 0x99FFFFFF);
             none.setPadding(0, px(4), 0, px(8));
@@ -2049,27 +2188,22 @@ final class Today {
                     } : null));
         }
 
-        // What it belongs to (its series, its studios), asked of Wikidata once; shown when it comes, nothing if not.
+        // What it belongs to (its series, its universe, a studio), asked of Wikidata once; shown when it comes,
+        // nothing if not. The page reads: Cast & Crew, Part of, In this series, the universe's row, About.
         final Franchise.Links sets = setsOf(item);
-        final String[] setRow = sets == null ? null : sets.row();
-        final List<String[]> inSeries = setRow == null ? null : Franchise.forViewer(Franchise.knownTitles(setRow[1]), Charts.kid);
-        final boolean seriesShown = inSeries != null && hasOther(inSeries, item[3]);
-        List<String[]> entries = new ArrayList<>();
-        if (sets != null) for (String[] c : sets.all()) {
-            // A child's profile: only a series whose titles for children are shown, and the studios for children.
-            if (Charts.kid && (Franchise.SERIES.equals(c[0]) ? c != setRow || !seriesShown : !familyStudio(c[1]))) continue;
-            entries.add(c);
-        }
+        final List<String[]> inSeries = seriesRow(sets, item), inWide = universeRow(sets, item);
+        final List<String[]> partOf = partOf(sets, item);
+        setsDrawn = setsKey(sets, item);
 
-        // The people in it, as round faces; their portraits come in one request. Then its series and studios.
+        // The people in it, as round faces; their portraits come in one request.
         boolean people = !Charts.kid && !info.people.isEmpty();
-        if (people || !entries.isEmpty()) {
-            rowHeading(people ? "Cast & Crew" : "Collections");
+        if (people) {
+            rowHeading("Cast & Crew");
             final LinearLayout faces = sideways();
             final List<String> ids = new ArrayList<>();
             int n = 0;
             List<String> once = new ArrayList<>();                  // one face per person, even with two roles
-            if (people) for (final String[] who : info.people) {
+            for (final String[] who : info.people) {
                 if (once.contains(who[2])) continue;
                 once.add(who[2]);
                 if (n++ >= 10) break;
@@ -2078,7 +2212,6 @@ final class Today {
                         () -> openPerson(who)));
                 ids.add(who.length > 2 ? who[2] : "");
             }
-            for (String[] c : entries) faces.addView(setFace(c));
             final int mineGen = renderGen;
             if (!ids.isEmpty()) Ui.work(() -> {
                 final Map<String, String> got = Charts.portraits(a.prefs(), ids);
@@ -2093,23 +2226,25 @@ final class Today {
             });
         }
 
-        // The other films (and series) of its series, in release order, this one marked.
-        if (seriesShown) {
-            rowHeading("In this series   \u00B7   " + setRow[2]);
-            int from = items.size();
-            stills(inSeries, "set_row_" + setRow[1], 10);
-            for (int k = from; k < items.size(); k++) {
-                View v = items.get(k);
-                if (v.getTag() instanceof String[] && item[3].equals(((String[]) v.getTag())[3])) markThisOne(v);
-            }
+        // Part of: one line of small capsules for what has no row of its own below (a universe, a character, a studio).
+        if (!partOf.isEmpty()) {
+            rowHeading("Part of");
+            LinearLayout caps = sideways();
+            for (final String[] c : partOf) caps.addView(pill(Franchise.word(c) + ": " + c[2] + followingMark(c) + "  ›", (Runnable) () -> openCollection(c)));
         }
+
+        // The other films (and series) of its series, in release order, this one marked; the heading's capsule opens
+        // the series' own page. Then, when that series is short, the bigger one it is also in.
+        if (inSeries != null) setRow(rowWords(sets.row(), inSeries), sets.row(), inSeries, item);
+        if (inWide != null) setRow("Also in", sets.also(), inWide, item);
 
         // About: the whole story, and the numbers that did not fit above.
         rowHeading("About");
         LinearLayout cards = sideways();
         List<String> plain = new ArrayList<>();
         if (!info.age.isEmpty()) plain.add("Rated " + info.age);
-        if (info.minutes > 0) plain.add(info.minutes + " minutes");
+        if (info.seasons > 0 || info.episodes > 0) plain.add(Charts.seasonWords(info.seasons, info.episodes).replace("   \u00B7   ", ", "));
+        if (info.minutes > 0) plain.add(info.minutes + (Charts.isSeries(item) ? " minutes an episode" : " minutes"));
         if (!item[1].isEmpty()) plain.add("Released " + Charts.released(item[3], item[1]));
         if (!info.imdbVotes.isEmpty()) plain.add("IMDb " + imdb + " from " + info.imdbVotes + " votes");
         if (!info.tmdb.isEmpty()) plain.add("TMDB " + info.tmdb);
@@ -2140,20 +2275,28 @@ final class Today {
      * Wikidata has nothing or cannot be reached: then the page shows nothing of it.
      */
     private Franchise.Links setsOf(final String[] item) {
-        if (info == null || info.imdbId.isEmpty()) return null;
-        final String imdb = info.imdbId;
-        Franchise.Links have = Franchise.knownLinks(imdb);
-        String[] row = have == null ? null : have.row();
-        if (have != null && (row == null || Franchise.knownTitles(row[1]) != null)) return have;
-        if (!setsAsked.add(item[3])) return have;                // already being asked (or failed) this visit
+        if (info == null) return null;
+        final String key = Franchise.linksKey(info.imdbId, item[3]);
+        Franchise.Links have = Franchise.knownLinks(key);
+        if (have != null && complete(have, item)) return have;
+        if (setsWaiting.contains(item[3])) return null;            // on its way: drawn once, when it comes
+        if (!setsAsked.add(item[3])) return have;                // already asked (and failed) this visit
+        setsWaiting.add(item[3]);
         final SharedPreferences p = a.prefs();
+        final String imdb = info.imdbId, tmdb = info.tmdbId, name = item[0];
+        final boolean show = Charts.isSeries(item);
         Ui.work(() -> {
-            final Franchise.Links got = Franchise.linksFor(p, imdb);
+            final Franchise.Links got = Franchise.linksFor(p, key, imdb, tmdb, name, show);
             String[] r = got == null ? null : got.row();
             if (r != null) Franchise.titlesOf(p, r);
+            // The bigger one's titles too, when they will be shown (beside a short series): one more question at most.
+            if (got != null && got.also() != null && wideWanted(seriesRow(got, item))) Franchise.titlesOf(p, got.also());
             a.runOnUiThread(() -> {
+                setsWaiting.remove(item[3]);
                 if (page == null || open == null || !open[3].equals(item[3])) return;
-                if (got == null || got.all().isEmpty()) return;       // nothing to add: no redraw
+                // Nothing new to show (nothing found, or only what a child's profile leaves out): no redraw, which
+                // would rebuild the whole page and fetch its pictures again for nothing.
+                if (got == null || got.all().isEmpty() || setsKey(got, item).equals(setsDrawn)) return;
                 render();
                 // The redraw leaves the picture behind the page undimmed; dim it again for where the page is now.
                 scroll.post(() -> {
@@ -2161,7 +2304,109 @@ final class Today {
                 });
             });
         });
-        return have;
+        return null;
+    }
+
+    /** The titles being asked about now (main thread only). */
+    private final java.util.Set<String> setsWaiting = new java.util.HashSet<>();
+
+    /** True when everything the page shows of `have` is known: its series' titles, and the bigger one's if wanted. */
+    private static boolean complete(Franchise.Links have, String[] item) {
+        String[] row = have.row(), wide = have.also();
+        if (row != null && Franchise.knownTitles(row[1]) == null) return false;
+        return wide == null || !wideWanted(seriesRow(have, item)) || Franchise.knownTitles(wide[1]) != null;
+    }
+
+    /** What of its series and studios the title's page showed when last drawn (see setsKey). */
+    private String setsDrawn = "";
+
+    /** The titles of collection `c` that a row on the title's page shows, or null when that row is not shown. */
+    private static List<String[]> rowOf(String[] c, String[] item) {
+        List<String[]> in = c == null ? null : Franchise.forViewer(Franchise.knownTitles(c[1]), Charts.kid);
+        return in != null && hasOther(in, item[3]) ? in : null;
+    }
+
+    /** The titles of the title's own series that its page shows, or null when that row is not shown. */
+    private static List<String[]> seriesRow(Franchise.Links sets, String[] item) {
+        return sets == null ? null : rowOf(sets.row(), item);
+    }
+
+    /** The bigger collection's titles, shown as a second row only when the series row is short (or missing). */
+    private static List<String[]> universeRow(Franchise.Links sets, String[] item) {
+        if (sets == null || sets.also() == null) return null;
+        return wideWanted(seriesRow(sets, item)) ? rowOf(sets.also(), item) : null;
+    }
+
+    /** "In this universe" for a franchise or a row that mixes films and series (spin-offs), else "In this series". */
+    static String rowWords(String[] c, List<String[]> titles) {
+        boolean films = false, shows = false;
+        for (String[] t : titles) if (t[3].startsWith("ts")) shows = true; else films = true;
+        return "Universe".equals(Franchise.word(c)) || films && shows ? "In this universe" : "In this series";
+    }
+
+    /** A second row is shown only beside a series of fewer than four titles: the page stays short. */
+    static boolean wideWanted(List<String[]> inSeries) {
+        return inSeries == null || inSeries.size() < 4;
+    }
+
+    /**
+     * The "Part of" capsules, three at most: the series and the universe when they have no row of their own, a
+     * character or work several titles share, one studio. A child's profile: only the studios for children.
+     */
+    private static List<String[]> partOf(Franchise.Links sets, String[] item) {
+        List<String[]> out = new ArrayList<>();
+        if (sets == null) return out;
+        if (!Charts.kid) {
+            if (sets.row() != null && seriesRow(sets, item) == null) out.add(sets.row());
+            // The universe, unless it has the series' own name (John Wick in John Wick): it would read twice.
+            String[] row = sets.row(), wide = sets.also();
+            if (wide != null && universeRow(sets, item) == null && (row == null || !Franchise.plain(row[2]).equals(Franchise.plain(wide[2])))) out.add(wide);
+            if (sets.extra != null) out.add(sets.extra);
+        }
+        boolean studio = false;
+        for (String[] st : sets.studios) {
+            if (Charts.kid && !familyStudio(st[1])) continue;
+            out.add(st);
+            studio = true;
+            break;
+        }
+        while (out.size() > 3) out.remove(studio ? out.size() - 2 : out.size() - 1);   // the studio stays
+        return out;
+    }
+
+    /** Everything of the series and studios the page would show, in a few words: equal means no redraw is needed. */
+    private static String setsKey(Franchise.Links sets, String[] item) {
+        StringBuilder k = new StringBuilder();
+        for (String[] c : partOf(sets, item)) k.append(c[1]).append(',');
+        for (List<String[]> in : java.util.Arrays.asList(seriesRow(sets, item), universeRow(sets, item))) {
+            k.append(';');
+            if (in != null) for (String[] t : in) k.append('|').append(t[3]);
+        }
+        return k.toString();
+    }
+
+    /** "  ·  Following" when the viewer follows collection `c`. */
+    private String followingMark(String[] c) {
+        return Franchise.follows(a.prefs(), c[1]) ? "  ·  Following" : "";
+    }
+
+    /** A row of a collection's titles on a title's page, under a heading whose capsule opens the collection. */
+    private void setRow(String words, final String[] c, List<String[]> titles, String[] item) {
+        LinearLayout line = new LinearLayout(a);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.setPadding(0, px(18), 0, px(6));
+        TextView h = text(words, 17, 0xD9FFFFFF);
+        h.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        h.setPadding(px(2), 0, px(12), 0);
+        line.addView(h);
+        line.addView(pill(c[2] + followingMark(c) + "  ›", (Runnable) () -> openCollection(c, item)));
+        body.addView(line);
+        int from = items.size();
+        stills(titles, "set_row_" + c[1], 10);
+        for (int k = from; k < items.size(); k++) {
+            View v = items.get(k);
+            if (v.getTag() instanceof String[] && item[3].equals(((String[]) v.getTag())[3])) markThisOne(v);
+        }
     }
 
     /** True when `titles` has one other than `id`. */
@@ -2177,20 +2422,7 @@ final class Today {
 
     /** "Series" or "Studio": what a collection is, in words. */
     private static String kindWord(String[] c) {
-        return Franchise.STUDIO.equals(c[0]) ? "Studio" : "Series";
-    }
-
-    /** A series or studio beside the cast: a round face with its mark in place of a portrait, its name, its kind. */
-    private View setFace(final String[] c) {
-        View v = face(c[2], kindWord(c) + (Franchise.follows(a.prefs(), c[1]) ? "  \u00B7  Following" : ""), () -> openCollection(c));
-        View ring = ((ViewGroup) v).getChildAt(0);
-        if (ring instanceof FrameLayout && ((FrameLayout) ring).getChildAt(0) instanceof TextView) {
-            ((TextView) ((FrameLayout) ring).getChildAt(0)).setText("");
-            ImageView mark = new ImageView(a);
-            mark.setImageDrawable(new Glyph(Franchise.STUDIO.equals(c[0]) ? Glyph.FILM : Glyph.STACK, 0xE6FFFFFF));
-            ((FrameLayout) ring).addView(mark, new FrameLayout.LayoutParams(px(28), px(28), Gravity.CENTER));
-        }
-        return v;
+        return Franchise.word(c);
     }
 
     /** The title whose page this is, in its own series row: marked "This one", and OK on it does nothing. */
@@ -2213,7 +2445,7 @@ final class Today {
     void openCollectionNow(String[] c) {
         if (page == null) {
             forgetKept(MOVIES);
-            show(MOVIES, false);
+            showBare(MOVIES);
         }
         if (page != null) openCollection(c);
     }
@@ -2223,11 +2455,28 @@ final class Today {
      * in personName, personId, personRole), so Back and the kept place work as for a person's page.
      */
     private void openCollection(final String[] c) {
+        openCollection(c, null, null);
+    }
+
+    /**
+     * From a title's series row: when the series is part of a bigger one (The Dark Knight Trilogy, of Batman), the
+     * bigger one's page opens with this series first and the rest in its own groups.
+     */
+    private void openCollection(final String[] c, String[] item) {
+        Franchise.Links sets = item == null || info == null ? null : Franchise.knownLinks(Franchise.linksKey(info.imdbId, item[3]));
+        String[] wide = sets == null ? null : sets.also();
+        if (wide != null && sets.row() != null && sets.row()[1].equals(c[1])) openCollection(wide, c, Franchise.knownTitles(c[1]));
+        else openCollection(c, null, null);
+    }
+
+    /** Opens collection `c`'s page; `lead` (a series in it, with its titles) is shown first when not null. */
+    private void openCollection(final String[] c, String[] lead, List<String[]> leadTitles) {
         push();
         personName = c[2];
         personId = c[1];
         personRole = c[0];
-        personInfo = null;
+        // The series shown first rides in the person's fields, which Back and the kept place carry: {kind, id, name}.
+        personInfo = lead == null || leadTitles == null ? null : new String[]{lead[0], lead[1], lead[2], ""};
         final int[] asked = {COLLECTION, 0};
         detail = asked;
         detailKind = 0;
@@ -2258,7 +2507,7 @@ final class Today {
         body.addView(name);
         int films = 0, shows = 0;
         if (detailList != null) for (String[] t : detailList) if (Charts.isSeries(t)) shows++; else films++;
-        String facts = (studio ? "Studio   \u00B7   newest first" : "Series   \u00B7   in release order")
+        String facts = (studio ? "Studio   \u00B7   newest first" : kindWord(c) + "   \u00B7   in release order")
                 + (detailList == null ? "" : "   \u00B7   " + films + (films == 1 ? " film" : " films") + (shows > 0 ? ", " + shows + " series" : ""));
         TextView meta = text(facts, 13, 0xCCFFFFFF);
         meta.setPadding(px(2), px(4), 0, 0);
@@ -2282,8 +2531,21 @@ final class Today {
             body.addView(wait);
             return;
         }
-        heading(studio ? "NEWEST FIRST" : "IN RELEASE ORDER", detailList.size() + (detailList.size() == 1 ? " title" : " titles"), null);
-        stills(detailList, "set_" + c[1], Franchise.MOST);
+        if (studio) {
+            heading("NEWEST FIRST", detailList.size() + (detailList.size() == 1 ? " title" : " titles"), null);
+            stills(detailList, "set_" + c[1], Franchise.MOST);
+            return;
+        }
+        // In sections: the series it was opened from, then each series inside it, then the rest; release order in each.
+        String[] lead = personInfo;
+        List<String[]> leadTitles = lead == null ? null : Franchise.forViewer(Franchise.knownTitles(lead[1]), Charts.kid);
+        List<Object[]> parts = Franchise.sections(detailList, lead, leadTitles, "Other films and series");
+        for (int k = 0; k < parts.size(); k++) {
+            @SuppressWarnings("unchecked") List<String[]> some = (List<String[]>) parts.get(k)[1];
+            String words = (String) parts.get(k)[0];
+            heading(words.isEmpty() ? "IN RELEASE ORDER" : words.toUpperCase(Locale.US), some.size() + (some.size() == 1 ? " title" : " titles"), null);
+            stills(some, "set_" + c[1] + "_" + k, parts.size() == 1 ? Franchise.MOST : 10);
+        }
     }
 
     /** A row that scrolls sideways inside the page; returns the row to put things in. */
@@ -3495,11 +3757,16 @@ final class Today {
     private void playVideo(final String words, String what) {
         if (status != null) status.setText("Finding " + what + "\u2026");
         final int asked = ++videoAsk;
+        final String[] onTitle = open;
+        final int[] onList = detail;
         Ui.work(() -> {
             final String address = Charts.youtube(words);
             a.runOnUiThread(() -> {
                 showStatus();
                 if (page == null || asked != videoAsk) return;
+                // Not over something started meanwhile ("Play on IPTV", an app) or another page: YouTube used to
+                // open on top of the IPTV film just started, which then stopped.
+                if (!MainActivity.resumed || open != onTitle || detail != onList) return;
                 stayOpen = true;                     // come back to this list after the trailer
                 if (!Charts.openYouTube(a, address)) {
                     stayOpen = false;
@@ -4273,6 +4540,230 @@ final class Today {
         chance.setSingleLine(true);
         cell.addView(chance);
         return cell;
+    }
+
+    // ---- what OK and Menu do to a title, in words ----------------------------------------------------------
+
+    /** What pressing a mark's button does now, said plainly: "Add to watchlist" or "Remove from watchlist". */
+    static String markLabel(int flag, boolean on) {
+        switch (flag) {
+            case Library.WATCHLIST:
+                return on ? "Remove from watchlist" : "Add to watchlist";
+            case Library.LIKED:
+                return on ? "Unlike" : "Like";
+            case Library.DISLIKED:
+                return on ? "Undo dislike" : "Dislike";
+            default:
+                return on ? "Mark unwatched" : "Mark watched";
+        }
+    }
+
+    /**
+     * What a mark did, for the notice: "Added to your watchlist", "Liked  ·  marked watched" (a like or dislike
+     * marks a title watched too, see Library.marked), "Unliked" (it stays watched).
+     */
+    static String markNotice(int flag, int before, int after) {
+        boolean on = (after & flag) != 0;
+        String said;
+        switch (flag) {
+            case Library.WATCHLIST:
+                said = on ? "Added to your watchlist" : "Removed from your watchlist";
+                break;
+            case Library.LIKED:
+                said = on ? "Liked" : "Unliked";
+                break;
+            case Library.DISLIKED:
+                said = on ? "Disliked" : "Dislike undone";
+                break;
+            default:
+                return on ? "Marked watched" : "Marked unwatched";
+        }
+        if (flag != Library.WATCHED && (before & Library.WATCHED) == 0 && (after & Library.WATCHED) != 0) said += "  ·  marked watched";
+        if (flag == Library.LIKED && on && (before & Library.DISLIKED) != 0) said += "  ·  dislike undone";
+        if (flag == Library.DISLIKED && on && (before & Library.LIKED) != 0) said += "  ·  like taken away";
+        return said;
+    }
+
+    /**
+     * The marks the quick menu offers, in order: on one of the viewer's own lists (`listFlag`), its own "Remove
+     * from ..." first; then the watchlist, like, dislike and watched, each once.
+     */
+    static List<Integer> markOrder(int listFlag) {
+        List<Integer> out = new ArrayList<>();
+        if (listFlag != 0) out.add(listFlag);
+        for (int f : new int[]{Library.WATCHLIST, Library.LIKED, Library.DISLIKED, Library.WATCHED}) if (f != listFlag) out.add(f);
+        return out;
+    }
+
+    /** A quick menu's row words for mark `flag`, given the title's marks: on its own list page it says "Remove from Liked". */
+    static String quickWords(int flag, int flags, int listFlag) {
+        boolean on = (flags & flag) != 0;
+        if (flag == listFlag && on) return "Remove from " + listName(flag);
+        return markLabel(flag, on);
+    }
+
+    // ---- the quick menu: Menu on a picture ------------------------------------------------------------------
+
+    /** The menu over the page or the search, or null; its rows, what each does, and the row lit. */
+    private FrameLayout quick;
+    private final List<View> quickRows = new ArrayList<>();
+    private final List<Runnable> quickRuns = new ArrayList<>();
+    private int quickAt;
+    /** Opened on a Menu press whose release is still to come: that release must not close it. */
+    private boolean quickFresh;
+
+    boolean quickOpen() {
+        return quick != null;
+    }
+
+    /**
+     * Menu on a title's picture (on any page here, or a result in the search): a small menu of what can be done
+     * to it without opening it, each worded for its state now. Up and Down move, OK chooses, Back or Menu closes;
+     * the selector stays on the picture under it all along (the menu draws its own light, and takes no focus).
+     */
+    void quickMenu(final String[] t, final Runnable changed) {
+        if (quick != null || t == null || t.length < 5) return;
+        final SharedPreferences p = a.prefs();
+        final int flags = Library.flags(p, t[3]);
+        final int listFlag = page != null && detail != null && detail[0] == -1 && open == null ? detail[1] : 0;
+        quick = new FrameLayout(a);
+        quick.setBackgroundColor(0x66050608);
+        quick.setClickable(true);
+        quickRows.clear();
+        quickRuns.clear();
+        LinearLayout pane = new LinearLayout(a);
+        pane.setOrientation(LinearLayout.VERTICAL);
+        android.graphics.drawable.GradientDrawable veil = new android.graphics.drawable.GradientDrawable();
+        veil.setCornerRadius(px(24));
+        veil.setColor(0x660B0C12);
+        pane.setBackground(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{Frost.panel(pane, px(24)), veil}));
+        pane.setPadding(px(12), px(14), px(12), px(12));
+        TextView name = text(t[0] + (t[1].isEmpty() ? "" : "   ·   " + t[1]), 15, 0xFFFFFFFF);
+        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setPadding(px(14), 0, px(14), px(8));
+        pane.addView(name);
+        // Play first, when it can play here: on IPTV, or the service its page found (that title's page is open).
+        final List<Xtream.Item> mine = Xtream.matches(a, t[0], t[1], t[3].startsWith("ts"));
+        if (!mine.isEmpty()) quickRow(pane, "Play on IPTV", () -> {
+            stayOpen = page != null;
+            a.startActivity(new android.content.Intent(a, IptvActivity.class).putExtra("item", mine.get(0).key()));
+        });
+        for (final int f : markOrder(listFlag)) {
+            quickRow(pane, quickWords(f, flags, listFlag), () -> {
+                int before = Library.flags(p, t[3]);
+                Library.toggle(p, t, "", f);
+                int after = Library.flags(p, t[3]);
+                if (f == Library.WATCHED && (after & Library.WATCHED) != 0)
+                    for (Xtream.Item x : mine) IptvStore.forgetTitle(a, x.key());
+                Charts.refreshPicks(a);
+                a.notice(markNotice(f, before, after));
+                if (changed != null) changed.run();
+            });
+        }
+        if (Extras.on(p, "x_similar") && !Charts.kid && page != null) quickRow(pane, "More like this", () -> moreLike(t));
+        quickRow(pane, "Open its page", () -> {
+            if (overlayUp()) a.search.close();
+            openTitleNow(t);
+        });
+        TextView hint = text("OK chooses   ·   Back closes", 11, 0x99FFFFFF);
+        hint.setPadding(px(14), px(8), px(14), 0);
+        pane.addView(hint);
+        FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(px(380), -2, Gravity.CENTER);
+        quick.addView(pane, pl);
+        quick.setTag(R.id.label, UiAudit.PANE);
+        ((ViewGroup) a.findViewById(android.R.id.content)).addView(quick, new FrameLayout.LayoutParams(-1, -1));
+        quickAt = 0;
+        quickFresh = page != null && !overlayUp();        // the search opens it on the release, the page on the press
+        lightQuick();
+    }
+
+    private void quickRow(LinearLayout pane, String words, Runnable run) {
+        TextView r = text(words, 16, 0xE6FFFFFF);
+        r.setSingleLine(true);
+        r.setPadding(px(14), px(9), px(14), px(9));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = px(2);
+        pane.addView(r, lp);
+        quickRows.add(r);
+        quickRuns.add(run);
+    }
+
+    private void lightQuick() {
+        for (int i = 0; i < quickRows.size(); i++) {
+            View r = quickRows.get(i);
+            r.setBackground(i == quickAt ? Frost.glass(r, px(14), true, 0xFFFFFFFF) : null);
+            ((TextView) r).setTextColor(i == quickAt ? 0xFFFFFFFF : 0xCCFFFFFF);
+        }
+    }
+
+    private void closeQuick() {
+        if (quick == null) return;
+        ViewGroup parent = (ViewGroup) quick.getParent();
+        if (parent != null) parent.removeView(quick);
+        quick = null;
+        quickRows.clear();
+        quickRuns.clear();
+    }
+
+    /** Keys while the quick menu is up: all of them stop here. */
+    boolean quickKey(KeyEvent e) {
+        int k = e.getKeyCode();
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (down) quickFresh = false;
+        else if (quickFresh && k == KeyEvent.KEYCODE_MENU) {
+            quickFresh = false;                      // the release of the press that opened it
+            return true;
+        }
+        if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_MENU) {
+            if (!down) closeQuick();               // on the release: the press must not reach what is under it
+            return true;
+        }
+        if (!down) return true;
+        if (k == KeyEvent.KEYCODE_DPAD_UP && quickAt > 0) quickAt--;
+        else if (k == KeyEvent.KEYCODE_DPAD_DOWN && quickAt < quickRows.size() - 1) quickAt++;
+        else if ((k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) && e.getRepeatCount() == 0) {
+            Runnable r = quickAt < quickRuns.size() ? quickRuns.get(quickAt) : null;
+            closeQuick();
+            if (r != null) r.run();
+            return true;
+        }
+        lightQuick();
+        return true;
+    }
+
+    /** "More like this" for a title whose genres may not be known yet: they are asked first, then the list opens. */
+    private void moreLike(final String[] t) {
+        if (open != null && open[3].equals(t[3]) && info != null) {
+            openFetched(-6, "More like " + t[0], "same kind, sharing its genres, on your services", t, info.genreCodes);
+            return;
+        }
+        a.notice("Finding titles like " + t[0] + "…");
+        Ui.work(() -> {
+            String genres = "";
+            try {
+                genres = Charts.info(t).genreCodes;
+            } catch (Exception e) {
+                Log.w(TAG, "genres failed: " + e.getClass().getSimpleName());
+            }
+            final String g = genres;
+            a.runOnUiThread(() -> {
+                if (page == null) return;
+                openFetched(-6, "More like " + t[0], "same kind, sharing its genres, on your services", t, g);
+            });
+        });
+    }
+
+    /** The header's Menu hint says what Menu does on what is selected: more actions on a picture. */
+    private TextView menuHint;
+    private boolean hintWatching;
+
+    private void hintMenu(View now) {
+        if (menuHint == null || page == null) return;
+        boolean picture = now != null && now.getTag() instanceof String[] && menuOn.get(now) == null;
+        String want = picture ? "More actions" : "Customize";
+        if (!want.contentEquals(menuHint.getText())) menuHint.setText(want);
     }
 
     private View keyHint(int glyph, String what) {
