@@ -151,6 +151,8 @@ final class YoursData {
         int[] values, colors;
         String[] labels;
         String[] item;
+        /** For the genre card: how many titles `values` count in (its legend says the share of those), or 0. */
+        int of;
     }
 
     static final class Data {
@@ -690,14 +692,24 @@ final class YoursData {
                 + (m[0] > 0 && m[1] > 0 ? ", " : "") + (m[1] > 0 ? "IPTV by where you stopped (" + Math.round(m[1] / 60.0) + " h)" : "") + ".";
     }
 
+    /** `n` of `of` as a whole percent (0 when there is nothing to count). */
+    static int percentOf(int n, int of) {
+        return of <= 0 ? 0 : Math.round(n * 100f / of);
+    }
+
     private static void genreCard(List<Card> out, Map<String, Integer> genres, int titles, boolean kid) {
         List<String> top = Taste.top(genres, 5);
         if (top.isEmpty()) return;
         String g = top.get(0);
         Card c = card(out, "Genre", kid ? "YOUR FAVOURITE KIND" : "YOUR GENRE", Taste.genreColor(g));
         c.big = Taste.genreName(g);
+        // The line and the legend under the bar both count titles (57% of them are dramas): the legend used to give
+        // each genre's share of all the genre tags (25%), which read as contradicting "49 of your 86 titles".
         c.line = kid ? genres.get(g) + " of your shows were " + Taste.genreName(g) + "!"
-                : genres.get(g) + " of your " + titles + " titles" + (top.size() > 2 ? ". Then " + Taste.genreName(top.get(1)) + " and " + Taste.genreName(top.get(2)) + "." : ".");
+                : "In " + genres.get(g) + " of your " + titles + " titles (" + percentOf(genres.get(g), titles) + "%)"
+                + (top.size() > 2 ? ". Then " + Taste.genreName(top.get(1)) + " and " + Taste.genreName(top.get(2)) + "." : ".");
+        if (!kid) c.foot = "Share of your titles in each genre: a title with several genres counts in each.";
+        c.of = titles;
         c.chart = "genres";
         c.values = new int[top.size()];
         c.colors = new int[top.size()];

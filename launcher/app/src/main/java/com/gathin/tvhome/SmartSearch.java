@@ -537,7 +537,10 @@ final class SmartSearch {
         if (f.family) n.add("rated for all ages");
         if (f.imdbMin > 0) n.add("IMDb " + score(f.imdbMin) + "+");
         if (f.tomatoMin > 0) n.add("Rotten Tomatoes " + f.tomatoMin + "%+");
-        if (!f.services.isEmpty()) n.add(f.services.contains(MINE) ? "on your services" : "on " + orList(new ArrayList<>(f.services)));
+        // A service named as well as "my services" is the one asked for (see args).
+        List<String> named = new ArrayList<>(f.services);
+        named.remove(MINE);
+        if (!f.services.isEmpty()) n.add(named.isEmpty() ? "on your services" : "on " + orList(named));
         if (f.awards) n.add("no awards data, so the most acclaimed");
         return joinDots(n);
     }
@@ -591,12 +594,14 @@ final class SmartSearch {
     static String args(Filter f, int c, boolean kid) {
         StringBuilder q = new StringBuilder();
         q.append("sortBy: ").append(f.sort.equals(TOMATO) ? IMDB : f.sort).append(", filter: {");
-        if (f.services.contains(MINE)) q.append("%P ");
         List<String> codes = new ArrayList<>();
         for (String name : f.services) {
             String code = serviceCode(c, name);
             if (code != null && !codes.contains(code)) codes.add(code);
         }
+        // "On my services" stands for the viewer's own packages (%P); a service named as well is the narrower ask,
+        // and the two together made the list's request say "packages" twice, which the server refused.
+        if (codes.isEmpty() && f.services.contains(MINE)) q.append("%P ");
         if (!codes.isEmpty()) q.append("packages: ").append(quoted(codes)).append(", ");
         if (f.types != BOTH) q.append("objectTypes: [").append(f.types == FILMS ? "MOVIE" : "SHOW").append("], ");
         if (!f.genres.isEmpty()) q.append("genres: ").append(quoted(new ArrayList<>(f.genres))).append(", ");

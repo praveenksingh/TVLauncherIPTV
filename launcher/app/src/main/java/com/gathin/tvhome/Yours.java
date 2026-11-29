@@ -144,6 +144,11 @@ final class Yours {
         return data;
     }
 
+    /** The numbers for the active profile as last worked out, or null; starts no working out (see get). */
+    static synchronized YoursData.Data known(MainActivity a) {
+        return Profiles.current(a)[0].equals(dataWho) ? data : null;
+    }
+
     /** Forgets everything kept (lists replaced by an import or a move). */
     static synchronized void reset() {
         data = null;
@@ -256,13 +261,21 @@ final class Yours {
         return e;
     }
 
+    /**
+     * Held while badges_got is read and written: two marks made quickly run two background passes, and both read
+     * the old list before either wrote, so the same badge was announced twice.
+     */
+    private static final Object BADGES_TOLD = new Object();
+
     /** Badges earned since last told, as words for a notice ("Genre Hopper  and 1 more"), or null. */
     static String newBadges(SharedPreferences p, YoursData.Data d) {
         if (d == null) return null;
-        String[] got = YoursData.newBadges(d.badges, p.getString("badges_got", ""));
-        if (got == null) return null;
-        p.edit().putString("badges_got", got[0]).apply();
-        return got[1];
+        synchronized (BADGES_TOLD) {
+            String[] got = YoursData.newBadges(d.badges, p.getString("badges_got", ""));
+            if (got == null) return null;
+            p.edit().putString("badges_got", got[0]).apply();      // apply() changes the in-memory copy at once
+            return got[1];
+        }
     }
 
     /** The words on Encore's one "You" button: "You", with the badge count once any are earned. */
@@ -345,8 +358,11 @@ final class Yours {
         return row;
     }
 
-    /** The genre balance: one capsule cut into each genre's share, in its colour, with names and shares under it. */
-    private static View balance(Context c, List<YoursData.Slice> slices, boolean animate) {
+    /**
+     * The genre balance: one capsule cut into each genre's share, in its colour, with names and shares under it.
+     * With `of` (a number of titles) the legend says the share of those titles each genre is in instead.
+     */
+    private static View balance(Context c, List<YoursData.Slice> slices, boolean animate, int of) {
         LinearLayout col = new LinearLayout(c);
         col.setOrientation(LinearLayout.VERTICAL);
         int n = slices.size();
@@ -364,7 +380,8 @@ final class Yours {
         for (int i = 0; i < n; i++) {
             TextView dot = text(c, "● ", 12, colors[i]);
             legend.addView(dot);
-            TextView t = text(c, names[i] + "  " + Math.round(shares[i] * 100) + "%", 12, 0xD9FFFFFF);
+            int pct = of > 0 ? YoursData.percentOf(slices.get(i).weight, of) : Math.round(shares[i] * 100);
+            TextView t = text(c, names[i] + "  " + pct + "%", 12, 0xD9FFFFFF);
             t.setPadding(0, 0, px(c, 18), 0);
             t.setSingleLine(true);
             legend.addView(t);
@@ -409,12 +426,14 @@ final class Yours {
         say.setLineSpacing(0f, 1.1f);
         hero.addView(say);
         if (!d.genres.isEmpty()) {
-            View bal = balance(a, d.genres, true);
+            View bal = balance(a, d.genres, true, 0);
             bal.setPadding(0, px(a, 18), 0, 0);
             hero.addView(bal);
         }
         if (!d.basis.isEmpty()) {
-            TextView basis = text(a, d.basis, 11, 0x80FFFFFF);
+            // The bar here weighs the taste (a like counts most), not the share of titles that Year in review gives:
+            // said, so the two pages' percentages do not read as contradicting each other.
+            TextView basis = text(a, d.basis + (d.genres.isEmpty() ? "" : "  \u00B7  the bar is your taste: likes count most"), 11, 0x80FFFFFF);
             basis.setPadding(0, px(a, 12), 0, 0);
             hero.addView(basis);
         }
@@ -682,7 +701,7 @@ final class Yours {
             for (int v : card.values) total += v;
             for (int i = 0; i < card.values.length; i++)
                 s.add(new YoursData.Slice("", card.labels[i], card.colors[i], card.values[i], card.values[i] / (float) Math.max(1, total)));
-            View bal = balance(c, s, slide);
+            View bal = balance(c, s, slide, card.of);
             bal.setPadding(0, px(c, 22), px(c, 40), 0);
             col.addView(bal);
         }
