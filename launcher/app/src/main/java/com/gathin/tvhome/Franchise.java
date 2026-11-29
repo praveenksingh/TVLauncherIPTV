@@ -710,7 +710,22 @@ final class Franchise {
     /** A collection's titles if known now (no network), else null. */
     static synchronized List<String[]> knownTitles(String id) {
         Object[] t = titles.get(id);
-        return t == null || System.currentTimeMillis() - (Long) t[1] > MAX_AGE_MS ? null : (List<String[]>) t[0];
+        if (t == null) return null;
+        List<String[]> got = (List<String[]>) t[0];
+        return System.currentTimeMillis() - (Long) t[1] > maxAge(id, got.size()) ? null : got;
+    }
+
+    /** How long a list one title long is trusted: a catalogue lookup that half failed must not hide a row for weeks. */
+    static final long THIN_AGE_MS = 3600_000;
+
+    /**
+     * How long a collection's titles are kept. A Wikidata collection found with fewer than two titles in the
+     * catalogue is asked again after an hour: when the catalogue's answer came back short (busy, or cut), the
+     * title page's "In this universe" row (Breaking Bad's) stayed hidden for the two weeks such a list was kept.
+     * The catalogue's own series (jw:) are made only from titles it gave, so they keep the full time.
+     */
+    static long maxAge(String id, int size) {
+        return size < 2 && !id.startsWith("jw:") ? THIN_AGE_MS : MAX_AGE_MS;
     }
 
     private static synchronized boolean recentlyFailed(String key) {

@@ -629,7 +629,7 @@ public class IptvActivity extends Activity {
                         for (Sports.Game g : games) {
                             // Also a game past its listed start but not begun yet (a late kick-off), so its start is told;
                             // and one on whose score is stale (ESPN not answering): asked again soon, not in five minutes.
-                            if (g.playing() || Sports.aboutToStart(g.state, g.start, System.currentTimeMillis())) next[0] = 60_000L;
+                            if (g.playing() || Sports.aboutToStart(g, System.currentTimeMillis())) next[0] = 60_000L;
                             // A game that was tracked stays watched until its end, so its Final is told.
                             if (!tracked.contains(g.id) && !(g.done() && alertSeen.containsKey(g.id))) {
                                 alertSeen.remove(g.id);
@@ -4704,6 +4704,13 @@ public class IptvActivity extends Activity {
         int after = Library.flags(p, m[3]);
         boolean left = flag == Library.WATCHED && (after & Library.WATCHED) != 0 && IptvStore.forgetTitle(this, x.key());
         notice(IptvStore.markNotice(flag, before, after, left));
+        afterMark(p);
+    }
+
+    /** After a mark here: any badge it earned is told on this screen, and Encore's You count is asked again. */
+    private void afterMark(SharedPreferences p) {
+        Yours.markedElsewhere();
+        if (Extras.on(p, "x_badges")) Yours.tellNewBadges(this, p, this::notice);
     }
 
     /** Plays a series from the quick menu: its episodes are fetched, then the one to watch next plays. */
@@ -5714,6 +5721,7 @@ public class IptvActivity extends Activity {
             int after = Library.flags(p, m[3]);
             boolean gone = flag == Library.WATCHED && (after & Library.WATCHED) != 0 && IptvStore.forgetTitle(this, x.key());
             notice(IptvStore.markNotice(flag, before, after, gone));
+            afterMark(p);
             relabel.run();
         };
         saved[0] = roundButton(Glyph.PLUS, "", null, () -> markIt.accept(Library.WATCHLIST));
@@ -5837,8 +5845,7 @@ public class IptvActivity extends Activity {
                     if (shown.contains(id)) continue;
                     shown.add(id);
                     if (n++ >= 12) break;
-                    faces.addView(personCircle(who[0], "Director".equals(who[1]) ? "Director" : "", () -> startActivity(new Intent(this, MainActivity.class)
-                            .putExtra("open_person", who).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))));
+                    faces.addView(personCircle(who[0], "Director".equals(who[1]) ? "Director" : "", () -> startActivity(MainActivity.personIntent(this, who))));
                 }
                 peopleBlock.addView(hs);
                 head(h, hs);

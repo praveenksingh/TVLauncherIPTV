@@ -1188,6 +1188,10 @@ final class Today {
         boolean badges = Extras.on(a.prefs(), "x_badges");
         // When they arrive the You page is drawn again too, if it was opened meanwhile: its own ask found this one
         // under way and started none, so only this one tells (it stayed on "Adding up your marks…").
+        if (youAskedMarks != Yours.marksElsewhere()) {
+            youAskedMarks = Yours.marksElsewhere();
+            youAsked = false;
+        }
         YoursData.Data d = !badges ? null : youAsked ? Yours.known(a) : Yours.get(a, () -> {
             youWords();
             yoursHost.redraw();
@@ -1501,6 +1505,8 @@ final class Today {
     /** The top line's "You" button, and whether its numbers were asked for on this visit (see topLine). */
     private TextView youPill;
     private boolean youAsked;
+    /** Yours.marksElsewhere() when the You count was last asked for: a mark in the IPTV player asks again. */
+    private int youAskedMarks;
 
     /** The numbers behind "You" arrived: its words change in place (nothing else is redrawn). */
     private void youWords() {
@@ -2818,7 +2824,7 @@ final class Today {
      * drawn again once, only when they changed.
      */
     private void threadsRow(int liked) {
-        List<Connections.Connection> t = Connections.knownThreads();
+        List<Connections.Connection> t = Connections.knownThreads(a.prefs());   // this profile's own, or none
         threadsDrawn = threadWords(t);
         if (liked >= 3 && System.currentTimeMillis() - threadsAskedAt > 10 * 60_000) {
             threadsAskedAt = System.currentTimeMillis();
@@ -3844,7 +3850,7 @@ final class Today {
                 a.notice("You follow " + Charts.MAX_FOLLOWED + " people, the most. Unfollow someone first.");
                 return;
             }
-            Charts.toggleFollow(p, personName, personId);
+            Charts.toggleFollow(p, personName, personId, followRole(p));
             Charts.refreshPeople(a);
             render();
         }));
@@ -3943,7 +3949,7 @@ final class Today {
         };
         show.run();
         menuOn.put(v, () -> {
-            Boolean on = switchFollow(name, id, set);
+            Boolean on = switchFollow(name, id, set, roleIn(e));
             if (on == null) return;
             if (!on) unfollowedHere.add(id);
             show.run();
@@ -3971,7 +3977,7 @@ final class Today {
      * followed, as the most already are (said in a notice). The followed people's titles are asked for again a
      * moment after the last switch.
      */
-    private Boolean switchFollow(String name, String id, String[] set) {
+    private Boolean switchFollow(String name, String id, String[] set, String role) {
         SharedPreferences p = a.prefs();
         boolean was = following(id, set);
         if (set == null) {
@@ -3979,7 +3985,7 @@ final class Today {
                 a.notice("You follow " + Charts.MAX_FOLLOWED + " people, the most. Unfollow someone first.");
                 return null;
             }
-            Charts.toggleFollow(p, name, id);
+            Charts.toggleFollow(p, name, id, role);
         } else if (!Franchise.toggleFollow(p, set)) {
             a.notice("You follow " + Franchise.MAX_FOLLOWED + " series and studios, the most. Unfollow one first.");
             return null;
@@ -4069,6 +4075,21 @@ final class Today {
         render();
     }
 
+    /** A people-row or Manage entry's kept role ("Actor", "Director"), or "" (a collection, or an older follow). */
+    static String roleIn(Object[] e) {
+        Object role = e.length > 3 ? e[3] : null;
+        return role instanceof String ? (String) role : "";
+    }
+
+    /**
+     * The role to keep when the open person is followed: "Actor" or "Director" from the title they were opened
+     * from, else the one a follow already kept (opened from the people row, the page only knows "Following").
+     */
+    private String followRole(SharedPreferences p) {
+        if ("Actor".equals(personRole) || "Director".equals(personRole)) return personRole;
+        return Charts.roleOf(p, personId);
+    }
+
     /**
      * What a followed person is on the Manage page: their role when known ("Director", "Actor"), else "Person".
      * Entries are {name, id, collection or null, role or ""}.
@@ -4117,7 +4138,7 @@ final class Today {
         show.run();
         // OK switches in place: the list never moves, and a person let go stays on it to be followed again.
         r.setTag((Runnable) () -> {
-            Boolean on = switchFollow(name, id, set);
+            Boolean on = switchFollow(name, id, set, roleIn(e));
             if (on == null) return;
             if (!on) unfollowedHere.add(id);
             show.run();
@@ -4206,7 +4227,7 @@ final class Today {
                 a.notice("You follow " + Charts.MAX_FOLLOWED + " people, the most. Unfollow someone first.");
                 return;
             }
-            Charts.toggleFollow(a.prefs(), personName, personId);
+            Charts.toggleFollow(a.prefs(), personName, personId, followRole(a.prefs()));
                     Charts.refreshPeople(a);
                     render();
                 }));

@@ -842,11 +842,6 @@ final class Connections {
         return t == null || System.currentTimeMillis() - (Long) t[1] > MAX_AGE_MS ? null : Franchise.forViewer((List<String[]>) t[0], kid);
     }
 
-    /** The threads last worked out, whoever they were for; null when none. See knownThreads(p). */
-    static synchronized List<Connection> knownThreads() {
-        return threads == null ? null : (List<Connection>) threads[2];
-    }
-
     /**
      * The viewer's threads if known now, else null: only when they were worked out from this profile's likes. One
      * set is kept for the stick, so a second grown-up (or a new profile with no likes) used to be shown the first

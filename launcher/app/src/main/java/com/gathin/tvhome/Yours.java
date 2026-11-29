@@ -172,7 +172,15 @@ final class Yours {
      * says so ("Badge earned · Genre Hopper"). Each badge is told once (badges_got, by its old name).
      */
     static void tellNewBadges(final MainActivity a) {
-        final SharedPreferences p = a.prefs();
+        tellNewBadges(a, a.prefs(), a::notice);
+    }
+
+    /**
+     * As above, from any screen (the IPTV player's marks): `say` shows the notice on that screen, so a badge is
+     * never counted as told on a screen that is hidden.
+     */
+    static void tellNewBadges(final android.app.Activity a, final SharedPreferences p,
+                              final java.util.function.Consumer<String> say) {
         final String who = Profiles.current(a)[0];
         Ui.work(() -> {
             String words = null;
@@ -181,11 +189,22 @@ final class Yours {
             } catch (Exception e) {
                 Log.w(TAG, "badges failed: " + e.getClass().getSimpleName());
             }
-            final String say = words;
-            if (say != null) a.runOnUiThread(() -> {
-                if (Profiles.still(a, who)) a.notice((Charts.kid ? "Sticker earned" : "Badge earned") + "   \u00B7   " + say);
+            final String got = words;
+            if (got != null) a.runOnUiThread(() -> {
+                if (Profiles.still(a, who)) say.accept((Charts.kid ? "Sticker earned" : "Badge earned") + "   \u00B7   " + got);
             });
         });
+    }
+
+    /** Counts the marks made away from Encore (the IPTV player), so the You button's count is worked out again. */
+    private static volatile int marksElsewhere;
+
+    static void markedElsewhere() {
+        marksElsewhere++;
+    }
+
+    static int marksElsewhere() {
+        return marksElsewhere;
     }
 
     /** What Back's hint calls one of these pages ({code, part}), or null for any other page. */
@@ -217,7 +236,7 @@ final class Yours {
     }
 
     /** Reads the stick into YoursData's input. Off the main thread: it reads the lists and IPTV's history. */
-    static YoursData.Input read(MainActivity a, SharedPreferences p) {
+    static YoursData.Input read(Context a, SharedPreferences p) {
         YoursData.Input in = new YoursData.Input();
         in.kid = Charts.kid;
         for (JSONArray t : Library.raw(p)) in.entries.add(entry(t));
