@@ -47,6 +47,9 @@ final class Sports {
 
     static final class Team {
         String id = "", name = "", nick = "", abbr = "", logo = "", score = "";
+        /** Other names for matching a channel: the full name ("Crystal Palace"), and the looser ones, the city
+         *  ("New York") and the nickname ("Eagles"), which other teams can share. */
+        String full = "", place = "", also = "";
         int rank = 99;
         boolean fav;
     }
@@ -61,7 +64,18 @@ final class Sports {
         Xtream.Item channel;                       // the IPTV channel showing it, if one was found
         String app = "", appPkg = "";              // else the streaming service showing it
 
+        /**
+         * Set when the game was on at the last answer, ESPN has not answered for a few minutes since, and the
+         * score shown would be frozen: the game stays, without its score, as "Score unavailable", not as live.
+         */
+        boolean stale;
+
         boolean live() {
+            return playing() && !stale;
+        }
+
+        /** On at the last answer from ESPN, even if that answer is old (see stale). */
+        boolean playing() {
             return "in".equals(state);
         }
 
@@ -250,6 +264,10 @@ final class Sports {
             team.name = t.optString("shortDisplayName", t.optString("displayName"));
             team.abbr = t.optString("abbreviation");
             team.nick = t.optString("name", "");
+            // A team's own page (nextEvent) has no "name": its full name, city and nickname still match channels.
+            team.full = t.optString("displayName", "");
+            team.place = t.optString("location", "");
+            team.also = t.optString("nickname", "");
             team.logo = t.optString("logo");
             if (team.logo.isEmpty()) {
                 JSONArray logos = t.optJSONArray("logos");
@@ -274,6 +292,21 @@ final class Sports {
         return g;
     }
 
+    /** How long a live game's last score is shown while ESPN does not answer. */
+    static final long STALE_MS = 5 * 60_000L;
+
+    /**
+     * A game kept from an answer read at `readAt` because the newer request failed: once that answer is over a few
+     * minutes old, a game that was on loses its live state on screen (its score, and an F1 leader, would be frozen).
+     * A fresh answer brings new games, so nothing here needs undoing.
+     */
+    static void markStale(Game g, long readAt, long now) {
+        if (!g.playing() || now - readAt <= STALE_MS) return;
+        g.stale = true;
+        int leader = g.home.name.indexOf("   ·   Leader");
+        if (g.race() && leader > 0) g.home.name = g.home.name.substring(0, leader);
+    }
+
     private static long parseTime(String iso) {
         for (String pat : new String[]{"yyyy-MM-dd'T'HH:mm'Z'", "yyyy-MM-dd'T'HH:mm:ss'Z'"}) {
             try {
@@ -296,7 +329,7 @@ final class Sports {
         String key = team[0] + "/" + team[1];
         Game have = nextOf.get(key);
         Long at = nextAt.get(key);
-        long fresh = have != null && (have.live() || have.start - System.currentTimeMillis() < 3600_000L) ? 60_000L : 15 * 60_000L;
+        long fresh = have != null && (have.playing() || have.start - System.currentTimeMillis() < 3600_000L) ? 60_000L : 15 * 60_000L;
         if (at != null && System.currentTimeMillis() - at < fresh) return have;
         try {
             JSONArray ev = new JSONObject(Weather.get(BASE + team[0] + "/teams/" + team[1])).getJSONObject("team").optJSONArray("nextEvent");
@@ -306,7 +339,8 @@ final class Sports {
             nextAt.put(key, System.currentTimeMillis());
             return g;
         } catch (Exception e) {
-            Log.w(TAG, "team failed: " + key + " " + e);
+            Log.w(TAG, "team failed: " + key + " " + e.getClass().getSimpleName());
+            if (have != null && at != null) markStale(have, at, System.currentTimeMillis());
             return have;
         }
     }
@@ -331,7 +365,7 @@ final class Sports {
             try {
                 Game g = j.get(25, java.util.concurrent.TimeUnit.SECONDS);
                 if (g == null || "off".equals(g.state) || mine.containsKey(g.id)) continue;
-                if (g.live() || (g.done() && g.start >= startOfToday()) || ("pre".equals(g.state) && g.start > now - 3600_000L && g.start < now + 7 * 86_400_000L))
+                if (g.playing() || (g.done() && g.start >= startOfToday()) || ("pre".equals(g.state) && g.start > now - 3600_000L && g.start < now + 7 * 86_400_000L))
                     mine.put(g.id, g);
             } catch (Exception e) {
                 Log.w(TAG, "team: " + e);
@@ -392,7 +426,7 @@ final class Sports {
                     long until = g.race() ? now + 7 * 86_400_000L : endTomorrow;
                     // On now, still to come (a kick-off up to three hours late still waits), or finished today: a
                     // finished game is not shown again, but one on the row while the selector is there gets its Final.
-                    if (g.live() || (g.done() && g.start >= today - 6 * 3600_000L) || ("pre".equals(g.state) && g.start > now - 3 * 3600_000L && g.start < until))
+                    if (g.playing() || (g.done() && g.start >= today - 6 * 3600_000L) || ("pre".equals(g.state) && g.start > now - 3 * 3600_000L && g.start < until))
                         all.put(g.id, g);
                 }
             } catch (Exception e) {
@@ -433,7 +467,7 @@ final class Sports {
         if (have != null) {
             @SuppressWarnings("unchecked") List<Game> was = (List<Game>) have[1];
             boolean busy = false;
-            for (Game g : was) busy |= g.live() || aboutToStart(g.state, g.start, now);
+            for (Game g : was) busy |= g.playing() || aboutToStart(g.state, g.start, now);
             if (now - (Long) have[0] < (busy ? 60_000L : 15 * 60_000L)) return was;
         }
         try {
@@ -458,6 +492,7 @@ final class Sports {
             Log.w(TAG, "board failed: " + path + " " + e);
             if (have != null) {
                 @SuppressWarnings("unchecked") List<Game> was = (List<Game>) have[1];
+                for (Game g : was) markStale(g, (Long) have[0], now);
                 return was;
             }
             return new ArrayList<>();
@@ -802,6 +837,7 @@ final class Sports {
     private static Xtream.Item eventChannel(Context c, IptvDb db, Game g) {
         List<String> a = names(g.away), h = names(g.home);
         if (a.isEmpty() || h.isEmpty()) return null;
+        Xtream.Item loose = null;                    // one that matched a team only by its city or nickname
         SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
         f.setTimeZone(TimeZone.getTimeZone("America/New_York"));
         for (String word : new String[]{h.get(0), a.get(0)}) {
@@ -812,24 +848,41 @@ final class Sports {
                 continue;
             }
             for (Xtream.Item x : found) {
-                String n = " " + x.name.toLowerCase(Locale.US).replaceAll("[^a-z0-9&]+", " ") + " ";
-                if (!hasAny(n, a) || !hasAny(n, h)) continue;
+                int fit = fits(x.name, g.away, g.home);
+                if (fit == 0 || (fit == 1 && loose != null)) continue;
                 java.util.regex.Matcher m = WHEN.matcher(x.name);
                 if (!m.find()) continue;
                 try {
                     long t = f.parse(m.group(1) + " " + m.group(2)).getTime();
-                    if (Math.abs(t - g.start) < 36 * 3600_000L && !IptvStore.dead(c, x.id)) return x;
+                    if (Math.abs(t - g.start) >= 36 * 3600_000L || IptvStore.dead(c, x.id)) continue;
+                    if (fit == 2) return x;
+                    loose = x;
                 } catch (Exception ignored) {
                 }
             }
         }
-        return null;
+        return loose;
     }
 
-    /** The words a team goes by in a channel's name: "jazz", "utah"; "vanderbilt", "commodores". */
-    private static List<String> names(Team t) {
+    /**
+     * How well a channel's name names both teams: 2 when each by its own name, 1 when one only by its city or
+     * nickname (which another team can share: "New York", "Eagles"), 0 when not both.
+     */
+    static int fits(String channel, Team away, Team home) {
+        String n = " " + channel.toLowerCase(Locale.US).replaceAll("[^a-z0-9&]+", " ") + " ";
+        int a = hasAny(n, words(away.nick, away.name, away.full)) ? 2 : hasAny(n, names(away)) ? 1 : 0;
+        int h = hasAny(n, words(home.nick, home.name, home.full)) ? 2 : hasAny(n, names(home)) ? 1 : 0;
+        return Math.min(a, h);
+    }
+
+    /** The words a team goes by in a channel's name: "jazz", "utah"; "vanderbilt", "commodores"; own names first. */
+    static List<String> names(Team t) {
+        return words(t.nick, t.name, t.full, t.place, t.also);
+    }
+
+    private static List<String> words(String... names) {
         List<String> out = new ArrayList<>();
-        for (String s : new String[]{t.nick, t.name}) {
+        for (String s : names) {
             String w = s.toLowerCase(Locale.US).replaceAll("[^a-z0-9& ]+", " ").replaceAll("\\s+", " ").trim();
             if (w.length() >= 3 && !out.contains(w)) out.add(w);
         }
@@ -888,6 +941,7 @@ final class Sports {
 
     /** "LIVE · Q3 4:12", "Final", "7:00 PM", "Tomorrow 7:00 PM", "Sat 3:30 PM". */
     static String when(Game g) {
+        if (g.stale) return g.race() ? "Timing unavailable" : "Score unavailable";
         if (g.live()) return g.detail.isEmpty() ? "Live" : g.detail;
         if (g.done()) return g.detail.isEmpty() ? "Final" : g.detail.replace("FT", "Full time");
         SimpleDateFormat t = new SimpleDateFormat("h:mm a", Locale.US);
