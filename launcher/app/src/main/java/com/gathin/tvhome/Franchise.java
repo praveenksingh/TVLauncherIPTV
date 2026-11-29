@@ -663,6 +663,7 @@ final class Franchise {
             c.setRequestProperty("Accept", "text/csv");
             // Wikidata asks every program to say what it is; nothing about the viewer is sent.
             c.setRequestProperty("User-Agent", "tvhome-launcher/2.0 (Android TV home screen; looks up film series and studios)");
+            busy(c);
             try (InputStream in = c.getInputStream()) {
                 return new String(Kit.readAll(in, 2_000_000), "UTF-8");
             }
@@ -787,7 +788,7 @@ final class Franchise {
             return got;
         } catch (Exception e) {
             Log.w(TAG, "links failed: " + e.getClass().getSimpleName());
-            fail("l" + key);
+            if (!(e instanceof Busy)) fail("l" + key);      // "too many" is not "nothing there": asked again later
             return null;
         }
     }
@@ -826,7 +827,7 @@ final class Franchise {
             return got;
         } catch (Exception e) {
             Log.w(TAG, "titles failed: " + e.getClass().getSimpleName());
-            fail("t" + c[1]);
+            if (!(e instanceof Busy)) fail("t" + c[1]);
             return null;
         }
     }
@@ -995,5 +996,38 @@ final class Franchise {
         JSONArray arr = new JSONArray();
         for (String[] c : all) arr.put(new JSONArray().put(c[0]).put(c[1]).put(c[2]));
         p.edit().putString(key, arr.toString()).apply();
+    }
+    // ---- Wikidata's "too many questions" -------------------------------------------------------------------
+
+    /** Until when Wikidata asked for quiet (it answers 429 to bursts); the warm-up asks nothing before then. */
+    static volatile long quietUntil;
+
+    /** How long Wikidata still wants quiet, in ms (0: none). */
+    static long quietMs() {
+        return Math.max(0, quietUntil - System.currentTimeMillis());
+    }
+
+    /** Wikidata said "too many": nothing is wrong with the question, it is asked again later. */
+    static final class Busy extends java.io.IOException {
+        Busy() {
+            super("busy");
+        }
+    }
+
+    /** After a question is sent: on 429, quiet for as long as Wikidata says (a minute if it does not), and Busy. */
+    static void busy(HttpURLConnection c) throws java.io.IOException {
+        if (c.getResponseCode() != 429) return;
+        quietUntil = System.currentTimeMillis() + quietFor(c.getHeaderField("Retry-After"));
+        throw new Busy();
+    }
+
+    /** How long to keep quiet for a Retry-After of `said` seconds: 10 s to 10 min, a minute when unreadable. */
+    static long quietFor(String said) {
+        try {
+            long s = Long.parseLong(said == null ? "" : said.trim());
+            return Math.max(10, Math.min(600, s)) * 1000L;
+        } catch (NumberFormatException e) {
+            return 60_000L;
+        }
     }
 }

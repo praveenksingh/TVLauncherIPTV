@@ -755,6 +755,7 @@ final class Connections {
             // Wikidata asks every program to say what it is; nothing about the viewer is sent.
             c.setRequestProperty("User-Agent", "tvhome-launcher/2.0 (Android TV home screen; looks up connections between films)");
             c.getOutputStream().write(("query=" + URLEncoder.encode(sparql, "UTF-8")).getBytes("UTF-8"));
+            Franchise.busy(c);                     // 429: quiet for a while (shared with the series lookups)
             try (InputStream in = c.getInputStream()) {
                 return new String(Kit.readAll(in, 2_000_000), "UTF-8");
             }
@@ -830,7 +831,7 @@ final class Connections {
             return got;
         } catch (Exception e) {
             Log.w(TAG, "facts failed: " + e.getClass().getSimpleName());
-            fail("f" + imdb);
+            if (!(e instanceof Franchise.Busy)) fail("f" + imdb);
             return null;
         }
     }
@@ -894,7 +895,7 @@ final class Connections {
             return Franchise.forViewer(got, kid);
         } catch (Exception e) {
             Log.w(TAG, "titles failed: " + e.getClass().getSimpleName());
-            fail("t" + key);
+            if (!(e instanceof Franchise.Busy)) fail("t" + key);
             return null;
         }
     }
@@ -957,7 +958,7 @@ final class Connections {
             return got;
         } catch (Exception e) {
             Log.w(TAG, "threads failed: " + e.getClass().getSimpleName());
-            fail("threads");
+            if (!(e instanceof Franchise.Busy)) fail("threads");
             return knownThreads();
         }
     }
