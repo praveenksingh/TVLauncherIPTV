@@ -327,14 +327,27 @@ final class IptvStore {
     private static final Map<String, Bitmap> pictures = new LinkedHashMap<String, Bitmap>(64, 0.75f, true);
     private static int held;
     private static final int HOLD = 20 * 1024 * 1024;
+    /** How many picture jobs may wait: a page drawn again and again (or a long search) queued hundreds. */
+    static final int MOST_WAITING = 60;
+
     /** The newest request is served first: what is on screen now matters more than what scrolled past. */
-    private static final java.util.concurrent.LinkedBlockingDeque<Runnable> waiting = new java.util.concurrent.LinkedBlockingDeque<Runnable>() {
-        @Override
-        public boolean offer(Runnable r) {
-            return offerFirst(r);
-        }
-    };
+    private static final java.util.concurrent.LinkedBlockingDeque<Runnable> waiting = newestFirst(MOST_WAITING);
     private static final ExecutorService fetch = new java.util.concurrent.ThreadPoolExecutor(5, 5, 30, java.util.concurrent.TimeUnit.SECONDS, waiting);
+
+    /**
+     * A queue for a pool of workers that serves the newest job first and, past `most` waiting, lets the oldest
+     * go (they are for pictures scrolled past or pages already thrown away).
+     */
+    static java.util.concurrent.LinkedBlockingDeque<Runnable> newestFirst(final int most) {
+        return new java.util.concurrent.LinkedBlockingDeque<Runnable>() {
+            @Override
+            public boolean offer(Runnable r) {
+                boolean in = offerFirst(r);
+                while (size() > most) pollLast();
+                return in;
+            }
+        };
+    }
 
     /**
      * Film databases serve posters in several sizes; the provider's lists name the largest. A grid needs a
@@ -423,16 +436,38 @@ final class IptvStore {
         }
     }
 
-    /** Decodes a picture halved while it stays at least `widthPx` wide, in RGB_565; null if it is not one. */
+    /**
+     * Decodes a picture at about `widthPx` wide, in RGB_565; null if it is not one. It is halved while it stays at
+     * least that wide, then scaled the rest of the way: a 640 px still for a 330 px card used to be kept whole
+     * (460 KB each, a page of them filled the memory).
+     */
     static Bitmap decode(byte[] data, int widthPx) {
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(data, 0, data.length, o);
-        o.inSampleSize = 1;
-        while (o.outWidth / (o.inSampleSize * 2) >= widthPx) o.inSampleSize *= 2;
+        int[] how = decodeSize(o.outWidth, widthPx);
         o.inJustDecodeBounds = false;
+        o.inSampleSize = how[0];
+        if (how[2] > 0) {
+            o.inScaled = true;
+            o.inDensity = how[1];
+            o.inTargetDensity = how[2];
+        }
         o.inPreferredConfig = Bitmap.Config.RGB_565;
         return BitmapFactory.decodeByteArray(data, 0, data.length, o);
+    }
+
+    /**
+     * How a picture `width` px wide is read for `want` px: {sample size, density, target density}. The sample size
+     * halves it while it stays at least `want`; what is left is scaled by target/density when it is still more
+     * than a tenth too wide (the third is 0 when no scaling is needed).
+     */
+    static int[] decodeSize(int width, int want) {
+        int sample = 1;
+        if (width <= 0 || want <= 0) return new int[]{1, 0, 0};
+        while (width / (sample * 2) >= want) sample *= 2;
+        int left = width / sample;
+        return left * 10 > want * 11 ? new int[]{sample, left, want} : new int[]{sample, 0, 0};
     }
 
     /**

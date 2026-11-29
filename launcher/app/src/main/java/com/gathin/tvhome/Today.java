@@ -377,6 +377,19 @@ final class Today {
         if (page != null) page.invalidate();
     }
 
+    /** While set, show() opens the page without drawing it: a title's page is drawn over it at once. */
+    private boolean bare;
+
+    /** Opens the page empty, for a page opened straight on top of it (the main page is drawn on Back). */
+    private void showBare(int which) {
+        bare = true;
+        try {
+            show(which, false);
+        } finally {
+            bare = false;
+        }
+    }
+
     void show(int which, boolean fromRight) {
         if (page != null) {                      // one page is open already: the other one is asked for
             if (which != mode) switchTo(which);
@@ -510,7 +523,7 @@ final class Today {
         ((ViewGroup) a.findViewById(android.R.id.content)).addView(root, new FrameLayout.LayoutParams(-1, -1));
         if (a.nightVeil != null) a.nightVeil.bringToFront();
         a.setHomeHidden(true, 56);
-        render();
+        if (!bare) render();
         update(a, false);          // shows what it has at once; fetches only if that is over an hour old
         root.setTranslationX(fromRight ? a.root.getWidth() : -a.root.getWidth());
         // Drawn once into a layer and slid as one piece, like the Control Center: no redraw per frame.
@@ -520,6 +533,7 @@ final class Today {
 
     /** A page sliding away after close(), until its slide ends; it takes no keys meanwhile. */
     private View closing;
+    private View[] closingGone;
 
     void close() {
         closeQuick();
@@ -530,20 +544,64 @@ final class Today {
         // invisible page (OK could open a title on it, a quick Left reversed it). The home screen takes them now.
         page = null;
         closing = p;
+        items.clear();
+        before = null;
+        final View[] gone = letGo();
+        closingGone = gone;
         if (p instanceof ViewGroup) ((ViewGroup) p).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         a.setHomeHidden(false, 0);
         p.animate().translationX(-a.root.getWidth()).setDuration(Ui.SLIDE_OUT_MS + 40)
                 .setInterpolator(new AccelerateInterpolator(1.3f)).withLayer().withEndAction(() -> {
                     ((ViewGroup) a.findViewById(android.R.id.content)).removeView(p);
-                    if (closing == p) closing = null;
+                    if (closing == p) {
+                        closing = null;
+                        closingGone = null;
+                    }
+                    empty(gone);
                 }).start();
+    }
+
+    /**
+     * The views of the page being closed, taken from the fields (a page opened meanwhile has its own), so they and
+     * their pictures can be let go once it is off the screen: a closed page used to keep its whole tree.
+     */
+    private View[] letGo() {
+        renderGen++;                             // pieces still queued for the old page stop
+        return new View[]{body, pinned, stagePoster, stageWide};
+    }
+
+    private void empty(View[] gone) {
+        for (View v : gone) {
+            if (v == null) continue;
+            forgetPictures(v);
+            if (v instanceof ViewGroup) ((ViewGroup) v).removeAllViews();
+            if (v instanceof ImageView) ((ImageView) v).setImageDrawable(null);
+        }
+    }
+
+    /**
+     * Every picture in `v` is let go, and its pending load told it is not wanted (a queued job checks the view's
+     * address tag before it reads anything): a redraw used to leave a hundred decodes queued for views gone.
+     */
+    private static void forgetPictures(View v) {
+        if (v instanceof ImageView) {
+            v.setTag(R.id.icon, null);
+            if (v.getTag() instanceof String) v.setTag(null);
+            ((ImageView) v).setImageDrawable(null);
+        } else if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) forgetPictures(g.getChildAt(i));
+        }
     }
 
     /** A page still sliding away is taken off at once (a page is opening, or the launcher is leaving). */
     private void dropClosing() {
         View p = closing;
+        View[] gone = closingGone;
         closing = null;
+        closingGone = null;
         if (p == null) return;
+        if (gone != null) empty(gone);                 // its slide's end, which would have done it, is cancelled
         p.animate().cancel();
         ((ViewGroup) a.findViewById(android.R.id.content)).removeView(p);
     }
@@ -554,6 +612,9 @@ final class Today {
         dropClosing();
         if (page == null) return;
         keepPlace();
+        items.clear();
+        before = null;
+        empty(letGo());
         page.animate().cancel();
         ((ViewGroup) a.findViewById(android.R.id.content)).removeView(page);
         page = null;
@@ -772,6 +833,7 @@ final class Today {
         }
         boolean sheetUp = a.sheet != null && a.sheet.isOpen();     // a redraw under the sheet must not take its focus
         items.clear();
+        forgetPictures(body);
         body.removeAllViews();
         pinned.removeAllViews();
         renderGen++;
@@ -1227,7 +1289,8 @@ final class Today {
     /** The picture grids opened in full with their "All" card (by section), until the page is closed. */
     private final java.util.Set<String> expanded = new java.util.HashSet<>();
     /** Stills are looked up a few at a time, so a long page does not start a hundred lookups at once. */
-    private static final java.util.concurrent.ExecutorService stillWork = java.util.concurrent.Executors.newFixedThreadPool(3);
+    private static final java.util.concurrent.ExecutorService stillWork = new java.util.concurrent.ThreadPoolExecutor(3, 3, 30,
+            java.util.concurrent.TimeUnit.SECONDS, IptvStore.newestFirst(IptvStore.MOST_WAITING));
 
     /** A named block inside a section: its name (with "See all" when `seeAll` is given), a quiet note, pictures. */
     private void pictureBlock(String name, String note, List<String[]> titles, String key, int[] seeAll, int first) {
@@ -1321,7 +1384,7 @@ final class Today {
      * At full size each held 460 KB, the page's ~160 of them did not fit the picture memory, and every redraw
      * (Back, an "All" card, a lists update) blanked the visible ones while they were read from disk again.
      */
-    private static final int STILL_DP = 160;
+    private static final int STILL_DP = 164;           // a card is 92 dp high at 16:9: about 164 dp wide
 
     /** One medium picture: the title's wide still (its name on graphite until the still arrives), the name under it. */
     private View still(final String[] item, final TextView about) {
@@ -1727,10 +1790,14 @@ final class Today {
     }
 
     /** Remembers where this page is, and starts the next one at its top. */
+    /** How many pages Back can step through. */
+    static final int MOST_BACKS = 20;
+
     private void push() {
         backs.add(new Object[]{new int[]{items.indexOf(page.findFocus()), scroll.getScrollY()}, open, info, infoFailed,
                 detail, detailList, newsOpen, listTitle, listNote, personName, personId, personRole, personInfo, searched,
                 keyOf(page.findFocus()), detailKind});
+        while (backs.size() > MOST_BACKS) backs.remove(0);   // each search then title added one; they held their lists
         place = new int[]{-1, 0};
         placeKey = null;
         // The next page starts clean: a list opened from a title's page is shown instead of that title.
@@ -1765,7 +1832,7 @@ final class Today {
     void openTitleNow(String[] item) {
         if (page == null) {
             forgetKept(MOVIES);
-            show(MOVIES, false);
+            showBare(MOVIES);
         }
         if (page != null) openTitle(item);
     }
@@ -2378,7 +2445,7 @@ final class Today {
     void openCollectionNow(String[] c) {
         if (page == null) {
             forgetKept(MOVIES);
-            show(MOVIES, false);
+            showBare(MOVIES);
         }
         if (page != null) openCollection(c);
     }

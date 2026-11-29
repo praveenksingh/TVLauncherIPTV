@@ -313,7 +313,8 @@ final class Charts {
     }
 
     /** Titles by "country|code|m" (films) or "country|code|s" (series); each is {title, year, Tomatometer or ""}. */
-    private static final Map<String, List<String[]>> cache = new HashMap<>();
+    /** Read by the search's own thread too (Charts.shown), while the main thread fills it: a map safe for both. */
+    private static final Map<String, List<String[]>> cache = new java.util.concurrent.ConcurrentHashMap<>();
     private static long fetchedAt;
     private static boolean fetching, restored;
     /**
@@ -1365,7 +1366,7 @@ final class Charts {
     }
 
     /** Makes sure the saved lists (recommendations, titles from followed people) are in memory. */
-    static void load(SharedPreferences p) {
+    static synchronized void load(SharedPreferences p) {
         if (cache.isEmpty()) restore(p);
     }
 

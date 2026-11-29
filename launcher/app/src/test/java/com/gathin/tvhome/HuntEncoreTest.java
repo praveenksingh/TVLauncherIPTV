@@ -1,5 +1,6 @@
 package com.gathin.tvhome;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -35,6 +36,37 @@ public class HuntEncoreTest {
         assertFalse(Today.hasOther(one, "tm1"));
         one.add(new String[]{"Dune: Part Two", "2024", "", "tm2"});
         assertTrue(Today.hasOther(one, "tm1"));
+    }
+
+    // ---- memory ------------------------------------------------------------------------------------------
+
+    @Test
+    public void picturesAreReadAtTheirDrawnSize() {
+        // A 640 px still for a 328 px card: halving would go below it, so it is scaled to 328.
+        assertArrayEquals(new int[]{1, 640, 328}, IptvStore.decodeSize(640, 328));
+        // For a 320 px place it is simply halved.
+        assertArrayEquals(new int[]{2, 0, 0}, IptvStore.decodeSize(640, 320));
+        // A 1280 px picture for 300 px: halved twice to 320, near enough.
+        assertArrayEquals(new int[]{4, 0, 0}, IptvStore.decodeSize(1280, 300));
+        // A 640 px still for a 400 px place (the old size): not halved, scaled 640 to 400.
+        assertArrayEquals(new int[]{1, 640, 400}, IptvStore.decodeSize(640, 400));
+        // Smaller than wanted: read as it is.
+        assertArrayEquals(new int[]{1, 0, 0}, IptvStore.decodeSize(185, 240));
+        assertArrayEquals(new int[]{1, 0, 0}, IptvStore.decodeSize(0, 240));
+    }
+
+    @Test
+    public void pictureJobsWaitingAreCappedNewestFirst() {
+        java.util.concurrent.LinkedBlockingDeque<Runnable> q = IptvStore.newestFirst(3);
+        Runnable[] jobs = new Runnable[5];
+        for (int i = 0; i < 5; i++) {
+            jobs[i] = () -> { };
+            assertTrue(q.offer(jobs[i]));
+        }
+        assertEquals(3, q.size());
+        assertTrue("the newest is served first", q.poll() == jobs[4]);
+        assertTrue(q.poll() == jobs[3]);
+        assertTrue("the oldest went", q.poll() == jobs[2]);
     }
 
     // ---- series: names -------------------------------------------------------------------------------------
