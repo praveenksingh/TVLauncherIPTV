@@ -840,7 +840,11 @@ final class Charts {
         String about = "", genres = "", genreCodes = "", poster = "", age = "";
         /** Its IMDb id ("tt1160419"), by which its series and studios are found (see Franchise); "" when unknown. */
         String imdbId = "";
+        /** Its TMDB id ("299534"), the second way its series are found; "" when unknown. */
+        String tmdbId = "";
         int minutes;
+        /** A series' seasons and episodes; 0 when unknown (and for a film). */
+        int seasons, episodes;
         /** Scores and standing beyond the Tomatometer; empty or zero when unknown. */
         String imdb = "", imdbVotes = "", tmdb = "", justWatch = "";
         int chartRank, daysInTop10;
@@ -908,8 +912,8 @@ final class Charts {
     /** Details and Fire TV offers for one title. Network call: run it off the main thread. */
     static Info info(String[] item) throws Exception {
         String cc = item[4];
-        String q = "query { node(id: \"" + item[3] + "\") { ... on MovieOrShow { content(country: " + cc
-                + ", language: \"en\") { shortDescription originalReleaseDate runtime posterUrl ageCertification externalIds { imdbId }"
+        String q = "query { node(id: \"" + item[3] + "\") { ... on Show { totalSeasonCount totalEpisodeCount } ... on MovieOrShow { content(country: " + cc
+                + ", language: \"en\") { shortDescription originalReleaseDate runtime posterUrl ageCertification externalIds { imdbId tmdbId }"
                 + " genres { shortName translation(language: \"en\") }"
                 + " scoring { imdbScore imdbVotes tmdbScore jwRating } credits { role name personId } }"
                 + " streamingCharts(country: " + cc + ") { edges { streamingChartInfo { rank daysInTop10 } } }"
@@ -921,11 +925,16 @@ final class Charts {
         JSONObject content = node.getJSONObject("content");
         out.about = content.isNull("shortDescription") ? "" : content.optString("shortDescription");
         out.minutes = content.optInt("runtime");
+        // A series' seasons and episodes, for its page (a series opened from the search may never have been in a list).
+        out.seasons = node.optInt("totalSeasonCount");
+        out.episodes = node.optInt("totalEpisodeCount");
+        noteSeasons(item[3], out.seasons);
         noteMinutes(item[3], out.minutes);
         noteReleased(item[3], content.isNull("originalReleaseDate") ? "" : content.optString("originalReleaseDate"));
         out.age = content.isNull("ageCertification") ? "" : content.optString("ageCertification");
         JSONObject ext = content.optJSONObject("externalIds");
         if (ext != null && !ext.isNull("imdbId")) out.imdbId = ext.optString("imdbId");
+        if (ext != null && !ext.isNull("tmdbId")) out.tmdbId = ext.optString("tmdbId");
         if (!content.isNull("posterUrl")) {
             out.poster = "https://images.justwatch.com" + content.optString("posterUrl").replace("{profile}", "s332").replace("{format}", "webp");
         }
@@ -1265,6 +1274,13 @@ final class Charts {
         if (id != null && id.startsWith("ts") && n > 0) seasonCount.put(id, n);
     }
 
+    /** "5 seasons  ·  62 episodes", either part left out when unknown; "" when both are. */
+    static String seasonWords(int seasons, int episodes) {
+        String s = seasons <= 0 ? "" : seasons == 1 ? "1 season" : seasons + " seasons";
+        String e = episodes <= 0 ? "" : episodes == 1 ? "1 episode" : episodes + " episodes";
+        return s.isEmpty() ? e : e.isEmpty() ? s : s + "   \u00B7   " + e;
+    }
+
     /** "5 seasons" or "1 season" for a series; "" for a film or when not known. */
     static String seasons(String id) {
         Integer n = id == null ? null : seasonCount.get(id);
@@ -1451,10 +1467,32 @@ final class Charts {
                 noteMinutes(id, content.optInt("runtime"));
                 noteSeasons(id, node.optInt("totalSeasonCount"));
                 noteBackdrop(id, content);
-                out.add(row(node, content, cc, content.isNull("ageCertification") ? "" : content.optString("ageCertification")));
+                // Seventh field its certificate, eighth the sub-series it is in (see Franchise.pickGroups).
+                out.add(row(node, content, cc, content.isNull("ageCertification") ? "" : content.optString("ageCertification"),
+                        part.get(i).length > 3 ? part.get(i)[3] : ""));
             }
         }
         return out;
+    }
+
+    /**
+     * The IMDb id of the title named exactly `name` (letters and digits compared), a film or a series as `show`
+     * says, or "" when the catalogue has none. For a re-release, which the catalogue lists without one. Network call.
+     */
+    static String imdbByName(SharedPreferences p, String name, boolean show) throws Exception {
+        String cc = COUNTRY_IDS[mainCountry(p)];
+        String q = "query { l: popularTitles(country: " + cc + ", first: 6, filter: {searchQuery: " + JSONObject.quote(name) + "})"
+                + " { edges { node { id content(country: " + cc + ", language: \"en\") { title externalIds { imdbId } } } } } }";
+        JSONArray edges = new JSONObject(post("https://apis.justwatch.com/graphql", new JSONObject().put("query", q).toString()))
+                .getJSONObject("data").getJSONObject("l").getJSONArray("edges");
+        String want = Franchise.plain(name);
+        for (int i = 0; i < edges.length(); i++) {
+            JSONObject node = edges.getJSONObject(i).getJSONObject("node"), content = node.getJSONObject("content");
+            JSONObject ext = content.optJSONObject("externalIds");
+            String imdb = ext == null || ext.isNull("imdbId") ? "" : ext.optString("imdbId");
+            if (node.optString("id").startsWith("ts") == show && imdb.matches("tt\\d+") && Franchise.plain(content.optString("title")).equals(want)) return imdb;
+        }
+        return "";
     }
 
     /** Titles matching a name, most popular first, from every service. Network call: off the main thread. */

@@ -92,8 +92,13 @@ final class Franchise {
 
     /** What a title belongs to: its series (the one for its row first) and its well-known studios. */
     static final class Links {
-        /** {SERIES, id, name, how many titles it has}; the first is the one shown as "In this series". */
+        /**
+         * {SERIES, id, name, how many titles it has, what it is in words}: the first is the one shown as "In this
+         * series" (the tightest real one); the second, if any, the bigger universe or franchise it is also in.
+         */
         final List<String[]> series = new ArrayList<>();
+        /** A character or a work it is based on that several titles share (James Bond, Batman), or null. */
+        String[] extra;
         /** {STUDIO, id, name}, at most two. */
         final List<String[]> studios = new ArrayList<>();
 
@@ -102,12 +107,76 @@ final class Franchise {
             return series.isEmpty() ? null : series.get(0);
         }
 
-        /** Everything to show as round entries beside the cast: at most two series, then at most two studios. */
+        /** The bigger collection it is also in (the Marvel Cinematic Universe for Avengers: Endgame), or null. */
+        String[] also() {
+            return series.size() > 1 ? series.get(1) : null;
+        }
+
+        /** Everything it belongs to: its series, the character or work, then the studios. */
         List<String[]> all() {
             List<String[]> out = new ArrayList<>(series);
+            if (extra != null) out.add(extra);
             out.addAll(studios);
             return out;
         }
+    }
+
+    /** What a collection is, in a word: "Series", "Universe", "Character", "Based on" or "Studio". */
+    static String word(String[] c) {
+        if (STUDIO.equals(c[0])) return "Studio";
+        if (c.length > 4 && !c[4].isEmpty()) return c[4];
+        return c[1].startsWith("char:") ? "Character" : c[1].startsWith("based:") ? "Based on" : "Series";
+    }
+
+    /** Re-releases and special editions, which are the same film: "Avengers Endgame: Encore", "Dune (IMAX)". */
+    private static final String EDITION = "(?i)(\\s*[:\\-\\u2013(\\[]\\s*|\\s+)(encore|re-?release|extended( edition| cut)?|director'?s cut|"
+            + "(in )?imax( edition)?|remastered|\\d+(th|st|nd|rd) anniversary( edition)?|anniversary edition|theatrical cut|unrated)\\s*[)\\]]?\\s*$";
+
+    /** A name without a re-release or edition mark at its end ("Avengers Endgame: Encore" is "Avengers Endgame"). */
+    static String stripEdition(String name) {
+        if (name == null) return "";
+        String was, now = name.trim();
+        do {
+            was = now;
+            now = now.replaceAll(EDITION, "").replaceAll("\\s*\\((19|20)\\d\\d\\)\\s*$", "").trim();
+        } while (!now.equals(was) && !now.isEmpty());
+        return now.isEmpty() ? name.trim() : now;
+    }
+
+    /** The marks that make a title a sequel of its base title: ": Part Two", " 2", " III", ": Chapter 4", " Returns". */
+    private static final String SEQUEL = "(?i)(\\s*:\\s*|\\s+-\\s+|\\s+)(part (\\d+|one|two|three|four|i{1,3}|iv)|chapter (\\d+|one|two|three|four)|"
+            + "\\d{1,2}|ii|iii|iv|v|vi|returns|reloaded|revolutions|resurrections)$";
+
+    /** A title without its sequel mark and edition: "John Wick: Chapter 4" and "Iron Man 2" give "John Wick", "Iron Man". */
+    static String baseTitle(String name) {
+        String now = stripEdition(name), was;
+        do {
+            was = now;
+            now = now.replaceAll(SEQUEL, "").trim();
+        } while (!now.equals(was) && !now.isEmpty());
+        return now.isEmpty() ? stripEdition(name) : now;
+    }
+
+    /**
+     * The catalogue's own series for a title that Wikidata knows nothing of: among `found` (list items, the
+     * catalogue's answer to its base title), those of the same kind (film or series) with the same base title,
+     * oldest first. Empty unless there are two and one of them is a sequel by name: a remake of the same name is not.
+     */
+    static List<String[]> sameBase(String title, boolean show, List<String[]> found) {
+        String base = plain(baseTitle(title));
+        List<String[]> out = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
+        boolean sequel = false;
+        if (base.isEmpty()) return out;
+        for (String[] t : found) {
+            if (t.length < 4 || t[3].startsWith("ts") != show || ids.contains(t[3]) || !plain(baseTitle(t[0])).equals(base)) continue;
+            ids.add(t[3]);
+            out.add(t);
+            if (!plain(stripEdition(t[0])).equals(base)) sequel = true;
+        }
+        if (out.size() < 2 || !sequel) return new ArrayList<>();
+        java.util.Collections.sort(out, (x, y) -> parseInt(x[1]) - parseInt(y[1]));
+        return out;
     }
 
     /**
@@ -188,43 +257,126 @@ final class Franchise {
      * are only the well-known ones, most specific first, two at most.
      */
     static Links links(List<String[]> rows) {
+        return links(rows, "");
+    }
+
+    /**
+     * The same, for the title named `title`. Its row is the tightest real series, one named like the title first
+     * ("Spider-Man" for Spider-Man: No Way Home, not "The Amazing Spider-Man"); a famous series of about the same
+     * size takes its place ("James Bond", not "Eon James Bond series"). The second is a clearly bigger one it is
+     * also in: a famous one, a universe (Wikidata's media franchise), or one at least half as big again. With no
+     * series at all, the films it follows or is followed by make one. A character several titles share, or the work
+     * they are based on, is kept apart (see Links.extra), and is the row when there is nothing else.
+     */
+    static Links links(List<String[]> rows, String title) {
         Links out = new Links();
-        List<String[]> series = new ArrayList<>();
-        List<String> seen = new ArrayList<>();
+        Map<String, String[]> series = new LinkedHashMap<>();
+        List<String[]> chars = new ArrayList<>(), based = new ArrayList<>();
+        String next = null;
         for (int i = 1; i < rows.size(); i++) {
             String[] r = rows.get(i);
             if (r.length < 3) continue;
-            String id = qid(r[1]);
-            if (id.isEmpty() || seen.contains(r[0] + id)) continue;
-            seen.add(r[0] + id);
-            if (SERIES.equals(r[0])) {
+            String id = qid(r[1]), kind = r[0];
+            int n = r.length > 3 ? parseInt(r[3]) : 0;
+            if (id.isEmpty()) continue;
+            if (SERIES.equals(kind) || "universe".equals(kind)) {
                 String[] known = curated(FRANCHISES, id);
                 String name = known != null ? known[1] : r[2].trim();
-                int n = r.length > 3 ? parseInt(r[3]) : 0;
                 if (name.isEmpty() || n < 2 || (known == null && listLike(name))) continue;
-                series.add(new String[]{SERIES, id, name, String.valueOf(n)});
-            } else if (STUDIO.equals(r[0])) {
+                String[] had = series.get(id);
+                boolean universe = "universe".equals(kind) || (had != null && "Universe".equals(had[4]));
+                if (had == null || n > parseInt(had[3])) series.put(id, new String[]{SERIES, id, name, String.valueOf(Math.max(n, had == null ? 0 : parseInt(had[3]))), universe ? "Universe" : "Series"});
+                else if (universe) had[4] = "Universe";
+            } else if ("next".equals(kind)) {
+                if (next == null) next = id;
+            } else if ("character".equals(kind) || "based".equals(kind)) {
+                String name = r[2].trim();
+                if (name.isEmpty() || n < 3 || listLike(name) || name.toLowerCase(Locale.US).startsWith("canon of")
+                        && "character".equals(kind)) continue;
+                ("character".equals(kind) ? chars : based).add(new String[]{SERIES, ("character".equals(kind) ? "char:" : "based:") + id,
+                        name.replaceFirst("(?i)^canon of ", ""), String.valueOf(n), "character".equals(kind) ? "Character" : "Based on"});
+            } else if (STUDIO.equals(kind)) {
                 String[] known = curated(STUDIOS, id);
                 if (known != null) out.studios.add(new String[]{STUDIO, id, known[1]});
             }
         }
-        java.util.Collections.sort(series, (x, y) -> {
+        final String want = plain(title);
+        List<String[]> all = new ArrayList<>(series.values());
+        // Named like the title first, then the smallest.
+        java.util.Collections.sort(all, (x, y) -> {
+            boolean nx = namedLike(x[2], want), ny = namedLike(y[2], want);
+            if (nx != ny) return nx ? -1 : 1;
             int d = parseInt(x[3]) - parseInt(y[3]);
             return d != 0 ? d : x[2].compareTo(y[2]);
         });
-        if (!series.isEmpty()) {
-            out.series.add(series.get(0));
-            String[] second = null;
-            for (int i = 1; i < series.size(); i++) {
-                String[] s = series.get(i);
-                if (rank(FRANCHISES, s[1]) >= 0 && (second == null || rank(FRANCHISES, s[1]) < rank(FRANCHISES, second[1]))) second = s;
+        String[] row = all.isEmpty() ? null : all.get(0);
+        if (row != null && curated(FRANCHISES, row[1]) == null) {
+            for (String[] s : all) {
+                if (curated(FRANCHISES, s[1]) != null && parseInt(s[3]) >= parseInt(row[3]) && parseInt(s[3]) * 2 <= parseInt(row[3]) * 3) {
+                    row = s;
+                    break;
+                }
             }
-            if (second == null && series.size() > 1) second = series.get(1);
-            if (second != null) out.series.add(second);
         }
+        if (row != null) {
+            out.series.add(new String[]{SERIES, row[1], row[2], row[3], row[4]});
+            String[] second = null;
+            for (String[] s : all) {
+                int n = parseInt(s[3]), rn = parseInt(row[3]);
+                if (s == row || n <= rn || plain(s[2]).equals(plain(row[2])) && !"Universe".equals(s[4])) continue;
+                boolean big = rank(FRANCHISES, s[1]) >= 0 || "Universe".equals(s[4]) || n * 2 >= rn * 3;
+                if (!big) continue;
+                if (second == null || better(s, second)) second = s;
+            }
+            if (second != null) out.series.add(new String[]{SERIES, second[1], second[2], second[3], "Universe"});
+        } else if (next != null) {
+            out.series.add(new String[]{SERIES, "chain:" + next, baseTitle(title).isEmpty() ? "Sequels" : baseTitle(title), "2", "Series"});
+        }
+        // A character or the work behind it: one that is the title's own (few leading characters, or named like it or
+        // like its series), and that says something the series does not already.
+        List<String[]> lead = new ArrayList<>();
+        for (String[] c : chars) if (chars.size() <= 2 || namedLike(c[2], want) || row != null && hasWords(row[2], c[2])) lead.add(c);
+        lead.addAll(based);
+        String[] extra = null;
+        for (String[] c : lead) {
+            // Only when it reaches further than the series do (Peter Parker's four films say nothing beside the MCU).
+            boolean repeats = false;
+            for (String[] s : out.series) if (plain(s[2]).equals(plain(c[2])) || parseInt(c[3]) <= parseInt(s[3])) repeats = true;
+            if (!repeats && (extra == null || parseInt(c[3]) > parseInt(extra[3]))) extra = c;
+        }
+        if (out.series.isEmpty() && extra != null) {
+            out.series.add(new String[]{SERIES, extra[1], extra[2], extra[3], "Series"});
+            extra = null;
+        }
+        out.extra = extra;
         java.util.Collections.sort(out.studios, (x, y) -> rank(STUDIOS, x[1]) - rank(STUDIOS, y[1]));
         while (out.studios.size() > 2) out.studios.remove(out.studios.size() - 1);
         return out;
+    }
+
+    /** True when `name` has the words of `part`, whole ("James Bond" has "Bond", not "M"). */
+    static boolean hasWords(String name, String part) {
+        String n = " " + name.toLowerCase(Locale.US).replaceAll("[^\\p{L}\\p{N}]+", " ") + " ";
+        String w = part.toLowerCase(Locale.US).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
+        return !w.isEmpty() && n.contains(" " + w + " ");
+    }
+
+    /** A famous collection before an unknown one, then the famous list's order, then the bigger. */
+    private static boolean better(String[] s, String[] than) {
+        int a = rank(FRANCHISES, s[1]), b = rank(FRANCHISES, than[1]);
+        if ((a >= 0) != (b >= 0)) return a >= 0;
+        if (a >= 0) return a < b;
+        return parseInt(s[3]) > parseInt(than[3]);
+    }
+
+    /** True when a collection's name starts the title's (plain) name, "the" and words like "trilogy" left out. */
+    static boolean namedLike(String name, String plainTitle) {
+        if (plainTitle.isEmpty()) return false;
+        String n = plain(name.replaceFirst("(?i)\\s+(trilogy|film series|series|in film|films|saga|franchise)$", ""));
+        String t = plainTitle;
+        if (n.startsWith("the")) n = n.substring(3);
+        if (t.startsWith("the")) t = t.substring(3);
+        return !n.isEmpty() && t.startsWith(n);
     }
 
     /**
@@ -240,7 +392,8 @@ final class Franchise {
             String imdb = r[1].trim(), name = r[2].trim(), date = r.length > 3 && r[3].length() >= 10 ? r[3].substring(0, 10) : "";
             if (!imdb.matches("tt\\d+") || name.isEmpty() || name.toLowerCase(Locale.US).startsWith("untitled")) continue;
             String[] had = byImdb.get(imdb);
-            if (had == null) byImdb.put(imdb, new String[]{imdb, name, date});
+            String groups = r.length > 4 ? r[4].trim() : "";
+            if (had == null) byImdb.put(imdb, new String[]{imdb, name, date, groups});
             else if (!date.isEmpty() && (had[2].isEmpty() || date.compareTo(had[2]) < 0)) had[2] = date;
         }
         List<String[]> out = new ArrayList<>(byImdb.values());
@@ -248,6 +401,64 @@ final class Franchise {
             if (x[2].isEmpty() != y[2].isEmpty()) return x[2].isEmpty() ? 1 : -1;
             return newestFirst ? y[2].compareTo(x[2]) : x[2].compareTo(y[2]);
         });
+        pickGroups(out);
+        return out;
+    }
+
+    /**
+     * Each member's own sub-series, from the names of all the series it is in (its fourth field, "a|b"): the
+     * smallest one that at least one other member shares and that is not every member's (the collection itself),
+     * lists left out. The fourth field is then that name, or "" when it has none.
+     */
+    static void pickGroups(List<String[]> members) {
+        Map<String, Integer> size = new HashMap<>();
+        for (String[] m : members) for (String g : groupsOf(m)) size.put(g, size.containsKey(g) ? size.get(g) + 1 : 1);
+        for (String[] m : members) {
+            String best = "";
+            for (String g : groupsOf(m)) {
+                int n = size.get(g);
+                if (n < 2 || n >= members.size() || listLike(g)) continue;
+                if (best.isEmpty() || n < size.get(best)) best = g;
+            }
+            if (m.length > 3) m[3] = best;
+        }
+    }
+
+    private static List<String> groupsOf(String[] m) {
+        List<String> out = new ArrayList<>();
+        if (m.length > 3) for (String g : m[3].split("\\|")) if (!g.trim().isEmpty() && !out.contains(g.trim())) out.add(g.trim());
+        return out;
+    }
+
+    /**
+     * A collection's page in sections, each {heading, titles} in the collection's order: first `lead` (the series
+     * the page was opened from, "This series"), then each sub-series in the order its first title came out, then
+     * the rest under `restWords`. A title is in one section only. With nothing to group by, one section.
+     */
+    static List<Object[]> sections(List<String[]> titles, String[] leadName, List<String[]> lead, String restWords) {
+        List<Object[]> out = new ArrayList<>();
+        List<String> used = new ArrayList<>();
+        if (lead != null && !lead.isEmpty()) {
+            out.add(new Object[]{"This series   ·   " + leadName[2], new ArrayList<>(lead)});
+            for (String[] t : lead) used.add(t[3]);
+        }
+        Map<String, List<String[]>> groups = new LinkedHashMap<>();
+        List<String[]> rest = new ArrayList<>();
+        for (String[] t : titles) {
+            if (used.contains(t[3])) continue;
+            used.add(t[3]);
+            String g = t.length > 7 ? t[7] : "";
+            if (g.isEmpty() || leadName != null && plain(g).equals(plain(leadName[2]))) rest.add(t);
+            else {
+                if (!groups.containsKey(g)) groups.put(g, new ArrayList<String[]>());
+                groups.get(g).add(t);
+            }
+        }
+        for (Map.Entry<String, List<String[]>> e : groups.entrySet()) {
+            if (e.getValue().size() < 2) rest.addAll(e.getValue());          // a group of one says nothing
+            else out.add(new Object[]{e.getKey(), e.getValue()});
+        }
+        if (!rest.isEmpty()) out.add(new Object[]{out.isEmpty() ? "" : restWords, rest});
         return out;
     }
 
@@ -320,22 +531,64 @@ final class Franchise {
 
     /** The series a title (by IMDb id) is part of, with how many titles each has, and its production companies. */
     static String linksQuery(String imdb) {
+        return linksQuery("P345", imdb);
+    }
+
+    /**
+     * Everything a title (found by `property` = `value`: its IMDb or TMDB id) belongs to, in one question: its
+     * series (P179) and universes (P8345) with how many titles each has, the titles it follows or is followed by,
+     * its characters and what it is based on with how many titles share them, and its production companies.
+     */
+    static String linksQuery(String property, String value) {
+        String has = " ?m wdt:P345 ?mi.";
         return "SELECT ?p ?s (SAMPLE(COALESCE(?le, ?lm)) AS ?name) (COUNT(DISTINCT ?m) AS ?n) WHERE {"
-                + " ?f wdt:P345 \"" + imdb + "\"."
-                + " { ?f wdt:P179 ?s. BIND(\"" + SERIES + "\" AS ?p) FILTER NOT EXISTS { ?s wdt:P31 wd:Q13406463 } ?m wdt:P179 ?s; wdt:P345 ?mi. }"
+                + " ?f wdt:" + property + " \"" + value + "\"."
+                + " { ?f wdt:P179 ?s. BIND(\"" + SERIES + "\" AS ?p) FILTER NOT EXISTS { ?s wdt:P31 wd:Q13406463 } ?m wdt:P179 ?s." + has + " }"
+                + " UNION { ?f wdt:P8345 ?s. BIND(\"universe\" AS ?p) ?m wdt:P8345 ?s." + has + " }"
+                + " UNION { ?f " + NEXT + " ?s. ?s wdt:P345 ?si. BIND(\"next\" AS ?p) BIND(?s AS ?m) }"
+                + " UNION { ?f wdt:P674 ?s. BIND(\"character\" AS ?p) ?m wdt:P674 ?s." + has + " }"
+                + " UNION { ?f wdt:P144 ?s. BIND(\"based\" AS ?p) ?m wdt:P144 ?s." + has + " }"
                 + " UNION { ?f wdt:P272 ?s. BIND(\"" + STUDIO + "\" AS ?p) }"
                 + " OPTIONAL { ?s rdfs:label ?le FILTER(lang(?le) = \"en\") } OPTIONAL { ?s rdfs:label ?lm FILTER(lang(?lm) = \"mul\") }"
                 + " } GROUP BY ?p ?s";
     }
 
+    /**
+     * One step from a title to the titles it is linked to as a line: follows / followed by, replaces / replaced
+     * by, its derivative works (a spin-off), and the titles based on it.
+     */
+    private static final String NEXT = "(wdt:P155|wdt:P156|wdt:P1365|wdt:P1366|wdt:P4969|^wdt:P144)";
+
     /** The titles of a series (every one), or of a studio (its newest released ones), with names and dates. */
     static String membersQuery(String[] c) {
         boolean studio = STUDIO.equals(c[0]);
-        return "SELECT ?m ?imdb (SAMPLE(COALESCE(?le, ?lm, ?t)) AS ?name) (MIN(?d) AS ?date) WHERE {"
-                + " ?m wdt:" + (studio ? "P272" : "P179") + " wd:" + c[1] + "; wdt:P345 ?imdb."
+        String id = c[1], how;
+        // How its titles are found: a studio's films, a chain of sequels, a character's or a work's, a series'.
+        if (studio) how = " ?m wdt:P272 wd:" + id + ".";
+        else if (id.startsWith("chain:")) {
+            // Its sequel line both ways, and one step to what it was made from or into (a spin-off, a remake).
+            String q = "wd:" + id.substring(6);
+            how = " { " + q + " (wdt:P155|wdt:P156|^wdt:P155|^wdt:P156)* ?m. } UNION { " + q + " " + NEXT + " ?m. }";
+        }
+        else if (id.startsWith("char:")) how = " ?m wdt:P674 wd:" + id.substring(5) + ".";
+        else if (id.startsWith("based:")) how = " ?m wdt:P144 wd:" + id.substring(6) + ".";
+        // A series' or universe's titles, and those of the series inside it one level down (Peter Jackson's
+        // Middle-earth films are two trilogies, which are its members themselves and have no IMDb id).
+        // Only through a pure collection (no IMDb id of its own): through a TV series it would bring its episodes.
+        else how = " { ?m wdt:P179|wdt:P8345 wd:" + id + ". } UNION { ?t2 wdt:P179|wdt:P8345 wd:" + id + "."
+                + " FILTER NOT EXISTS { ?t2 wdt:P345 ?t2i } ?m wdt:P179 ?t2. }";
+        // Names in any language when there is no English one: the catalogue gives the name shown, matched by IMDb id.
+        // For a series or universe, the names of the series each title is in, so its page can be shown in groups.
+        boolean grouped = !studio && id.matches("Q\\d+");
+        return "SELECT ?m ?imdb (SAMPLE(COALESCE(?le, ?lm, ?t, ?la)) AS ?name) (MIN(?d) AS ?date)"
+                + (grouped ? " (GROUP_CONCAT(DISTINCT ?gl; separator=\"|\") AS ?groups)" : "") + " WHERE {"
+                + (grouped ? " OPTIONAL { ?m wdt:P179 ?g. FILTER(?g != wd:" + id + ") ?g rdfs:label ?gl FILTER(lang(?gl) = \"en\") }" : "")
+                + how + " ?m wdt:P345 ?imdb."
+                // Films and series only: never an episode or a season of one.
+                + " FILTER NOT EXISTS { ?m wdt:P31 wd:Q21191270 } FILTER NOT EXISTS { ?m wdt:P31 wd:Q3464665 }"
                 + (studio ? " ?m wdt:P577 ?d." : " OPTIONAL { ?m wdt:P577|wdt:P580 ?d. }")
                 + " OPTIONAL { ?m rdfs:label ?le FILTER(lang(?le) = \"en\") } OPTIONAL { ?m rdfs:label ?lm FILTER(lang(?lm) = \"mul\") }"
-                + " OPTIONAL { ?m wdt:P1476 ?t }"
+                + " OPTIONAL { ?m wdt:P1476 ?t } OPTIONAL { ?m rdfs:label ?la }"
                 + " } GROUP BY ?m ?imdb" + (studio ? " HAVING (MIN(?d) <= NOW()) ORDER BY DESC(?date) LIMIT " + MOST : " LIMIT " + (MOST * 2));
     }
 
@@ -375,6 +628,11 @@ final class Franchise {
     /** Questions that failed, by what was asked, and when: not asked again for ten minutes. */
     private static final Map<String, Long> failed = new HashMap<>();
     private static boolean restored;
+    /**
+     * Where they are kept on the stick. Version 2: universes, sequels, characters and the catalogue's own series
+     * came in, so what version 1 said (often nothing) is asked again.
+     */
+    private static final String LINKS_KEY = "sets_links2", TITLES_KEY = "sets_titles2";
 
     /** What a title belongs to if it is known now (no network; null when it must be asked). Main thread is fine. */
     static synchronized Links knownLinks(String imdb) {
@@ -399,20 +657,71 @@ final class Franchise {
 
     /** What a title belongs to, asked of Wikidata when not known; null when that failed. Off the main thread. */
     static Links linksFor(SharedPreferences p, String imdb) {
-        if (imdb == null || !imdb.matches("tt\\d+")) return null;
+        return linksFor(p, imdb, imdb, "", "", false);
+    }
+
+    /** Under what a title's links are kept: its IMDb id, else its catalogue id. */
+    static String linksKey(String imdb, String id) {
+        return imdb != null && imdb.matches("tt\\d+") ? imdb : "id:" + id;
+    }
+
+    /**
+     * What the title `key` (see linksKey) belongs to, asked when not known; null when that failed. It is found by its
+     * IMDb id; a re-release or special edition with none ("Avengers Endgame: Encore") by the IMDb id of the film it
+     * is, found in the catalogue by name; else by its TMDB id. When Wikidata gives no series, or only a big one
+     * (Iron Man is only in the Marvel Cinematic Universe there), the catalogue's own titles with the same base name
+     * (Iron Man, Iron Man 2, Iron Man 3) make the row. One question to Wikidata, at most one to the catalogue.
+     * Off the main thread.
+     */
+    static Links linksFor(SharedPreferences p, String key, String imdb, String tmdb, String title, boolean show) {
         restore(p);
-        Links have = knownLinks(imdb);
-        if (have != null || recentlyFailed("l" + imdb)) return have;
+        Links have = knownLinks(key);
+        String[] had = have == null ? null : have.row();
+        // The catalogue's own series is kept with its titles; when those have been let go, it is all asked again.
+        boolean lost = had != null && had[1].startsWith("jw:") && knownTitles(had[1]) == null;
+        if ((have != null && !lost) || recentlyFailed("l" + key)) return have;
         try {
-            Links got = links(csv(ask(linksQuery(imdb))));
+            String name = title == null ? "" : title, plainName = stripEdition(name);
+            // A special edition is the film itself: its own IMDb id (when it has one) is unknown to Wikidata.
+            if (!plainName.equals(name.trim())) {
+                String film = Charts.imdbByName(p, plainName, show);
+                if (film.matches("tt\\d+")) imdb = film;
+            }
+            Links got;
+            if (imdb != null && imdb.matches("tt\\d+")) got = links(csv(ask(linksQuery("P345", imdb))), plainName);
+            else if (tmdb != null && tmdb.matches("\\d+")) got = links(csv(ask(linksQuery(show ? "P4983" : "P4947", tmdb))), plainName);
+            else got = new Links();
+            String[] row = got.row();
+            if (!plainName.isEmpty() && (row == null || parseInt(row[3]) > 20)) {
+                // The catalogue's own series by name; the big Wikidata one, if any, becomes the bigger one it is also in.
+                List<String[]> same;
+                try {
+                    same = sameBase(plainName, show, Charts.search(p, baseTitle(plainName)));
+                } catch (Exception e) {
+                    same = new ArrayList<>();              // what Wikidata said is still worth keeping
+                }
+                if (!same.isEmpty()) {
+                    String id = "jw:" + plain(baseTitle(plainName)) + (show ? ":s" : ":m");
+                    synchronized (Franchise.class) {
+                        titles.put(id, new Object[]{same, System.currentTimeMillis()});
+                    }
+                    String[] mine = {SERIES, id, baseTitle(plainName), String.valueOf(same.size()), "Series"};
+                    if (row == null) got.series.add(mine);
+                    else {
+                        got.series.clear();
+                        got.series.add(mine);
+                        got.series.add(new String[]{SERIES, row[1], row[2], row[3], "Universe"});
+                    }
+                }
+            }
             synchronized (Franchise.class) {
-                links.put(imdb, new Object[]{got, System.currentTimeMillis()});
+                links.put(key, new Object[]{got, System.currentTimeMillis()});
             }
             save(p);
             return got;
         } catch (Exception e) {
             Log.w(TAG, "links failed: " + e.getClass().getSimpleName());
-            fail("l" + imdb);
+            fail("l" + key);
             return null;
         }
     }
@@ -425,6 +734,7 @@ final class Franchise {
         restore(p);
         List<String[]> have = knownTitles(c[1]);
         if (have != null || recentlyFailed("t" + c[1])) return have;
+        if (c[1].startsWith("jw:")) return null;          // the catalogue's own series: kept when it was found, or gone
         try {
             List<String[]> wanted = members(csv(ask(membersQuery(c))), STUDIO.equals(c[0]));
             if (wanted.size() > MOST) wanted = wanted.subList(0, MOST);
@@ -446,7 +756,7 @@ final class Franchise {
     static synchronized void purge(SharedPreferences p) {
         links.clear();
         titles.clear();
-        p.edit().remove("sets_links1").remove("sets_titles1").remove("sets_seen1").apply();
+        p.edit().remove("sets_links1").remove("sets_titles1").remove(LINKS_KEY).remove(TITLES_KEY).remove("sets_seen1").apply();
     }
 
     private static void save(SharedPreferences p) {
@@ -455,7 +765,9 @@ final class Franchise {
             synchronized (Franchise.class) {
                 for (Map.Entry<String, Object[]> e : links.entrySet()) {
                     JSONArray arr = new JSONArray().put((Long) e.getValue()[1]);
-                    for (String[] c : ((Links) e.getValue()[0]).all()) arr.put(new JSONArray().put(c[0]).put(c[1]).put(c[2]).put(c.length > 3 ? c[3] : ""));
+                    Links one = (Links) e.getValue()[0];
+                    for (String[] c : one.all()) arr.put(new JSONArray().put(c[0]).put(c[1]).put(c[2]).put(c.length > 3 ? c[3] : "")
+                            .put(c.length > 4 ? c[4] : "").put(c == one.extra ? "extra" : ""));
                     l.put(e.getKey(), arr);
                 }
                 for (Map.Entry<String, Object[]> e : titles.entrySet()) {
@@ -468,7 +780,7 @@ final class Franchise {
                     t.put(e.getKey(), arr);
                 }
             }
-            p.edit().putString("sets_links1", l.toString()).putString("sets_titles1", t.toString()).apply();
+            p.edit().putString(LINKS_KEY, l.toString()).putString(TITLES_KEY, t.toString()).remove("sets_links1").remove("sets_titles1").apply();
         } catch (Exception e) {
             Log.w(TAG, "save failed: " + e.getClass().getSimpleName());
         }
@@ -481,7 +793,7 @@ final class Franchise {
             restored = true;
         }
         try {
-            JSONObject l = new JSONObject(p.getString("sets_links1", "{}")), t = new JSONObject(p.getString("sets_titles1", "{}"));
+            JSONObject l = new JSONObject(p.getString(LINKS_KEY, "{}")), t = new JSONObject(p.getString(TITLES_KEY, "{}"));
             synchronized (Franchise.class) {
                 for (java.util.Iterator<String> it = l.keys(); it.hasNext(); ) {
                     String k = it.next();
@@ -489,8 +801,9 @@ final class Franchise {
                     Links one = new Links();
                     for (int i = 1; i < arr.length(); i++) {
                         JSONArray c = arr.getJSONArray(i);
-                        String[] row = {c.getString(0), c.getString(1), c.getString(2), c.optString(3)};
-                        if (SERIES.equals(row[0])) one.series.add(row);
+                        String[] row = {c.getString(0), c.getString(1), c.getString(2), c.optString(3), c.optString(4)};
+                        if ("extra".equals(c.optString(5))) one.extra = row;
+                        else if (SERIES.equals(row[0])) one.series.add(row);
                         else one.studios.add(new String[]{row[0], row[1], row[2]});
                     }
                     if (!links.containsKey(k)) links.put(k, new Object[]{one, arr.getLong(0)});

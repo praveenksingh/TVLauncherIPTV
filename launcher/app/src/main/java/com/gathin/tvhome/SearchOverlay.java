@@ -221,12 +221,19 @@ final class SearchOverlay {
      * then opened that app), Up and Right on the top bar, and Menu opened the Control Center under the pane.
      */
     boolean onKey(KeyEvent e) {
+        if (a.today != null && a.today.quickOpen()) return a.today.quickKey(e);
         int k = e.getKeyCode();
         if (k == KeyEvent.KEYCODE_BACK) {
             if (e.getAction() == KeyEvent.ACTION_UP) close();
             return true;
         }
-        if (k == KeyEvent.KEYCODE_MENU) return true;
+        if (k == KeyEvent.KEYCODE_MENU) {
+            // Menu on a title: what can be done to it without opening it (Encore's quick menu, over the pane).
+            View f = layer == null ? null : layer.findFocus();
+            Object t = f == null ? null : f.getTag(R.id.still_id);
+            if (e.getAction() == KeyEvent.ACTION_UP && t instanceof String[] && a.today != null) a.today.quickMenu((String[]) t, null);
+            return true;
+        }
         if (a.plainKey(e)) return true;              // the box moved its cursor, or the results scrolled
         int dir = k == KeyEvent.KEYCODE_DPAD_UP ? View.FOCUS_UP : k == KeyEvent.KEYCODE_DPAD_DOWN ? View.FOCUS_DOWN
                 : k == KeyEvent.KEYCODE_DPAD_LEFT ? View.FOCUS_LEFT : k == KeyEvent.KEYCODE_DPAD_RIGHT ? View.FOCUS_RIGHT : 0;
@@ -392,11 +399,14 @@ final class SearchOverlay {
         List<String> notes = new ArrayList<>();
         if (where != null) notes.add(where);
         if (!t[1].isEmpty()) notes.add(t[1]);
+        String seasons = Charts.seasons(t[3]);                // where the year shows, a series' seasons show too
+        if (!seasons.isEmpty()) notes.add(seasons);
         if (where == null && t.length > 5 && !t[5].isEmpty()) notes.add("IMDb " + t[5]);
         row("title:" + t[3], glyph, t[0], TextUtils.join("  ·  ", notes), () -> {
             close();
             a.today.openTitleNow(t);
         });
+        results.getChildAt(results.getChildCount() - 1).setTag(R.id.still_id, t);   // for Menu: the title itself
     }
 
     private void draw(String words) {
