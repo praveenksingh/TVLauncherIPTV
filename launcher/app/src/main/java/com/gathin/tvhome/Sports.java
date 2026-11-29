@@ -82,8 +82,11 @@ final class Sports {
          */
         boolean timeTbd;
 
-        /** What a game that will not be played as listed says: "Postponed", "Canceled", "Abandoned" (state "off"). */
+        /** What a game that will not be played as listed says: "Postponed", "Canceled" (state "off"). */
         String offWords = "Postponed";
+
+        /** Stopped and not finished (state "post"): kept for its day like a finished game, reading "Abandoned". */
+        boolean abandoned;
 
         boolean live() {
             return playing() && !stale;
@@ -204,6 +207,23 @@ final class Sports {
     }
 
     /**
+     * Puts ESPN's status name on a game. Postponed and canceled games go to state "off" (left off the row). An
+     * abandoned one was played in part: it stays "post", so it keeps its card and its tracking for the day like a
+     * finished game, and reads "Abandoned" instead of "Final".
+     */
+    static void markOff(Game g, String status) {
+        String off = offWords(status);
+        if (off == null) return;
+        if ("STATUS_ABANDONED".equals(status)) {
+            g.state = "post";
+            g.abandoned = true;
+        } else {
+            g.state = "off";
+            g.offWords = off;
+        }
+    }
+
+    /**
      * What an alert watches in a game. Football, soccer, hockey and baseball: the state and the score, so each score
      * is told. Basketball scores every minute, so there it is the state and the quarter (or half): the alert comes at
      * each break and at the end, with the score as it stands.
@@ -292,11 +312,7 @@ final class Sports {
             String nm = type.optString("name", "");
             g.atBreak = nm.contains("END_PERIOD") || nm.contains("HALFTIME");
             if (type.optBoolean("completed") && "pre".equals(g.state)) g.state = "post";
-            String off = offWords(type.optString("name"));
-            if (off != null) {
-                g.state = "off";
-                g.offWords = off;
-            }
+            markOff(g, type.optString("name"));
         }
         g.timeTbd = !c.optBoolean("timeValid", true);
         JSONArray teams = c.optJSONArray("competitors");
@@ -753,11 +769,7 @@ final class Sports {
                 g.state = t.optString("state", "pre");
                 g.detail = t.optString("shortDetail", "");
                 if (t.optBoolean("completed") && "pre".equals(g.state)) g.state = "post";
-                String off = offWords(t.optString("name"));
-                if (off != null) {
-                    g.state = "off";
-                    g.offWords = off;
-                }
+                markOff(g, t.optString("name"));
             }
             g.away.name = gp;
             g.away.nick = country;
@@ -1296,7 +1308,7 @@ final class Sports {
             if (d.equalsIgnoreCase("HT") || d.toLowerCase(Locale.US).startsWith("half")) return "HT";
             return "LIVE " + d;
         }
-        if (g.done()) return "Final";
+        if (g.done()) return g.abandoned ? "Abandoned" : "Final";
         if ("off".equals(g.state)) return g.offWords;
         if (g.timeTbd) return tbdWords(g.start, dayStart);
         String time = new SimpleDateFormat("h:mm a", Locale.US).format(new Date(g.start));
@@ -1321,7 +1333,7 @@ final class Sports {
     static String when(Game g) {
         if (g.stale) return g.race() ? "Timing unavailable" : "Score unavailable";
         if (g.live()) return g.detail.isEmpty() ? "Live" : g.detail;
-        if (g.done()) return finalWords(g.detail);
+        if (g.done()) return g.abandoned ? "Abandoned" : finalWords(g.detail);
         if ("off".equals(g.state)) return g.offWords;
         if (g.timeTbd) return tbdWords(g.start, startOfToday());
         SimpleDateFormat t = new SimpleDateFormat("h:mm a", Locale.US);

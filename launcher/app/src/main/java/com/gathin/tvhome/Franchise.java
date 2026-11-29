@@ -655,6 +655,7 @@ final class Franchise {
     }
 
     private static String ask(String sparql) throws Exception {
+        if (quietMs() > 0) throw new Busy();     // Wikidata asked for quiet (here or in Connections): nothing sent
         HttpURLConnection c = (HttpURLConnection) new URL("https://query.wikidata.org/sparql?query="
                 + URLEncoder.encode(sparql, "UTF-8")).openConnection();
         try {
@@ -1014,7 +1015,10 @@ final class Franchise {
     }
     // ---- Wikidata's "too many questions" -------------------------------------------------------------------
 
-    /** Until when Wikidata asked for quiet (it answers 429 to bursts); the warm-up asks nothing before then. */
+    /**
+     * Until when Wikidata asked for quiet (it answers 429 to bursts). Shared by these lookups and Connections', as
+     * both ask query.wikidata.org: neither asks, nor the warm-up, before then.
+     */
     static volatile long quietUntil;
 
     /** How long Wikidata still wants quiet, in ms (0: none). */
