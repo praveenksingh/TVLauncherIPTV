@@ -2343,24 +2343,35 @@ public class IptvActivity extends Activity {
                         }
                         // Menu on a card: its quick menu, with Resume where it was left and a row that takes it
                         // out of this row.
+                        // The card leaves the row where it is and the selector moves to its neighbour; only the
+                        // last card redraws Home (the row goes). The notice comes after: a redraw clears notices.
+                        final Runnable drop = () -> {
+                            IptvStore.forgetTitle(this, s.itemKey);
+                            ViewGroup in = (ViewGroup) card.getParent();
+                            int at = in == null ? -1 : in.indexOfChild(card);
+                            View near = at < 0 ? null : in.getChildAt(at + 1) != null ? in.getChildAt(at + 1) : in.getChildAt(at - 1);
+                            if (near != null && near.isFocusable()) {
+                                // The neighbour takes the first card's place as where the selector lands on Home.
+                                if ("first".equals(card.getTag())) near.setTag("first");
+                                near.requestFocus();
+                                in.removeView(card);
+                            } else rebuild();
+                            notice(s.name + " removed from Continue Watching");
+                        };
+                        final String removeWords = "Remove from Continue Watching";
+                        tip(card, () -> "Options");
                         if (x != null) {
-                            tip(card, () -> "Options");
                             final Runnable play = x.kind == Xtream.SERIES ? () -> playSeries(x) : () -> playFilm(x, false);
-                            // The card leaves the row where it is and the selector moves to its neighbour; only the
-                            // last card redraws Home (the row goes). The notice comes after: a redraw clears notices.
-                            final List<Runnable> drop = java.util.Collections.singletonList(() -> {
-                                IptvStore.forgetTitle(this, s.itemKey);
-                                ViewGroup in = (ViewGroup) card.getParent();
-                                int at = in == null ? -1 : in.indexOfChild(card);
-                                View near = at < 0 ? null : in.getChildAt(at + 1) != null ? in.getChildAt(at + 1) : in.getChildAt(at - 1);
-                                if (near != null && near.isFocusable()) {
-                                    near.requestFocus();
-                                    in.removeView(card);
-                                } else rebuild();
-                                notice(s.name + " removed from Continue Watching");
-                            });
                             card.setOnKeyListener((v, code, e) -> quickKey(code, e, x, IptvStore.playWords(s, false), play, null,
-                                    java.util.Collections.singletonList("Remove from Continue Watching"), drop));
+                                    java.util.Collections.singletonList(removeWords), java.util.Collections.singletonList(drop)));
+                        } else {
+                            // A title gone from the lists cannot be played or marked, but it can still be taken out.
+                            card.setOnKeyListener((v, code, e) -> {
+                                if (code != KeyEvent.KEYCODE_MENU) return false;
+                                if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0)
+                                    menu(s.name, new String[]{removeWords}, -1, c -> drop.run());
+                                return true;
+                            });
                         }
                         row.addView(card);
                     }
