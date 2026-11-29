@@ -585,6 +585,11 @@ final class Sheet {
                 row.on(on);
             });
         }
+        // The profile's lists and settings in a file, for a TV in another home: never the IPTV account or PINs.
+        setting(card, "Save to a file for another TV", "Lists and settings, without the IPTV account or PINs", "", row -> {
+            row.value("Saving…");
+            ProfileMove.exportLater(a, id, row::value);
+        });
         if (!Profiles.isMain(p)) {
             setting(card, "Remove profile", "Deletes " + p[1] + "'s settings, dock and lists from this stick", null, row -> {
                 if (Profiles.still(a, id)) a.notice("Switch to another profile first, then remove this one");

@@ -1,0 +1,273 @@
+package com.gathin.tvhome;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Takes one profile to a TV in another home through a file (see ProfileFile for what it holds and what it never
+ * holds). The file is written to this app's own folder on the stick's storage, which a computer reads over adb
+ * without root; nothing is sent anywhere.
+ *
+ * The main profile's file is also kept fresh by itself (profile-main-latest.json, and the day's dated copy):
+ * when the TV goes to sleep, and at most once an hour while the home screen is in front, each time only when
+ * something changed. Importing a newer file under the same name brings the imported profile up to date.
+ */
+final class ProfileMove {
+
+    /** The log tag the computer-side commands read. Only file names and short results go there. */
+    private static final String CMD = "TvHomeCmd";
+    private static final long HOUR = 3600_000L;
+
+    /** One background worker: files are written in turn, never on the main thread. */
+    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    /** What the last fresh copy of the main profile held (ProfileFile.fingerprint), and when it was checked. */
+    private static String lastPrint;
+    private static long lastCheck;
+
+    private ProfileMove() {
+    }
+
+    /** Where the files go: Android/data/<this app>/files on the stick's storage. */
+    static File dir(Context c) {
+        return c.getExternalFilesDir(null);
+    }
+
+    private static String day() {
+        return new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
+    }
+
+    // ---- writing a profile's file ------------------------------------------------------------------------
+
+    /** The texts that must never reach the file: this TV's IPTV account and the profile's subtitles key. */
+    private static List<String> secrets(Context c, SharedPreferences own) {
+        SharedPreferences account = Xtream.prefs(c);
+        return ProfileFile.secrets(account.getString("server", ""), account.getString("user", ""),
+                account.getString("pass", ""), own.getString("os_key", ""));
+    }
+
+    /** The file's text for profile `id`, or null when there is no such profile (or it is the guest). */
+    static String text(Context c, String id) {
+        String[] p = Profiles.find(c, id);
+        if (p == null || Profiles.isGuest(p)) return null;
+        SharedPreferences own = c.getSharedPreferences(Profiles.file(id), Context.MODE_PRIVATE);
+        // A profile sharing the main profile's lists takes those lists with it.
+        SharedPreferences lists = Profiles.shares(p) ? c.getSharedPreferences(Profiles.file("main"), Context.MODE_PRIVATE) : own;
+        Map<String, ?> all = own.getAll();
+        String made = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new Date());
+        return ProfileFile.encode(id, p[1], made, ProfileFile.filter(all), lists.getString("library", "{}"), secrets(c, own));
+    }
+
+    /** Writes `text` to `name` in dir(), whole or not at all. */
+    private static void write(File dir, String name, String text) throws Exception {
+        File tmp = new File(dir, name + ".part"), out = new File(dir, name);
+        try (FileOutputStream f = new FileOutputStream(tmp)) {
+            f.write(text.getBytes(StandardCharsets.UTF_8));
+            f.getFD().sync();
+        }
+        if (!tmp.renameTo(out)) {
+            out.delete();
+            if (!tmp.renameTo(out)) throw new java.io.IOException("rename");
+        }
+    }
+
+    /**
+     * Writes profile `id`'s file (the dated one and the latest copy) and returns the dated file's name. Throws
+     * IllegalArgumentException with a line for the owner when it cannot.
+     */
+    static String export(Context c, String id) throws Exception {
+        String text = text(c, id);
+        if (text == null) throw new IllegalArgumentException("No profile " + id + " to save");
+        File dir = dir(c);
+        if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) throw new IllegalArgumentException("The stick's storage is not ready");
+        String name = ProfileFile.fileName(id, day());
+        write(dir, name, text);
+        write(dir, ProfileFile.fileName(id, "latest"), text);
+        if ("main".equals(id)) {
+            synchronized (ProfileMove.class) {
+                lastPrint = ProfileFile.fingerprint(text);
+            }
+        }
+        return name;
+    }
+
+    /** export() off the main thread; `done` gets the file name or a line saying what went wrong, on the main thread. */
+    static void exportLater(final Context c, final String id, final java.util.function.Consumer<String> done) {
+        final Context app = c.getApplicationContext();
+        WORKER.execute(() -> {
+            String said;
+            try {
+                said = export(app, id);
+                Log.i(CMD, "exported " + said);
+            } catch (IllegalArgumentException e) {
+                said = e.getMessage();
+                Log.i(CMD, "export failed: " + said);
+            } catch (Exception e) {
+                said = "Could not write the file";
+                Log.i(CMD, "export failed: " + e.getClass().getSimpleName());
+            }
+            final String line = said;
+            if (done != null) MAIN.post(() -> done.accept(line));
+        });
+    }
+
+    // ---- keeping the main profile's file fresh -----------------------------------------------------------
+
+    /** Writes the main profile's file again when it changed; with `hourly`, at most once an hour. */
+    static void keepFresh(Context c, final boolean hourly) {
+        final Context app = c.getApplicationContext();
+        long now = System.currentTimeMillis();
+        synchronized (ProfileMove.class) {
+            if (hourly && lastCheck > 0 && now - lastCheck < HOUR) return;
+            lastCheck = now;
+        }
+        WORKER.execute(() -> {
+            try {
+                String text = text(app, "main");
+                if (text == null) return;
+                String print = ProfileFile.fingerprint(text);
+                File dir = dir(app), latest = dir == null ? null : new File(dir, ProfileFile.fileName("main", "latest"));
+                synchronized (ProfileMove.class) {
+                    if (print.equals(lastPrint) && latest != null && latest.exists()) return;
+                }
+                Log.i(CMD, "kept fresh " + export(app, "main"));
+            } catch (Exception e) {
+                Log.w(CMD, "keep fresh: " + e.getClass().getSimpleName());
+            }
+        });
+    }
+
+    private static final Runnable TICK = new Runnable() {
+        @Override
+        public void run() {
+            Context c = ticking;
+            if (c == null) return;
+            keepFresh(c, true);
+            MAIN.postDelayed(this, HOUR);
+        }
+    };
+    private static Context ticking;
+
+    /** The home screen is in front: check now (at most hourly), then every hour while it stays. */
+    static void homeShown(Context c) {
+        ticking = c.getApplicationContext();
+        MAIN.removeCallbacks(TICK);
+        TICK.run();
+    }
+
+    static void homeHidden() {
+        MAIN.removeCallbacks(TICK);
+        ticking = null;
+    }
+
+    // ---- reading a file as a profile ---------------------------------------------------------------------
+
+    /**
+     * Makes the profile in `file` a profile on this TV, named `as` (or the name in the file when empty). A
+     * grown-up's profile with its own lists. When a profile of that name was itself made from a file, it is
+     * brought up to date from this one instead; any other profile of that name is never touched. Returns a line
+     * saying what happened; throws IllegalArgumentException with a line for the owner when it cannot.
+     */
+    static String importFile(Context c, File file, String as) throws Exception {
+        if (file == null || !file.isFile()) throw new IllegalArgumentException("No file at that place. Copy it to the TV first.");
+        if (file.length() > 8_000_000L) throw new IllegalArgumentException("The file is too big to be a profile.");
+        byte[] bytes = new byte[(int) file.length()];
+        try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+            int got = 0;
+            while (got < bytes.length) {
+                int n = in.read(bytes, got, bytes.length - got);
+                if (n < 0) break;
+                got += n;
+            }
+        }
+        ProfileFile.Contents in = ProfileFile.decode(new String(bytes, StandardCharsets.UTF_8));
+        String name = Profiles.cleanName(as == null || as.trim().isEmpty() ? in.name : as);
+        if (name.isEmpty()) throw new IllegalArgumentException("Give the profile a name (--es import_as Name).");
+        String[] p = null;
+        for (String[] each : Profiles.all(c)) if (each[1].equalsIgnoreCase(name)) p = each;
+        boolean update = p != null;
+        if (update) {
+            SharedPreferences had = c.getSharedPreferences(Profiles.file(p[0]), Context.MODE_PRIVATE);
+            if (Profiles.isMain(p) || Profiles.isGuest(p) || !had.contains(ProfileFile.IMPORTED_FROM)) {
+                throw new IllegalArgumentException("There is already a profile called " + p[1]
+                        + " that was not made from a file. It is left as it is: choose another name.");
+            }
+        } else {
+            if (!Profiles.canAdd(Profiles.all(c))) throw new IllegalArgumentException("This TV has " + Profiles.MAX
+                    + " profiles already. Remove one first.");
+            p = Profiles.add(c, name, Profiles.freeColour(Profiles.all(c)), false);
+            if (p == null) throw new IllegalArgumentException("Could not add a profile called " + name + ".");
+        }
+        SharedPreferences sp = c.getSharedPreferences(Profiles.file(p[0]), Context.MODE_PRIVATE);
+        SharedPreferences.Editor e = sp.edit();
+        // An update replaces what the older file brought: the allowed settings and the library. What this TV
+        // keeps for itself (weather, caches, the PIN in the shared file) stays.
+        for (String k : sp.getAll().keySet()) if (ProfileFile.allowed(k)) e.remove(k);
+        int n = 0;
+        for (Map.Entry<String, Object> s : in.settings.entrySet()) if (put(e, s.getKey(), s.getValue())) n++;
+        e.putString("library", in.library);
+        e.putString(ProfileFile.IMPORTED_FROM, in.id.isEmpty() ? "?" : in.id);
+        if (!e.commit()) throw new IllegalArgumentException("Could not save the profile's settings.");
+        final boolean active = Profiles.still(c, p[0]);
+        MAIN.post(() -> {
+            Library.reset();          // lists read before this are read afresh
+            Charts.reset();
+            Today.reset();
+            if (active) Profiles.stale = true;
+        });
+        return (update ? "updated " : "imported as ") + p[1] + ": " + n + " settings and "
+                + count(in.library) + " titles";
+    }
+
+    /** How many titles a library holds. */
+    private static int count(String library) {
+        Object lib = ProfileFile.Json.parse(library);
+        return lib instanceof Map ? ((Map<?, ?>) lib).size() : 0;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean put(SharedPreferences.Editor e, String k, Object v) {
+        if (v instanceof String) e.putString(k, (String) v);
+        else if (v instanceof Boolean) e.putBoolean(k, (Boolean) v);
+        else if (v instanceof Integer) e.putInt(k, (Integer) v);
+        else if (v instanceof Long) e.putLong(k, (Long) v);
+        else if (v instanceof Float) e.putFloat(k, (Float) v);
+        else if (v instanceof Set) e.putStringSet(k, (Set<String>) v);
+        else return false;
+        return true;
+    }
+
+    /** importFile() off the main thread; `done` gets the result line on the main thread. */
+    static void importLater(final Context c, final String path, final String as, final java.util.function.Consumer<String> done) {
+        final Context app = c.getApplicationContext();
+        WORKER.execute(() -> {
+            String said;
+            try {
+                said = importFile(app, new File(path), as);
+            } catch (IllegalArgumentException e) {
+                said = "import refused: " + e.getMessage();
+            } catch (Exception e) {
+                said = "import failed: " + e.getClass().getSimpleName();
+            }
+            Log.i(CMD, said);
+            final String line = said;
+            if (done != null) MAIN.post(() -> done.accept(line));
+        });
+    }
+}

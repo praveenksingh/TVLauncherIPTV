@@ -178,6 +178,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     // home screen shows next (onResume), where those are cleared and the home screen rebuilt.
                     slept = true;
                     screenWentOff = true;
+                    ProfileMove.keepFresh(c, false);   // the main profile's file for another TV, if it changed
                 }
             }, new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF));
         }
@@ -423,6 +424,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         super.onResume();
         instance = new java.lang.ref.WeakReference<>(this);
         HomeCover.hide();
+        ProfileMove.homeShown(this);         // keeps the main profile's file fresh, at most hourly
         weather.refresh(false);
         Today.update(this, false);
         today.stayOpen = false;
@@ -551,6 +553,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        ProfileMove.homeHidden();
         handler.removeCallbacks(goQuiet);
         if (quietNow) {
             quietNow = false;
@@ -633,6 +636,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             final String words = intent.getStringExtra("search");
             if (picker.isOpen()) picker.close();
             grid.postDelayed(() -> search.show(words), 400);
+        }
+        // `--es export_profile main` writes that profile's file for another TV (log tag TvHomeCmd: its name only).
+        if (intent != null && intent.getStringExtra("export_profile") != null) {
+            ProfileMove.exportLater(this, intent.getStringExtra("export_profile"), null);
+        }
+        // `--es import_profile /sdcard/.../file.json --es import_as Rohan` makes (or updates) a profile from a file.
+        if (intent != null && intent.getStringExtra("import_profile") != null) {
+            ProfileMove.importLater(this, intent.getStringExtra("import_profile"), intent.getStringExtra("import_as"), this::notice);
         }
         if (intent != null && intent.getBooleanExtra("match", false)) grid.postDelayed(today::showMatch, 400);
         if (intent != null && intent.getBooleanExtra("glance", false)) grid.postDelayed(() -> setQuiet(true), 400);
