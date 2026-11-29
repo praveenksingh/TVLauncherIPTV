@@ -415,6 +415,12 @@ final class Transfer {
         boolean take(JSONObject setup);
     }
 
+    /** Why a wait ended with nothing delivered. */
+    interface GaveUp {
+        /** `timedOut`: WAIT_MS passed; otherwise TRIES callers came and none had the code. */
+        void gaveUp(boolean timedOut);
+    }
+
     /** How many callers a wait answers, right or wrong, before it stops: a guesser gets this many tries in all. */
     static final int TRIES = 20;
     /** How long a wait stays open, even with its screen left behind (Home pressed): then the door shuts. */
@@ -425,10 +431,10 @@ final class Transfer {
     /**
      * Waits for a setup sent with `code` (all eleven digits) until stopWaiting() or one arrives. With `testOnly`,
      * only a test stand-in is accepted (for checking the wiring from a computer): a real setup is refused.
-     * `gaveUp` runs (on the waiting thread) when TRIES callers came and none delivered, or WAIT_MS passed: the
-     * wait is over then.
+     * `gaveUp` runs (on the waiting thread) when TRIES callers came and none delivered, or WAIT_MS passed (it is
+     * told which): the wait is over then.
      */
-    static synchronized boolean waitFor(final String code, final boolean testOnly, final Arrived then, final Runnable gaveUp) {
+    static synchronized boolean waitFor(final String code, final boolean testOnly, final Arrived then, final GaveUp gaveUp) {
         stopWaiting();
         try {
             final ServerSocket server = new ServerSocket();
@@ -475,7 +481,7 @@ final class Transfer {
                     }
                 }
                 boolean mine = stopWaiting(server);          // only this wait's door: a newer one may be open by now
-                if (!done && mine && (callers >= TRIES || expired) && gaveUp != null) gaveUp.run();
+                if (!done && mine && (callers >= TRIES || expired) && gaveUp != null) gaveUp.gaveUp(expired);
             }, "transfer-receive").start();
             return true;
         } catch (Exception e) {
