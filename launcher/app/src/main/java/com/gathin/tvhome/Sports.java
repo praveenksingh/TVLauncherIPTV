@@ -196,6 +196,7 @@ final class Sports {
     }
 
     /** Teams matching words ("arsenal", "lakers"): {path, id, name, league}. Network: off the main thread. */
+    /** Teams for a search; null when ESPN could not be reached (not the same as "no teams found"). */
     static List<String[]> search(String words) {
         List<String[]> out = new ArrayList<>();
         try {
@@ -209,7 +210,8 @@ final class Sports {
                 out.add(new String[]{sport + "/" + league, t.optString("id"), t.optString("displayName"), leagueName(sport + "/" + league, t.optString("label"))});
             }
         } catch (Exception e) {
-            Log.w(TAG, "team search failed: " + e);
+            Log.w(TAG, "team search failed: " + e.getClass().getSimpleName());
+            return null;
         }
         return out;
     }

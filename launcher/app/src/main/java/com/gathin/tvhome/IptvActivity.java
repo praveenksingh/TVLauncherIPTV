@@ -2914,6 +2914,11 @@ public class IptvActivity extends Activity {
                 main.post(() -> {
                     if (!q.equals(box.getText().toString().trim())) return;
                     found.removeAllViews();
+                    if (teams == null) {
+                        focusAfter[0] = false;
+                        found.addView(text("Couldn't reach ESPN. Check the connection and search again.", 13, 0x99FFFFFF));
+                        return;
+                    }
                     if (teams.isEmpty()) {
                         focusAfter[0] = false;
                         found.addView(text("No teams found for " + q, 13, 0x99FFFFFF));
