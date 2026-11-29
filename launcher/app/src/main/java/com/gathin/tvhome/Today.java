@@ -210,10 +210,82 @@ final class Today {
         return page != null;
     }
 
-    /** While the sheet is up over this page, none of its cards can take the selector. */
+    /**
+     * While the sheet is up over this page, none of its cards can take the selector. When it goes, the selector
+     * comes back to what was selected under it (it used to land on the first title, or on nothing). Called by the
+     * sheet before it is removed, so the selector has somewhere to go.
+     */
     void setFocusBlocked(boolean blocked) {
+        if (blocked) remember();
         if (page instanceof ViewGroup) ((ViewGroup) page).setDescendantFocusability(
                 blocked ? ViewGroup.FOCUS_BLOCK_DESCENDANTS : ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        if (!blocked) giveBack(true);
+    }
+
+    /** What was selected when a sheet or the search went over this page: the view, and how to find it again. */
+    private View before;
+    private List<String> beforeKeys;
+    private int beforeAt;
+    private String beforeKey;
+    /** Which page it was on ({open, detail, newsOpen}): on another page it is not looked for. */
+    private Object[] beforeWhere;
+
+    private void remember() {
+        View f = page == null ? null : page.findFocus();
+        if (f == null) return;
+        before = f;
+        beforeKeys = keysOf(items);
+        beforeAt = items.indexOf(f);
+        beforeKey = keyOf(f);
+        beforeWhere = new Object[]{open, detail, newsOpen};
+    }
+
+    /**
+     * The sheet or the search has gone: the selector goes back to what was selected under it. When the page was
+     * drawn again meanwhile, the same thing is found on the new page (`redrawn`); for the search it is not, since a
+     * page drawn then is one the search opened (a title), which placed the selector itself.
+     */
+    private void giveBack(boolean redrawn) {
+        View b = before;
+        before = null;
+        if (page == null || b == null) return;
+        if (inPage(b) && b.isShown()) {
+            b.requestFocus();
+            return;
+        }
+        if (!redrawn || items.isEmpty() || beforeWhere[0] != open || beforeWhere[1] != detail || beforeWhere[2] != newsOpen) return;
+        int at = Kit.restoreAt(beforeKeys, beforeAt, beforeKey, keysOf(items));
+        if (at >= 0) items.get(at).requestFocus();
+    }
+
+    private boolean inPage(View v) {
+        if (page == null || v == null || !v.isAttachedToWindow()) return false;
+        for (android.view.ViewParent p = v.getParent(); p instanceof View; p = p.getParent()) if (p == page) return true;
+        return false;
+    }
+
+    /** The search is over this page (its own selector is in it). */
+    private boolean overlayUp() {
+        return a.search != null && a.search.isOpen();
+    }
+
+    /**
+     * Opens the search over the page. When it closes, its pane fades and is then taken away, and Android put the
+     * selector on whatever came first on the page: it is put back on what was selected (the Search button).
+     */
+    private void openSearch() {
+        remember();
+        final View root = page;
+        a.search.show(null, true);
+        if (root == null || before == null) return;
+        root.getViewTreeObserver().addOnGlobalFocusChangeListener(new android.view.ViewTreeObserver.OnGlobalFocusChangeListener() {
+            @Override
+            public void onGlobalFocusChanged(View was, View now) {
+                if (overlayUp() || !inPage(now)) return;              // still searching, or the selector is in the pane
+                root.getViewTreeObserver().removeOnGlobalFocusChangeListener(this);
+                if (page == root) giveBack(false);
+            }
+        });
     }
 
     /** The two pages this class shows, side by side to the left of the apps: home, then Movies, then News. */
@@ -305,13 +377,17 @@ final class Today {
     }
 
     void show(int which, boolean fromRight) {
-        if (page != null) return;
+        if (page != null) {                      // one page is open already: the other one is asked for
+            if (which != mode) switchTo(which);
+            return;
+        }
         // Opened again soon after it was closed (by Back, Home or an app), by the same person, on the same page: it
         // comes back exactly where it was left: the page underneath, the walk that led there, the scroll and the
         // selected thing. Otherwise it starts at the top.
         Object[] k = kept.remove(which);
         boolean resume = k != null && System.currentTimeMillis() - (Long) k[0] < KEEP_MS && Profiles.current(a)[0].equals(k[1]);
         mode = which;
+        before = null;
         stageFor = "";                           // a new stage: a kept title's picture is fetched again
         if (resume) {
             restoreState((Object[]) k[5]);
@@ -387,6 +463,8 @@ final class Today {
         // Where the keys lead from here: filled in by every render (see wayHint()).
         way = keyHint(Glyph.KEY_DPAD, "");
         header.addView(way);
+        // A little air under the header: the scrolling pictures are cut off there, not against the page's name.
+        header.setPadding(0, 0, 0, px(6));
         column.addView(header);
         topBar = header;
 
@@ -397,6 +475,13 @@ final class Today {
         scroll = new ScrollView(a);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFocusable(false);
+        // The pictures are cut off at the top of the scrolling area, just under the header (and a See all page's
+        // pinned heading), whatever grows or is drawn past its own box: nothing is ever drawn under the name
+        // "Encore" or over the buttons beside it. The column is told to clip as well, so this holds even if a
+        // page sets its own children free to grow. (As in Sheet.scrollBody: a 1 px padding switches it on.)
+        scroll.setPadding(0, 1, 0, 0);
+        scroll.setClipToPadding(true);
+        column.setClipChildren(true);
         scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
             if (stage != null && stage.getVisibility() == View.VISIBLE) stageDim.setAlpha(Math.min(1f, y / (float) px(300)));
             View f = page == null ? null : page.findFocus();
@@ -509,20 +594,29 @@ final class Today {
         if (t instanceof int[]) return "i:" + java.util.Arrays.toString((int[]) t);
         Object sym = v.getTag(R.id.stock_sym);
         if (sym != null) return "s:" + sym;
-        CharSequence words = v instanceof TextView ? ((TextView) v).getText() : firstWords(v);
-        return words == null || words.length() == 0 ? null : "w:" + words;
+        // An "All 20" card by the grid it ends: several cards have the same words.
+        Object grid = v.getTag(R.id.still_id);
+        if (grid instanceof String) return "a:" + grid;
+        // Anything else by all its words (a news heading is its topic and its outlet, not the topic alone).
+        StringBuilder words = new StringBuilder();
+        allWords(v, words);
+        return words.length() == 0 ? null : "w:" + words;
     }
 
-    private static CharSequence firstWords(View v) {
-        if (v instanceof TextView) return ((TextView) v).getText();
-        if (v instanceof ViewGroup) {
+    private static void allWords(View v, StringBuilder out) {
+        if (v instanceof TextView) {
+            CharSequence w = ((TextView) v).getText();
+            if (w != null && w.length() > 0) out.append(out.length() > 0 ? " | " : "").append(w);
+        } else if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                CharSequence w = firstWords(g.getChildAt(i));
-                if (w != null && w.length() > 0) return w;
-            }
+            for (int i = 0; i < g.getChildCount(); i++) allWords(g.getChildAt(i), out);
         }
-        return null;
+    }
+
+    private static List<String> keysOf(List<View> views) {
+        List<String> out = new ArrayList<>(views.size());
+        for (View v : views) out.add(keyOf(v));
+        return out;
     }
 
     /** Called after Customize closes: the choices may have changed, so redraw and fetch anything new. */
@@ -535,6 +629,12 @@ final class Today {
     /** Every key while the page is open. */
     boolean onKey(KeyEvent e) {
         if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+        // A key pressed: from now on only the viewer moves the selector. A place kept for the next drawing (from
+        // Back, or from opening the page again) is dropped, so no later drawing can send the selector there.
+        place = null;
+        placeKey = null;
+        // The search has just closed and its pane is still fading out with the selector in it: back to the page.
+        if (page != null && page.findFocus() == null) giveBack(false);
         switch (e.getKeyCode()) {
             // Directions walk the titles while one is on screen; past the last one they scroll the page.
             case KeyEvent.KEYCODE_DPAD_DOWN:
@@ -616,23 +716,32 @@ final class Today {
         if (page == null) return;
         int y = scroll.getScrollY(), focusAt = items.indexOf(page.findFocus());
         String wantKey = keyOf(page.findFocus());
+        // The page as it is now, so the selected thing (or, if it is gone, its nearest neighbour) is found again.
+        List<String> oldKeys = keysOf(items);
         // An "All" card just pressed is gone from the new page: the selector stays where it was, on the title that
         // took the card's place. Looked for by its words, it was found on another row's "All 20" card, and the
         // page jumped there.
-        if (stayInPlace) wantKey = null;
+        if (stayInPlace) {
+            wantKey = null;
+            oldKeys = null;                      // the same place in the page, not a neighbour of the card
+        }
         stayInPlace = false;
         if (place != null) {
             focusAt = place[0];
             y = place[1];
             wantKey = placeKey;
+            oldKeys = null;                      // a place on another page: only its key and index are known
             place = null;
             placeKey = null;
         }
+        boolean sheetUp = a.sheet != null && a.sheet.isOpen();     // a redraw under the sheet must not take its focus
         items.clear();
         body.removeAllViews();
         pinned.removeAllViews();
         renderGen++;
-        fresh = focusAt < 0 && y == 0;
+        // Built in steps only when nothing is to be found again further down: not under a sheet or search, whose
+        // selector comes back here when it closes (see giveBack).
+        fresh = focusAt < 0 && y == 0 && !sheetUp && !overlayUp() && before == null;
         if (stage != null) {
             stage.setVisibility(open != null ? View.VISIBLE : View.GONE);
             topBar.setVisibility(open != null ? View.GONE : View.VISIBLE);
@@ -651,20 +760,12 @@ final class Today {
         else renderMain();
         wayHint();
         // Focus stays where it was; on a page just opened it starts on the first title (or the first button).
-        boolean sheetUp = a.sheet != null && a.sheet.isOpen();     // a redraw under the sheet must not take its focus
         boolean moved = false;                   // the selected thing is now somewhere else on the page
-        if (!items.isEmpty() && !sheetUp) {
-            int at = Math.min(items.size() - 1, focusAt);
-            // The same thing again, wherever it is now; of several with the same words ("See all"), the nearest.
-            if (wantKey != null) {
-                int best = -1;
-                for (int i = 0; i < items.size(); i++)
-                    if (wantKey.equals(keyOf(items.get(i))) && (best < 0 || Math.abs(i - focusAt) < Math.abs(best - focusAt))) best = i;
-                if (best >= 0) {
-                    moved = best != focusAt && focusAt >= 0;
-                    at = best;
-                }
-            }
+        if (!items.isEmpty() && !sheetUp && !overlayUp()) {
+            // The same thing again, wherever it is now (of several with the same key, the same one counting from
+            // the top); if it is gone, its nearest neighbour that is still here.
+            int at = Kit.restoreAt(oldKeys, focusAt, wantKey, keysOf(items));
+            moved = at >= 0 && at != focusAt && focusAt >= 0;
             for (int i = 0; at < 0 && i < items.size(); i++) if (items.get(i).getTag() instanceof String[]) at = i;
             items.get(Math.max(0, at)).requestFocus();
         }
@@ -672,20 +773,40 @@ final class Today {
             if (focusMarketsAdd && marketsAdd != null && marketsAdd.isAttachedToWindow()) marketsAdd.requestFocus();
             focusMarketsAdd = false;
         }
+        // The scroll is set once the new page has been laid out (before that it has no height, and a page just
+        // opened came up at its top with the selector far down it), and only while the selector is still on what
+        // was placed here: once the viewer has moved it, nothing pulls the page back.
+        final View f = page.findFocus();
         if (moved) {
             // Not back to the old height: the selected thing has moved, so the page goes to where it is now.
-            final View f = page.findFocus();
-            if (f != null) scroll.post(() -> {
+            if (f != null) afterLayout(() -> {
+                if (page == null || page.findFocus() != f) return;
                 android.graphics.Rect r = new android.graphics.Rect();
                 f.getDrawingRect(r);
                 f.requestRectangleOnScreen(r, true);
             });
         } else {
-            final int toY = y;
+            final int toY = y, gen = renderGen;
             scroll.scrollTo(0, toY);
-            scroll.post(() -> scroll.scrollTo(0, toY));
+            afterLayout(() -> {
+                if (page != null && gen == renderGen && page.findFocus() == f) scroll.scrollTo(0, toY);
+            });
         }
         showStatus();
+    }
+
+    /** Runs `r` once, just before the next frame is drawn (the page is laid out by then). */
+    private void afterLayout(final Runnable r) {
+        final android.view.ViewTreeObserver o = scroll.getViewTreeObserver();
+        o.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                if (o.isAlive()) o.removeOnPreDrawListener(this);
+                else scroll.getViewTreeObserver().removeOnPreDrawListener(this);
+                r.run();
+                return true;
+            }
+        });
     }
 
     /** The Today page itself: the viewer's lists, the charts, the weather, the news. */
@@ -709,7 +830,7 @@ final class Today {
                 // Search first, then the viewer's own lists, each one press away.
                 LinearLayout top = new LinearLayout(a);
                 top.setPadding(px(2), px(4), 0, 0);
-                TextView find = (TextView) pill("\u2315   Search Encore", (Runnable) () -> a.search.show(null, true));
+                TextView find = (TextView) pill("\u2315   Search Encore", (Runnable) this::openSearch);
                 find.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                 find.setMinWidth(px(250));
                 find.setPadding(px(16), px(7), px(16), px(7));
@@ -850,9 +971,12 @@ final class Today {
                     final String[] cat = Charts.CATS[i];
                     final int at = i;
                     if (!"top".equals(cat[2]) || !Charts.shows(p, c, cat)) continue;
+                    final List<String[]> shown = pick(Charts.list(c, cat), seen, Charts.TOP_SHOWN);
+                    // A list with nothing left to show (all shown higher up, disliked or watched) is not drawn at
+                    // all: its heading over an empty space read as "did not load". Null is still loading.
+                    if (shown != null && shown.isEmpty()) continue;
                     any = true;
                     addJump(jumps, cat[1], cat[1].toUpperCase(Locale.US));
-                    final List<String[]> shown = pick(Charts.list(c, cat), seen, Charts.TOP_SHOWN);
                     sections.add(() -> {
                         heading(cat[1].toUpperCase(Locale.US), Charts.COUNTRIES[c], new int[]{c, at});
                         stills(shown, "top" + c + "_" + at, 10);
@@ -863,7 +987,9 @@ final class Today {
                     for (int i = 0; i < Charts.CATS.length; i++) {
                         String[] cat = Charts.CATS[i];
                         if (!group.equals(cat[2]) || !Charts.shows(p, c, cat)) continue;
-                        blocks.add(new Object[]{cat, i, pick(Charts.list(c, cat), seen, Charts.PER_LIST)});
+                        List<String[]> rest = pick(Charts.list(c, cat), seen, Charts.PER_LIST);
+                        if (rest != null && rest.isEmpty()) continue;          // nothing left to show: not drawn (see above)
+                        blocks.add(new Object[]{cat, i, rest});
                     }
                     if (blocks.isEmpty()) continue;
                     any = true;
@@ -1087,12 +1213,17 @@ final class Today {
             body.addView(wait);
             return;
         }
+        gridKey = key;
         stills(titles, expanded.contains(key) ? titles.size() : first, () -> {
             expanded.add(key);
             stayInPlace = true;
             render();
         });
+        gridKey = null;
     }
+
+    /** While a grid with a key is drawn: its key, which its "All" card carries (see keyOf). */
+    private String gridKey;
 
     /**
      * Titles as medium pictures, five to a row: the title's wide still with its name under it, nothing else.
@@ -1154,6 +1285,9 @@ final class Today {
         name.setGravity(Gravity.CENTER);
         name.setPadding(px(8), 0, px(8), 0);
         name.setMaxLines(2);
+        // A long name ("The Hunger Games: The Ballad of Songbirds & Snakes") ends in "..." on its second line;
+        // without it the third line was simply cut off while the picture was on its way (or when there is none).
+        name.setEllipsize(TextUtils.TruncateAt.END);
         frame.addView(name, new FrameLayout.LayoutParams(-1, -1));
         final Art pic = new Art(a);
         pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -1299,6 +1433,7 @@ final class Today {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setFocusable(true);
         card.setTag(more);
+        if (gridKey != null) card.setTag(R.id.still_id, gridKey);
         final TextView box = text("All " + all + "  \u203A", 14, 0xE6FFFFFF);
         box.setGravity(Gravity.CENTER);
         android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
@@ -1598,6 +1733,12 @@ final class Today {
                 if (open != item) return;               // kept even while the page is closed: it may be opened again
                 info = result;
                 infoFailed = result == null;
+                boolean toPerson = personNext && info != null && !info.people.isEmpty();
+                personNext = false;                     // once only, whether or not the details came
+                if (toPerson) {
+                    openPerson(info.people.get(0));
+                    return;
+                }
                 render();
             });
         });
@@ -1648,29 +1789,53 @@ final class Today {
             into.setImageBitmap(have);
             return;
         }
+        // Already on its way (the page was drawn again meanwhile): the picture goes to every view that asked for it
+        // when it comes, instead of being fetched a second time.
+        List<java.lang.ref.WeakReference<ImageView>> waiting = loading.get(address);
+        if (waiting != null) {
+            waiting.add(new java.lang.ref.WeakReference<>(into));
+            return;
+        }
+        waiting = new ArrayList<>();
+        waiting.add(new java.lang.ref.WeakReference<>(into));
+        loading.put(address, waiting);
         Ui.work(() -> {
+            Bitmap b = null;
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
-                c.setConnectTimeout(8000);
-                c.setReadTimeout(10000);
-                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV) tvhome");
-                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
-                try (InputStream in = c.getInputStream()) {
-                    byte[] chunk = new byte[8192];
-                    for (int n; (n = in.read(chunk)) > 0 && buf.size() < 3_000_000; ) buf.write(chunk, 0, n);
-                } finally {
-                    c.disconnect();
-                }
-                final Bitmap b = IptvStore.decode(buf.toByteArray(), targetPx);
-                if (b == null) return;
-                a.runOnUiThread(() -> {
-                    posters.put(address, b);
-                    if (address.equals(into.getTag())) into.setImageBitmap(b);
-                });
-            } catch (Exception e) {
-                Log.w(TAG, "picture failed: " + e);
+                b = fetchPicture(address, targetPx);
+            } catch (Throwable e) {                       // whatever happens, the address is let go below
+                Log.w(TAG, "picture failed: " + e.getClass().getSimpleName());
             }
+            final Bitmap got = b;
+            a.runOnUiThread(() -> {
+                List<java.lang.ref.WeakReference<ImageView>> to = loading.remove(address);
+                if (got == null) return;
+                posters.put(address, got);
+                if (to != null) for (java.lang.ref.WeakReference<ImageView> r : to) {
+                    ImageView v = r.get();
+                    if (v != null && address.equals(v.getTag())) v.setImageBitmap(got);
+                }
+            });
         });
+    }
+
+    /** Pictures being fetched now, by address, with the views waiting for each (main thread only). */
+    private static final Map<String, List<java.lang.ref.WeakReference<ImageView>>> loading = new HashMap<>();
+
+    /** Fetches and decodes one picture (off the main thread); null when it could not be read. */
+    private static Bitmap fetchPicture(String address, int targetPx) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(10000);
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV) tvhome");
+        java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+        try (InputStream in = c.getInputStream()) {
+            byte[] chunk = new byte[8192];
+            for (int n; (n = in.read(chunk)) > 0 && buf.size() < 3_000_000; ) buf.write(chunk, 0, n);
+        } finally {
+            c.disconnect();
+        }
+        return IptvStore.decode(buf.toByteArray(), targetPx);
     }
 
     /** One score on a title's page: a quiet label and a coloured value. */
@@ -2607,10 +2772,21 @@ final class Today {
 
     /** For checking from a computer: opens the page of the open title's first listed person. */
     void showFirstPerson() {
-        if (page == null || open == null || info == null || info.people.isEmpty()) return;
-        String[] who = info.people.get(0);
-        openPerson(who);
+        if (page == null) return;
+        if (open == null) {                      // no title open: the first title's page, then its first person
+            personNext = true;
+            showFirstTitle();
+            return;
+        }
+        if (info == null) {                      // its details are still coming
+            personNext = true;
+            return;
+        }
+        if (!info.people.isEmpty()) openPerson(info.people.get(0));
     }
+
+    /** For checking: once the open title's details arrive, its first person's page opens. */
+    private boolean personNext;
 
     /** For checking from a computer: starts a two-person match. */
     void showMatch() {
@@ -3144,14 +3320,47 @@ final class Today {
     private boolean step(int direction) {
         View f = focusedTitle();
         if (f == null) return false;
-        View next = f.focusSearch(direction);
-        if (next == null || next.getTag() == null) return false;
+        View next = nextFrom(f, direction);
+        if (next == null) return false;
         // Left and Right keep to the row: a thing further across but lower down (or higher up) is not "to the
         // right". At the end of a row the key means the page beside (on Watch Next and Daily Brief), or nothing
         // on a page opened from them.
         if ((direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT) && !IptvActivity.sameRow(f, next)) return false;
         next.requestFocus();
         return true;
+    }
+
+    /**
+     * The thing a direction key leads to from `f`: only this page's own selectable things, measured in the page's
+     * coordinates (see Kit.nextInDirection: Android's own search overflowed on a page this long and sent Down from
+     * the top row to the last section). Null when there is nothing that way.
+     */
+    private View nextFrom(View f, int direction) {
+        if (!(page instanceof ViewGroup)) return null;
+        ViewGroup root = (ViewGroup) page;
+        int[] from = rectIn(root, f);
+        if (from == null) return null;
+        List<View> can = new ArrayList<>();
+        List<int[]> rects = new ArrayList<>();
+        for (View v : items) {
+            if (v == f || v.getTag() == null || !v.isFocusable() || !v.isShown()) continue;
+            int[] r = rectIn(root, v);
+            if (r == null) continue;
+            can.add(v);
+            rects.add(r);
+        }
+        int i = Kit.nextInDirection(from, rects, direction);
+        return i < 0 ? null : can.get(i);
+    }
+
+    /** {left, top, right, bottom} of `v` in `root`'s coordinates, or null when it is not on that page. */
+    private static int[] rectIn(ViewGroup root, View v) {
+        if (!v.isAttachedToWindow() || !v.isLaidOut()) return null;      // a section added this frame has no place yet
+        for (android.view.ViewParent p = v.getParent(); p != root; p = p.getParent()) if (!(p instanceof View)) return null;
+        android.graphics.Rect r = new android.graphics.Rect();
+        v.getDrawingRect(r);
+        root.offsetDescendantRectToMyCoords(v, r);
+        return new int[]{r.left, r.top, r.right, r.bottom};
     }
 
 

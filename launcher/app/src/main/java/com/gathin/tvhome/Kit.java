@@ -311,4 +311,139 @@ final class Kit {
         ((TextView) words.getChildAt(2)).setText(e.plot.isEmpty() ? " " : e.plot);
         card.setOnClickListener(v -> press.run());
     }
+
+    // ---- moving the selector on a long page ---------------------------------------------------------------
+
+    /**
+     * Which of `rects` (each {left, top, right, bottom}, in one page's own coordinates) a direction key moves to
+     * from `src`, or -1 when there is none that way. The same rules as Android's own focus search (a thing in line
+     * with the selected one comes first, then the nearest), with one difference: the distance is counted in longs.
+     * Android squares it in an int, so on a page over about 12,850 px long a thing that far away came out "nearer"
+     * than the one just below: one press of Down on Encore's top row jumped to the last section.
+     */
+    static int nextInDirection(int[] src, java.util.List<int[]> rects, int direction) {
+        int best = -1;
+        for (int i = 0; i < rects.size(); i++) {
+            int[] r = rects.get(i);
+            if (!candidate(src, r, direction)) continue;
+            if (best < 0 || better(direction, src, r, rects.get(best))) best = i;
+        }
+        return best;
+    }
+
+    private static boolean across(int d) {
+        return d == View.FOCUS_LEFT || d == View.FOCUS_RIGHT;
+    }
+
+    /** Lies that way from the selected thing (rects are {left, top, right, bottom}). */
+    private static boolean candidate(int[] s, int[] d, int dir) {
+        switch (dir) {
+            case View.FOCUS_LEFT:
+                return (s[2] > d[2] || s[0] >= d[2]) && s[0] > d[0];
+            case View.FOCUS_RIGHT:
+                return (s[0] < d[0] || s[2] <= d[0]) && s[2] < d[2];
+            case View.FOCUS_UP:
+                return (s[3] > d[3] || s[1] >= d[3]) && s[1] > d[1];
+            case View.FOCUS_DOWN:
+                return (s[1] < d[1] || s[3] <= d[1]) && s[3] < d[3];
+            default:
+                return false;
+        }
+    }
+
+    /** In line with the selected thing: overlapping it across the direction of travel. */
+    private static boolean inBeam(int dir, int[] s, int[] d) {
+        return across(dir) ? d[3] >= s[1] && d[1] <= s[3] : d[2] >= s[0] && d[0] <= s[2];
+    }
+
+    /** Wholly beyond the selected thing's leading edge. */
+    private static boolean beyond(int dir, int[] s, int[] d) {
+        switch (dir) {
+            case View.FOCUS_LEFT:
+                return s[0] >= d[2];
+            case View.FOCUS_RIGHT:
+                return s[2] <= d[0];
+            case View.FOCUS_UP:
+                return s[1] >= d[3];
+            default:
+                return s[3] <= d[1];
+        }
+    }
+
+    private static long gap(int dir, int[] s, int[] d) {
+        long g = dir == View.FOCUS_LEFT ? s[0] - d[2] : dir == View.FOCUS_RIGHT ? d[0] - s[2]
+                : dir == View.FOCUS_UP ? s[1] - d[3] : d[1] - s[3];
+        return Math.max(0, g);
+    }
+
+    private static long farEdge(int dir, int[] s, int[] d) {
+        long g = dir == View.FOCUS_LEFT ? s[0] - d[0] : dir == View.FOCUS_RIGHT ? d[2] - s[2]
+                : dir == View.FOCUS_UP ? s[1] - d[1] : d[3] - s[3];
+        return Math.max(1, g);
+    }
+
+    private static long sideways(int dir, int[] s, int[] d) {
+        return across(dir) ? Math.abs((s[1] + (s[3] - s[1]) / 2L) - (d[1] + (d[3] - d[1]) / 2L))
+                : Math.abs((s[0] + (s[2] - s[0]) / 2L) - (d[0] + (d[2] - d[0]) / 2L));
+    }
+
+    private static boolean beamBeats(int dir, int[] s, int[] r1, int[] r2) {
+        boolean in1 = inBeam(dir, s, r1), in2 = inBeam(dir, s, r2);
+        if (in2 || !in1) return false;
+        if (!beyond(dir, s, r2)) return true;
+        if (across(dir)) return true;
+        return gap(dir, s, r1) < farEdge(dir, s, r2);
+    }
+
+    private static boolean better(int dir, int[] s, int[] r1, int[] r2) {
+        if (beamBeats(dir, s, r1, r2)) return true;
+        if (beamBeats(dir, s, r2, r1)) return false;
+        long g1 = gap(dir, s, r1), g2 = gap(dir, s, r2), m1 = sideways(dir, s, r1), m2 = sideways(dir, s, r2);
+        return 13 * g1 * g1 + m1 * m1 < 13 * g2 * g2 + m2 * m2;
+    }
+
+    /**
+     * Where the selector goes when a page is drawn again: in `now` (the keys of the new page's selectable things,
+     * in page order), the thing that was selected (`want`, at `oldAt` in `oldKeys`). Of several with the same key
+     * (two "All 20" cards), the same one counting from the top. When `oldKeys` is null (a place remembered from
+     * another page), the one nearest `oldAt`. When it is gone, the place beside its nearest neighbour on the old page
+     * that is still there, so the selector never lands far from where it was. -1: nothing to go to.
+     */
+    static int restoreAt(java.util.List<String> oldKeys, int oldAt, String want, java.util.List<String> now) {
+        if (now.isEmpty()) return -1;
+        int at = find(oldKeys, oldAt, want, now);
+        if (at >= 0 || oldAt < 0) return at;
+        if (oldKeys != null && oldAt < oldKeys.size()) {
+            // Gone (or its words changed: "Watchlist 5" is now "Watchlist 6"): placed by its nearest neighbour still
+            // here, as far from that neighbour as it was. Of two as near, the one before it: then the thing that
+            // took its place is chosen.
+            for (int d = 1; d < Math.min(oldKeys.size(), 40); d++) {         // a near one, or none
+                if (oldAt - d >= 0 && (at = find(oldKeys, oldAt - d, oldKeys.get(oldAt - d), now)) >= 0)
+                    return Math.min(now.size() - 1, at + d);
+                if (oldAt + d < oldKeys.size() && (at = find(oldKeys, oldAt + d, oldKeys.get(oldAt + d), now)) >= 0)
+                    return Math.max(0, at - d);
+            }
+        }
+        return Math.min(now.size() - 1, oldAt);
+    }
+
+    /** The thing with key `want` in `now` (see restoreAt), or -1. */
+    private static int find(java.util.List<String> oldKeys, int oldAt, String want, java.util.List<String> now) {
+        if (want == null) return -1;
+        if (oldKeys != null && oldAt >= 0 && oldAt < oldKeys.size()) {
+            int nth = 0;
+            for (int i = 0; i < oldAt; i++) if (want.equals(oldKeys.get(i))) nth++;
+            int last = -1;
+            for (int i = 0; i < now.size(); i++) {
+                if (!want.equals(now.get(i))) continue;
+                if (nth-- == 0) return i;
+                last = i;
+            }
+            return last;
+        }
+        int best = -1;
+        for (int i = 0; i < now.size(); i++)
+            if (want.equals(now.get(i)) && (best < 0 || Math.abs(i - oldAt) < Math.abs(best - oldAt))) best = i;
+        return best;
+    }
 }
