@@ -868,6 +868,8 @@ final class Today {
         firstFocus = null;
         items.clear();
         remarks.clear();
+        // Each face's Menu action holds the face itself, so the weak map never let go of the old page's faces.
+        menuOn.clear();
         barPills.clear();
         forgetPictures(body);
         body.removeAllViews();
@@ -1184,7 +1186,12 @@ final class Today {
         // "You", with the badges earned once there are any; worked out in the background (Yours.get), once per
         // visit or mark rather than on every drawing, and the words changed in place when the numbers arrive.
         boolean badges = Extras.on(a.prefs(), "x_badges");
-        YoursData.Data d = !badges ? null : youAsked ? Yours.known(a) : Yours.get(a, this::youWords);
+        // When they arrive the You page is drawn again too, if it was opened meanwhile: its own ask found this one
+        // under way and started none, so only this one tells (it stayed on "Adding up your marks…").
+        YoursData.Data d = !badges ? null : youAsked ? Yours.known(a) : Yours.get(a, () -> {
+            youWords();
+            yoursHost.redraw();
+        });
         youAsked = badges;
         TextView you = (TextView) pill(Yours.buttonWords(d), (Runnable) this::openYou);
         youPill = you;
@@ -2112,9 +2119,13 @@ final class Today {
     static final int MOST_BACKS = 20;
 
     private void push() {
-        backs.add(new Object[]{new int[]{items.indexOf(page.findFocus()), scroll.getScrollY()}, open, info, infoFailed,
+        // Opened from the search (or the sheet) over this page: the selector is in that layer, not on the page, so
+        // the place to come back to is what was selected under it (the Search button), not nothing.
+        View f = page.findFocus();
+        if (f == null && inPage(before)) f = before;
+        backs.add(new Object[]{new int[]{items.indexOf(f), scroll.getScrollY()}, open, info, infoFailed,
                 detail, detailList, newsOpen, listTitle, listNote, personName, personId, personRole, personInfo, searched,
-                keyOf(page.findFocus()), detailKind});
+                keyOf(f), detailKind});
         while (backs.size() > MOST_BACKS) backs.remove(0);   // each search then title added one; they held their lists
         place = new int[]{-1, 0};
         placeKey = null;
@@ -2197,11 +2208,9 @@ final class Today {
 
     /** Switches one of the viewer's marks on a title, redraws, and refreshes the recommendations. */
     private void mark(int flag) {
-        String people = "";
-        if (info != null) for (String[] who : info.people) people += (people.isEmpty() ? "" : "|") + who[0];
         int before = Library.flags(a.prefs(), open[3]);
         holdPlace(open[3]);                      // the list it was opened from keeps it in place (see markedHere)
-        Library.toggle(a.prefs(), open, info == null ? "" : info.genreCodes, flag, people, info == null ? 0 : info.minutes);
+        Library.toggle(a.prefs(), open, info == null ? "" : info.genreCodes, flag, peopleOf(info), info == null ? 0 : info.minutes);
         a.notice(markNotice(flag, before, Library.flags(a.prefs(), open[3])));
         // Watched here means watched in IPTV too: the title leaves IPTV's Continue Watching.
         if (flag == Library.WATCHED && open != null && open.length > 3 && (Library.flags(a.prefs(), open[3]) & Library.WATCHED) != 0)
@@ -2210,6 +2219,13 @@ final class Today {
         if (Extras.on(a.prefs(), "x_badges")) Yours.tellNewBadges(a);      // a moment later, worked out off the main thread
         youAsked = false;                    // the badge count may have changed: asked again on the next drawing
         markButtons();
+    }
+
+    /** A title's leading people as a mark keeps them (names joined by "|"); "" when its details are not known. */
+    private static String peopleOf(Charts.Info info) {
+        String people = "";
+        if (info != null) for (String[] who : info.people) people += (people.isEmpty() ? "" : "|") + who[0];
+        return people;
     }
 
     /** The title page's four mark buttons by mark: {its column, the mark}, so a press changes them in place. */
@@ -2489,6 +2505,12 @@ final class Today {
                 });
             } else playTrailer(item);
         }));
+        // A page just opened starts on Play: its other buttons are not titles, so without this the selector went to
+        // the first poster of its series far down the page, out of sight.
+        firstFocus = acts.getChildAt(0);
+        // Play's words change when the details come ("Play trailer" to "Watch on ..."): it is found again by a
+        // fixed name instead, and so are the round buttons (see round), whose places shift when Trailer comes.
+        firstFocus.setTag(R.id.still_id, "r:play");
         if (!mine.isEmpty() || watch != null) acts.addView(round(Glyph.TRAILER, "Trailer", hint, () -> playTrailer(item)));
         // Each button says what OK will do now; its icon is filled or ticked while the mark is on. A press changes
         // the buttons in place (markButtons): the page is not drawn again, the selector stays on the button.
@@ -2496,6 +2518,7 @@ final class Today {
         for (final int flag : new int[]{Library.WATCHLIST, Library.LIKED, Library.DISLIKED, Library.WATCHED}) {
             boolean on = (flags & flag) != 0;
             View col = round(markGlyph(flag, on), markLabel(flag, on), hint, () -> mark(flag));
+            ((ViewGroup) col).getChildAt(0).setTag(R.id.still_id, "r:mark" + flag);   // its name changes with the mark
             markCols.add(new Object[]{col, flag});
             acts.addView(col);
         }
@@ -2980,7 +3003,12 @@ final class Today {
             return false;
         }
         Charts.Info info = stage == 0 ? Charts.infoKept(item) : Charts.knownInfo(id);
-        if (info == null) return false;                   // the details went: the page asks for itself
+        if (info == null) {
+            // The details went: the page asks for itself. Its next look-ahead starts again with the details, so the
+            // steps after them are still made rather than counted as done without asking anything.
+            if (stage > 0) warmStage.put(id, 0);
+            return false;
+        }
         String key = Franchise.linksKey(info.imdbId, id);
         Franchise.Links links = Franchise.knownLinks(key);
         switch (stage) {
@@ -3405,6 +3433,8 @@ final class Today {
         final FrameLayout b = new FrameLayout(a);
         b.setFocusable(true);
         b.setTag(press);
+        // Found again by its name after a redraw (its words are under it, outside the button, so keyOf saw none).
+        b.setTag(R.id.still_id, "r:" + name);
         b.setContentDescription(name);
         b.setBackground(rest(-1));
         ImageView im = new ImageView(a);
@@ -3865,7 +3895,8 @@ final class Today {
         List<Object[]> now = new ArrayList<>();
         SharedPreferences p = a.prefs();
         if (!Extras.on(p, "x_people")) return now;
-        for (String[] f : Charts.followed(p)) now.add(new Object[]{f[0], f[1], null});
+        // A person's role ("Actor", "Director") when the follow kept one; older follows have none.
+        for (String[] f : Charts.followed(p)) now.add(new Object[]{f[0], f[1], null, f.length > 2 ? f[2] : ""});
         if (!Charts.kid) for (String[] c : Franchise.followed(p)) now.add(new Object[]{c[2], c[1], c});
         return now;
     }
@@ -3886,7 +3917,8 @@ final class Today {
                 ids.add((String) e[1]);
             }
         }
-        final View manage = face("Manage", "Following", this::openManage);
+        // No second line: "Following" under it read as if Manage were someone followed.
+        final View manage = face("Manage", "", this::openManage);
         manage.setTag(R.id.still_id, "f:manage");
         ImageView gear = new ImageView(a);
         gear.setImageDrawable(new Glyph(Glyph.GEAR, 0xE6FFFFFF));
@@ -4037,6 +4069,15 @@ final class Today {
         render();
     }
 
+    /**
+     * What a followed person is on the Manage page: their role when known ("Director", "Actor"), else "Person".
+     * Entries are {name, id, collection or null, role or ""}.
+     */
+    static String personWord(Object[] e) {
+        Object role = e.length > 3 ? e[3] : null;
+        return role instanceof String && !((String) role).isEmpty() ? (String) role : "Person";
+    }
+
     /** A line of the Manage page: the face, the name and what it is, and the switch; OK turns it off and on. */
     private View manageRow(final Object[] e) {
         final String name = (String) e[0], id = (String) e[1];
@@ -4056,7 +4097,7 @@ final class Today {
         n.setSingleLine(true);
         n.setEllipsize(TextUtils.TruncateAt.END);
         words.addView(n);
-        words.addView(text(set == null ? "Person" : kindWord(set), 11, 0x99FFFFFF));
+        words.addView(text(set == null ? personWord(e) : kindWord(set), 11, 0x99FFFFFF));
         r.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
         final TextView sw = text("", 12, 0xFFFFFFFF);
         sw.setPadding(px(12), px(4), px(12), px(4));
@@ -4224,14 +4265,16 @@ final class Today {
         }
         if (detail[0] < 0) {
             // The viewer's own list, newest first, without rank numbers.
-            List<String[]> mine = ownList("own" + detail[1], Library.list(a.prefs(), detail[1]));
+            List<String[]> still = Library.list(a.prefs(), detail[1]);
+            List<String[]> mine = ownList("own" + detail[1], still);
             LinearLayout head = new LinearLayout(a);
             head.setGravity(Gravity.CENTER_VERTICAL);
             head.setPadding(px(2), px(8), 0, px(10));
             TextView k = text(listName(detail[1]).toUpperCase(Locale.US), 15, 0xFFFFFFFF);
             k.setLetterSpacing(0.18f);
             head.addView(k);
-            TextView c = text("  \u00B7  " + mine.size() + (mine.size() == 1 ? " title" : " titles"), 13, 0xA6FFFFFF);
+            // The count is of what is on the list now: a title taken off here stays dimmed in its place, uncounted.
+            TextView c = text("  \u00B7  " + still.size() + (still.size() == 1 ? " title" : " titles"), 13, 0xA6FFFFFF);
             head.addView(c, new LinearLayout.LayoutParams(0, -2, 1f));
             head.addView(text("Back returns", 11, 0x99FFFFFF));
             body.addView(head);
@@ -5248,11 +5291,17 @@ final class Today {
             quickRow(pane, quickWords(f, flags, listFlag), () -> {
                 int before = Library.flags(p, t[3]);
                 holdPlace(t[3]);                     // first: the recommendations refreshed below keep it in place
-                Library.toggle(p, t, "", f);
+                // Its genres, people and length when its details are known (looked at ahead, or its page opened):
+                // a mark without them counted for nothing in the recommendations, the badges or the year.
+                Charts.Info known = Charts.knownInfo(t[3]);
+                Library.toggle(p, t, known == null ? "" : known.genreCodes, f, peopleOf(known), known == null ? 0 : known.minutes);
                 int after = Library.flags(p, t[3]);
                 if (f == Library.WATCHED && (after & Library.WATCHED) != 0)
                     for (Xtream.Item x : mine) IptvStore.forgetTitle(a, x.key());
                 Charts.refreshPicks(a);
+                // As a mark on the title's page: a badge it earns is told, and the You button's count is asked again.
+                if (Extras.on(p, "x_badges")) Yours.tellNewBadges(a);
+                youAsked = false;
                 a.notice(markNotice(f, before, after));
                 if (page != null) remark(t[3]);
                 if (changed != null) changed.run();

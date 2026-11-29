@@ -68,7 +68,8 @@ final class Kit {
         n.setTextColor(0xFFFFFFFF);
         n.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         n.setGravity(Gravity.CENTER_HORIZONTAL);
-        n.setMaxLines(2);
+        // Always two lines high, so the second lines of a row stay level when one name wraps and its neighbour's not.
+        n.setLines(2);
         n.setEllipsize(TextUtils.TruncateAt.END);
         n.setPadding(0, px(c, 8), 0, 0);
         v.addView(n, new LinearLayout.LayoutParams(px(c, 104), -2));
@@ -78,6 +79,7 @@ final class Kit {
         r.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         r.setGravity(Gravity.CENTER_HORIZONTAL);
         r.setSingleLine(true);
+        r.setEllipsize(TextUtils.TruncateAt.END);         // "In <a long title>" ends in "…", not cut mid-letter
         v.addView(r, new LinearLayout.LayoutParams(px(c, 104), -2));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.setMarginEnd(px(c, 10));
@@ -184,6 +186,8 @@ final class Kit {
         if (a.isLoopbackAddress() || a.isSiteLocalAddress() || a.isLinkLocalAddress() || a.isMulticastAddress()
                 || a.isAnyLocalAddress()) return true;
         byte[] b = a.getAddress();
+        // IPv4 "this network" (0.0.0.0/8) and carrier-grade NAT (100.64.0.0/10, also Tailscale's devices).
+        if (b.length == 4) return b[0] == 0 || b[0] == 100 && (b[1] & 0xC0) == 64;
         return b.length == 16 && (b[0] & 0xFE) == 0xFC;                    // IPv6 unique local (fc00::/7)
     }
 
@@ -692,21 +696,30 @@ final class Kit {
     /**
      * A list as drawn again after the viewer marked some of its titles (`held`, by id): each held title that
      * `before` showed and `now` has lost (watched and so hidden, taken off the watchlist) is put back at its old
-     * place, so nothing leaves the row under the selector. New titles in `now` stay where they are.
+     * place, so nothing leaves the row under the selector. A held title `now` still has but somewhere else (a
+     * list newest change first moved it to the front) goes back to its old place too. New titles in `now` stay
+     * where they are.
      */
     static java.util.List<String[]> keepPlaces(java.util.List<String[]> before, java.util.List<String[]> now, java.util.Set<String> held) {
         if (before == null || now == null || held == null || held.isEmpty()) return now;
-        java.util.Set<String> have = new java.util.HashSet<>();
-        for (String[] t : now) if (t != null && t.length > 3) have.add(t[3]);
-        java.util.List<String[]> out = null;
+        java.util.Set<String> wasShown = new java.util.HashSet<>();
+        for (String[] t : before) if (t != null && t.length > 3 && held.contains(t[3])) wasShown.add(t[3]);
+        if (wasShown.isEmpty()) return now;
+        // The held titles are taken out (their fresh copies kept), then each put back at its old place, in order.
+        java.util.Map<String, String[]> fresh = new java.util.HashMap<>();
+        java.util.List<String[]> out = new java.util.ArrayList<>(now.size() + wasShown.size());
+        for (String[] t : now) {
+            if (t != null && t.length > 3 && wasShown.contains(t[3])) fresh.put(t[3], t);
+            else out.add(t);
+        }
+        java.util.Set<String> placed = new java.util.HashSet<>();
         for (int i = 0; i < before.size(); i++) {
             String[] t = before.get(i);
-            if (t == null || t.length < 4 || !held.contains(t[3]) || have.contains(t[3])) continue;
-            if (out == null) out = new java.util.ArrayList<>(now);
-            out.add(Math.min(i, out.size()), t);
-            have.add(t[3]);
+            if (t == null || t.length < 4 || !wasShown.contains(t[3]) || !placed.add(t[3])) continue;
+            String[] keep = fresh.containsKey(t[3]) ? fresh.get(t[3]) : t;     // the fresh copy when it is still there
+            out.add(Math.min(i, out.size()), keep);
         }
-        return out == null ? now : out;
+        return out.equals(now) ? now : out;               // unchanged: the very same list, as before
     }
 
     /**
