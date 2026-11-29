@@ -2593,20 +2593,21 @@ public class IptvActivity extends Activity {
     private List<Sports.Game> lastBig;
 
     /**
-     * Home's last row: every game on now or still to come today and tomorrow in the big football leagues, and this
-     * week's Formula 1 qualifying, sprint and race, each opening its channel. A game of a followed team is left to
-     * Your Teams. With the selector on the row only the scores and times change.
+     * Home's last row, after the Apple TV app's sports rows: every game on now, still to come today and tomorrow, or
+     * finished today in the big football leagues, and the current Formula 1 weekend's sessions, each card with a
+     * badge (LIVE, Final, the day and time) and opening its channel; in Sports.order's order. A game of a followed
+     * team is left to Your Teams. With the selector on the row only the scores and badges change.
      */
     private void showBig(List<Sports.Game> games) {
         lastBig = games;
         if (homeGen != gen || tab != HOME || !stack.isEmpty() || homeBig == null || !homeBig.isAttachedToWindow()) return;
         java.util.Set<String> mine = new java.util.HashSet<>();
         if (lastGames != null) for (Sports.Game g : lastGames) mine.add(g.id.substring(g.id.lastIndexOf(':') + 1));
-        // A finished game is not put on the row; one already there is given its Final in place (below).
+        // A game kept off the row (a practice just over) is not put on it; one already there gets its Final in place (below).
         List<Sports.Game> show = new ArrayList<>();
         List<String> ids = new ArrayList<>();
         for (Sports.Game g : games)
-            if (!g.done() && !mine.contains(g.id.substring(g.id.lastIndexOf(':') + 1))) {
+            if (g.onRow && !mine.contains(g.id.substring(g.id.lastIndexOf(':') + 1))) {
                 show.add(g);
                 ids.add(g.id);
             }
@@ -2668,12 +2669,31 @@ public class IptvActivity extends Activity {
         card.setFocusable(true);
         card.setClickable(true);
         card.setBackground(idle(card, 16));
-        TextView league = text(g.leagueName.toUpperCase(Locale.US), 10, 0x99FFFFFF);
+        // On the last row a race card is headed by its Grand Prix, and the time or state is a badge at the top left.
+        TextView league = text((big && g.race() ? g.away.name : g.leagueName).toUpperCase(Locale.US), 10, 0x99FFFFFF);
         league.setLetterSpacing(0.08f);
         league.setSingleLine(true);
-        card.addView(league);
+        league.setEllipsize(TextUtils.TruncateAt.END);
+        TextView badge = null;
+        if (big) {
+            LinearLayout head = new LinearLayout(this);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            badge = text("", 11, 0xFFFFFFFF);
+            badge.setSingleLine(true);
+            badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            badge.setPadding(px(8), px(2), px(8), px(2));
+            badge.setTag("badge");
+            head.addView(badge);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+            lp.setMarginStart(px(10));
+            head.addView(league, lp);
+            card.addView(head);
+        } else {
+            card.addView(league);
+        }
         TextView[] words = new TextView[6];
         Sports.Team[] both = {g.away, g.home};
+        boolean session = big && g.race();
         for (int i = 0; i < 2; i++) {
             Sports.Team t = both[i];
             LinearLayout line = new LinearLayout(this);
@@ -2681,9 +2701,12 @@ public class IptvActivity extends Activity {
             line.setPadding(0, px(i == 0 ? 8 : 5), 0, 0);
             View mark = teamMark(t, 24);
             ((LinearLayout.LayoutParams) mark.getLayoutParams()).setMarginEnd(px(10));
+            // A session card: the F1 mark and the session in large type, then the leader or the circuit beneath it.
+            if (session && i == 1) mark.setVisibility(View.INVISIBLE);
             line.addView(mark);
             String rank = t.rank <= 25 ? t.rank + "  " : "";
-            TextView name = text(rank + t.name + (t.fav ? "  \u2605" : ""), 15, 0xFFFFFFFF);
+            TextView name = text(rank + t.name + (t.fav ? "  \u2605" : ""), session ? (i == 0 ? 19 : 13) : 15, 0xFFFFFFFF);
+            if (session && i == 0) name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             if (t.fav) {
                 android.text.SpannableString sp = new android.text.SpannableString(name.getText());
                 sp.setSpan(new android.text.style.ForegroundColorSpan(STAR), sp.length() - 1, sp.length(), 0);
@@ -2700,14 +2723,17 @@ public class IptvActivity extends Activity {
             words[i * 2 + 1] = score;
             card.addView(line);
         }
-        TextView status = text("", 12, 0xD9FFFFFF);
-        status.setSingleLine(true);
-        status.setPadding(0, px(9), 0, 0);
-        card.addView(status);
+        TextView status = badge;
+        if (status == null) {
+            status = text("", 12, 0xD9FFFFFF);
+            status.setSingleLine(true);
+            status.setPadding(0, px(9), 0, 0);
+            card.addView(status);
+        }
         TextView where = text("", 12, 0x99FFFFFF);
         where.setSingleLine(true);
         where.setEllipsize(TextUtils.TruncateAt.END);
-        where.setPadding(0, px(2), 0, 0);
+        where.setPadding(0, px(big ? 9 : 2), 0, 0);
         card.addView(where);
         words[4] = status;
         words[5] = where;
@@ -2756,7 +2782,17 @@ public class IptvActivity extends Activity {
         w[1].setTextColor(ink);
         w[3].setTextColor(ink);
         boolean scored = (g.live() || g.done()) && !g.race();
-        if (g.race()) w[2].setText(g.home.name);          // the session, and the leader while it runs
+        boolean badge = "badge".equals(w[4].getTag());
+        if (g.race() && badge) {
+            // The session in large type; beneath it the leader while it runs, else where it is raced.
+            int at = g.home.name.indexOf("   ·   Leader ");
+            w[0].setText(at > 0 ? g.home.name.substring(0, at) : g.home.name);
+            String place = g.home.nick.isEmpty() || g.away.nick.isEmpty() ? g.home.nick + g.away.nick : g.home.nick + ", " + g.away.nick;
+            w[2].setText(at > 0 ? g.home.name.substring(at + 7) : place.isEmpty() ? "Formula 1" : place);
+            w[2].setTextColor(lit ? 0x99000000 : 0x99FFFFFF);
+        } else if (g.race()) {
+            w[2].setText(g.home.name);                    // the session, and the leader while it runs
+        }
         w[1].setText(scored ? g.away.score : "");
         w[3].setText(scored ? g.home.score : "");
         if (g.done()) {
@@ -2766,11 +2802,20 @@ public class IptvActivity extends Activity {
             w[2].setAlpha(h < a ? 0.55f : 1f);
             w[3].setTextColor(h < a ? faint : ink);
         }
-        w[4].setText(g.live() ? "\u25CF  LIVE   \u00B7   " + Sports.when(g) : Sports.when(g));
-        w[4].setTextColor(g.live() ? (lit ? 0xFFC62828 : LIVE_RED) : lit ? 0xD9000000 : 0xD9FFFFFF);
+        if (badge) {
+            // A small pill: red with a dot while on, grey once over, plain for a time to come.
+            w[4].setText(g.live() ? "\u25CF  " + Sports.badge(g) : Sports.badge(g));
+            w[4].setTextColor(g.live() ? (lit ? 0xFFC62828 : LIVE_RED) : g.done() ? (lit ? 0x8C000000 : 0x8CFFFFFF) : lit ? 0xD9000000 : 0xE6FFFFFF);
+            w[4].setBackground(shape(9, lit ? 0x14000000 : 0x24FFFFFF, 0));
+        } else {
+            w[4].setText(g.live() ? "\u25CF  LIVE   \u00B7   " + Sports.when(g) : Sports.when(g));
+            w[4].setTextColor(g.live() ? (lit ? 0xFFC62828 : LIVE_RED) : lit ? 0xD9000000 : 0xD9FFFFFF);
+        }
         w[5].setTextColor(lit ? 0x99000000 : 0x99FFFFFF);
         String on = g.channel != null ? g.channel.name : !g.app.isEmpty() ? g.app + " app" : g.on.isEmpty() ? "No TV listing yet" : g.on.get(0) + " \u00B7 not in your channels";
-        w[5].setText("\u25B6  " + on);
+        // A finished one has no channel looked for: no "not in your channels" under its Final, only who showed it.
+        if (badge && g.done() && g.channel == null && g.app.isEmpty()) w[5].setText(g.on.isEmpty() ? "" : "Was on " + g.on.get(0));
+        else w[5].setText("\u25B6  " + on);
     }
 
     private static double number(String s) {
@@ -2790,6 +2835,10 @@ public class IptvActivity extends Activity {
         if (!g.app.isEmpty()) {
             stopPreview();
             if (Sports.openApp(this, g)) return;
+        }
+        if (g.done()) {
+            notice(g.race() ? "This session is over" : "This game is over");
+            return;
         }
         notice(g.on.isEmpty() ? "No TV listing for this game yet" : "None of your channels shows this game (on " + TextUtils.join(", ", g.on) + ")");
     }
@@ -2817,7 +2866,9 @@ public class IptvActivity extends Activity {
             });
         }
         if (words.isEmpty()) {
-            words.add(g.on.isEmpty() ? "No TV listing yet" : "On " + TextUtils.join(", ", g.on) + ", not in your channels");
+            // A finished game or session stays on the row with its Final; no channel is looked for, as it is over.
+            words.add(g.done() ? (g.race() ? "This session is over" : "This game is over")
+                    : g.on.isEmpty() ? "No TV listing yet" : "On " + TextUtils.join(", ", g.on) + ", not in your channels");
             acts.add(() -> {
             });
         }
