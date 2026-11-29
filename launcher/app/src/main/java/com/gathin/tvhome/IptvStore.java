@@ -158,6 +158,19 @@ final class IptvStore {
     /** The place recorded for an episode not yet started that comes next in a series: "Up next". */
     static final long UP_NEXT = -1;
 
+    /** How long the player keeps the TV awake after the picture stops moving: loading and buffering, not a pause. */
+    static final long AWAKE_GRACE_MS = 30_000;
+
+    /** True while the player should keep the screen on: playing, or stopped for less than AWAKE_GRACE_MS. */
+    static boolean keepAwake(boolean playing, long stillForMs) {
+        return playing || stillForMs < AWAKE_GRACE_MS;
+    }
+
+    /** The next episode may be (re)marked "Up next": nothing is known of it yet, or it is "Up next" already. */
+    static boolean upNextDue(Seen next) {
+        return next == null || next.pos == UP_NEXT;
+    }
+
     static List<Seen> unfinished(Context c, int most) {
         List<Seen> out = new ArrayList<>();
         List<String> had = new ArrayList<>();
@@ -250,6 +263,16 @@ final class IptvStore {
             t = t.trim().substring(series.length());
         t = t.replaceAll("\\s+", " ").replaceAll("^[\\s\\-:|.\u00B7]+|[\\s\\-:|.\u00B7]+$", "");
         return t.isEmpty() ? "Episode " + num : t;
+    }
+
+    /**
+     * Where the row `row` is in a list of row ids: `hint` (the place it was drawn at) when that still holds it,
+     * else wherever it is now; -1 if the list no longer has it.
+     */
+    static int placeOf(long[] ids, long row, int hint) {
+        if (hint >= 0 && hint < ids.length && ids[hint] == row) return hint;
+        for (int i = 0; i < ids.length; i++) if (ids[i] == row) return i;
+        return -1;
     }
 
     /** The place in a list of channel numbers of the one that was typed, or -1. */

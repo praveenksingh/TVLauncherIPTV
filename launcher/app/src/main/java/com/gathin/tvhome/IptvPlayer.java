@@ -143,7 +143,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         super.onCreate(saved);
         UiAudit.attach(this);
         d = getResources().getDisplayMetrics().density;
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        keepAwake(true);                         // while the first picture loads; `tick` decides from then on
         Ui.FOCUS = Extras.themeColor(Profiles.prefs(this));
         if (queue.isEmpty()) {
             finish();
@@ -375,6 +375,8 @@ public class IptvPlayer extends Activity implements Player.Listener {
         triedAlt = false;
         noPreviews = false;
         cancelNext();
+        // A sheet still open shows the last title's audio and subtitles: it closes with it.
+        if (sheet != null || channels != null) closePanels();
         title.setText(now.title);
         sub.setText(now.sub);
         subtitles.setText("");
@@ -766,6 +768,11 @@ public class IptvPlayer extends Activity implements Player.Listener {
                 prompt(pos, dur);
             }
             watchFreeze();
+            // The TV stays awake only while the picture moves (or a short while after it stopped, so loading and a
+            // moment's buffering never let the screensaver in). Paused, ended or failed, it may sleep as usual.
+            if (player.isPlaying()) stillSince = 0;
+            else if (stillSince == 0) stillSince = android.os.SystemClock.elapsedRealtime();
+            keepAwake(IptvStore.keepAwake(player.isPlaying(), stillSince == 0 ? 0 : android.os.SystemClock.elapsedRealtime() - stillSince));
             if (++n % 10 == 0 && player.isPlaying()) remember();
             if (sleepAt > 0 && System.currentTimeMillis() >= sleepAt) {
                 finish();
@@ -774,6 +781,18 @@ public class IptvPlayer extends Activity implements Player.Listener {
             main.postDelayed(this, 500);
         }
     };
+
+    /** When the picture last stopped moving (elapsed time), or 0 while it plays. */
+    private long stillSince;
+    private boolean awake;
+
+    /** Keeps the TV from its screensaver and sleep, or lets it have them again. */
+    private void keepAwake(boolean on) {
+        if (on == awake) return;
+        awake = on;
+        if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
 
     private void remember() {
         if (player == null || now == null) return;
@@ -798,8 +817,10 @@ public class IptvPlayer extends Activity implements Player.Listener {
     private void markUpNext() {
         if (index + 1 >= queue.size()) return;
         Entry next = queue.get(index + 1);
-        // Only when nothing is known of the next one yet: a rewatch must not wipe its progress or Watched mark.
-        if (next.itemKey.equals(now.itemKey) && !next.key.equals(now.key) && IptvStore.seen(this, next.key) == null)
+        // Only when nothing is known of the next one yet: a rewatch must not wipe its progress or Watched mark. One
+        // already "Up next" is marked again, so it stays in front of this finished one, which every save during
+        // the credits puts first (Continue Watching goes by the newest entry of a series).
+        if (next.itemKey.equals(now.itemKey) && !next.key.equals(now.key) && IptvStore.upNextDue(IptvStore.seen(this, next.key)))
             IptvStore.mark(this, next.key, next.itemKey, next.title, next.sub, next.icon, IptvStore.UP_NEXT, 1);
     }
 
@@ -821,6 +842,9 @@ public class IptvPlayer extends Activity implements Player.Listener {
     };
 
     private void offerNext() {
+        // An options sheet left open over the credits goes: it belongs to this episode, and while it is open it
+        // takes the keys, so OK and Back could not reach the card.
+        if (sheet != null || channels != null) closePanels();
         countdown = 10;
         nextCard.setVisibility(View.VISIBLE);
         main.post(count);
@@ -1142,7 +1166,16 @@ public class IptvPlayer extends Activity implements Player.Listener {
 
     // ---- the options sheet and the channel list ----------------------------------------------------------
 
+    /**
+     * The sheet drawn again a moment after an audio or subtitle choice, once the new tracks are in place. Only
+     * while it is still open: Back, the next episode or leaving in that moment closes it for good.
+     */
+    private final Runnable resheet = () -> {
+        if (sheet != null) showSheet();
+    };
+
     private void closePanels() {
+        main.removeCallbacks(resheet);
         for (final LinearLayout p : new LinearLayout[]{sheet, channels}) {
             if (p == null) continue;
             p.animate().translationX(p == sheet ? px(380) : -px(380)).alpha(0f).setDuration(200).withEndAction(() -> root.removeView(p)).start();
@@ -1167,6 +1200,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         p.setTranslationX(right ? px(380) : -px(380));
         p.animate().translationX(0f).setDuration(260).setInterpolator(new android.view.animation.DecelerateInterpolator(2f)).start();
         main.removeCallbacks(hide);
+        main.removeCallbacks(resheet);               // another panel now: a pending redraw of the old sheet must not cover it
         return p;
     }
 
@@ -1252,7 +1286,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
                     player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build());
                     keepChoice(C.TRACK_TYPE_TEXT, "", -1);
                     subtitles.setText("");
-                    main.postDelayed(this::showSheet, 250);
+                    main.postDelayed(resheet, 250);
                 });
                 if (first == null) first = v;
                 if (found.isEmpty()) {
@@ -1274,7 +1308,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
                     keepChoice(type, langOf(g.getTrackFormat(i)), place);
                     player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(type, false)
                             .setOverrideForType(new TrackSelectionOverride(g.getMediaTrackGroup(), i)).build());
-                    main.postDelayed(this::showSheet, 250);
+                    main.postDelayed(resheet, 250);
                 });
                 if (first == null) first = v;
                 any = true;
