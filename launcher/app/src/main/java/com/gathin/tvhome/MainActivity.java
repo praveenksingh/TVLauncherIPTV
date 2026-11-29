@@ -870,7 +870,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     /**
-     * A small glass capsule under the dock's left end, "‹ Encore" in the page's own colours, while the first app is
+     * A small glass capsule above the dock's left end, "‹ Encore" in the page's own colours, while the first app is
      * selected: Left goes there from that app. It fades in with one gentle nudge to the left, once per visit.
      */
     private TextView wayHint;
@@ -889,9 +889,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             wayHint.setIncludeFontPadding(false);
             wayHint.setPadding((int) (12 * density), (int) (5 * density), (int) (14 * density), (int) (6 * density));
             android.graphics.drawable.GradientDrawable glass = new android.graphics.drawable.GradientDrawable(
-                    android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x2EFFFFFF, 0x14FFFFFF});
+                    android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x8C14141A, 0x7314141A});
             glass.setCornerRadius(100 * density);
-            glass.setStroke(Math.max(1, (int) (0.75f * density)), 0x33FFFFFF);
+            glass.setStroke(Math.max(1, (int) (0.75f * density)), 0x40FFFFFF);
             wayHint.setBackground(glass);
             wayHint.setAlpha(0f);
             wayHint.setFocusable(false);
@@ -900,20 +900,23 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (!show) wayNudged = false;
         if (show) {
             String name = movies ? Today.NAME_MOVIES : Today.NAME_NEWS;
-            wayHint.setText("\u2039   " + name);
-            // The page's name in the same colours as its title on the page: Encore warm, Prelude cool.
-            int[] tint = movies ? new int[]{0xFFFFE9A8, 0xFFFFC06E, 0xFFFF86A6} : new int[]{0xFFA6D4FF, 0xFFC2B8FF, 0xFFFFDDA3};
+            // White words that read on any wallpaper; the chevron alone in the page's colour (Encore warm, Prelude cool).
+            android.text.SpannableString words = new android.text.SpannableString("\u2039   " + name);
+            words.setSpan(new android.text.style.ForegroundColorSpan(movies ? 0xFFFFC06E : 0xFFA6D4FF), 0, 1, 0);
+            wayHint.setText(words);
+            wayHint.setTextColor(0xF2FFFFFF);
             wayHint.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-            float tw = wayHint.getPaint().measureText(wayHint.getText().toString());
-            wayHint.getPaint().setShader(new android.graphics.LinearGradient(wayHint.getPaddingLeft(), 0, wayHint.getPaddingLeft() + tw, 0,
-                    tint, null, android.graphics.Shader.TileMode.CLAMP));
-            wayHint.invalidate();
-            // Under the left end of the dock's glass, clear of the screen edge and of the app's name above it.
-            float x = Math.max(16 * density, first.left - padX + grid.getTranslationX());
-            float y = first.bottom + 13 * density + 10 * density;
-            float maxY = root.getHeight() - wayHint.getMeasuredHeight() - 6 * density;
-            wayHint.setX(x);
-            wayHint.setY(Math.min(y, maxY));
+            // Just above the left end of the dock's glass, lined up with its edge. Placed by margins: its own
+            // translation is kept for the nudge, which would otherwise undo the placing.
+            int x = (int) Math.max(24 * density, first.left - padX + grid.getTranslationX());
+            int y = (int) (first.top - 13 * density - 10 * density - wayHint.getMeasuredHeight());
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) wayHint.getLayoutParams();
+            if (lp.leftMargin != x || lp.topMargin != y || lp.gravity != (android.view.Gravity.TOP | android.view.Gravity.START)) {
+                lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
+                lp.leftMargin = x;
+                lp.topMargin = y;
+                wayHint.setLayoutParams(lp);
+            }
         }
         float to = show ? 1f : 0f;
         if (wayHint.getAlpha() == to) return;
