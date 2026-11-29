@@ -866,6 +866,35 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             trayGlow.setAlpha(0);
         }
         dockTray.invalidate();
+        placeWayHint(onDock && lastFocused == 0, ra, padX);
+    }
+
+    /** "‹ Encore" beside the dock's left end, while the first app is selected: Left goes there from that app. */
+    private TextView wayHint;
+
+    private void placeWayHint(boolean onFirst, Rect first, int padX) {
+        android.content.SharedPreferences p = prefs();
+        String page = lite(p) ? null : Today.moviesOn(p) ? Today.NAME_MOVIES : Today.enabled(p) ? Today.NAME_NEWS : null;
+        boolean show = onFirst && page != null && !editMode && !quietNow && (today == null || !today.isOpen());
+        if (wayHint == null) {
+            if (!show) return;
+            wayHint = new TextView(this);
+            wayHint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12);
+            wayHint.setTextColor(0xCCFFFFFF);
+            wayHint.setLetterSpacing(0.06f);
+            wayHint.setShadowLayer(6f, 0f, 1f, 0x99000000);
+            wayHint.setAlpha(0f);
+            wayHint.setFocusable(false);
+            root.addView(wayHint, new FrameLayout.LayoutParams(-2, -2));
+        }
+        if (show) {
+            wayHint.setText("\u2039  " + page);
+            wayHint.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+            wayHint.setX(first.left - padX - 14 * density - wayHint.getMeasuredWidth() + grid.getTranslationX());
+            wayHint.setY(first.exactCenterY() - wayHint.getMeasuredHeight() / 2f);
+        }
+        float to = show ? 1f : 0f;
+        if (wayHint.getAlpha() != to) wayHint.animate().alpha(to).setDuration(show ? 260 : 160).start();
     }
 
     private void setAmbient(int color) {
