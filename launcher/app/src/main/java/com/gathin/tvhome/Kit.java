@@ -60,33 +60,8 @@ final class Kit {
         v.setOrientation(LinearLayout.VERTICAL);
         v.setGravity(Gravity.CENTER_HORIZONTAL);
         v.setClipChildren(false);
-        String[] parts = who.trim().split("\\s+");
-        String initials = (parts[0].isEmpty() ? "?" : parts[0].substring(0, 1))
-                + (parts.length > 1 && !parts[parts.length - 1].isEmpty() ? parts[parts.length - 1].substring(0, 1) : "");
-        FrameLayout ring = new FrameLayout(c);
-        ring.setPadding(px(c, 3), px(c, 3), px(c, 3), px(c, 3));
-        TextView letters = new TextView(c);
-        letters.setText(initials.toUpperCase(Locale.US));
-        letters.setTextColor(0xE6FFFFFF);
-        letters.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
-        letters.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-        letters.setGravity(Gravity.CENTER);
-        GradientDrawable disc = new GradientDrawable();
-        disc.setShape(GradientDrawable.OVAL);
-        disc.setColor(0xFF3A3A42);
-        letters.setBackground(disc);
-        ring.addView(letters, new FrameLayout.LayoutParams(-1, -1));
-        final Art photo = new Art(c);
-        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        oval(photo);
-        photo.setAlpha(0f);
-        photo.shown = () -> photo.post(() -> {
-            photo.animate().cancel();
-            photo.setAlpha(0f);
-            photo.animate().alpha(1f).setDuration(Ui.REVEAL_MS).start();
-        });
-        ring.addView(photo, new FrameLayout.LayoutParams(-1, -1));
-        v.setTag(R.id.icon, photo);
+        FrameLayout ring = circle(c, who, 24);
+        v.setTag(R.id.icon, ring.getTag(R.id.icon));
         v.addView(ring, new LinearLayout.LayoutParams(px(c, 78), px(c, 78)));
         TextView n = new TextView(c);
         n.setText(who);
@@ -108,6 +83,60 @@ final class Kit {
         lp.setMarginEnd(px(c, 10));
         v.setLayoutParams(lp);
         return v;
+    }
+
+    /**
+     * Just the round face: initials on grey (at `letterSp`), and over them the portrait once it is put in the Art
+     * kept in its R.id.icon tag. Used by face, and on its own beside a name in a list.
+     */
+    static FrameLayout circle(Context c, String who, int letterSp) {
+        String[] parts = who.trim().split("\\s+");
+        String initials = (parts[0].isEmpty() ? "?" : parts[0].substring(0, 1))
+                + (parts.length > 1 && !parts[parts.length - 1].isEmpty() ? parts[parts.length - 1].substring(0, 1) : "");
+        FrameLayout ring = new FrameLayout(c);
+        ring.setPadding(px(c, 3), px(c, 3), px(c, 3), px(c, 3));
+        TextView letters = new TextView(c);
+        letters.setText(initials.toUpperCase(Locale.US));
+        letters.setTextColor(0xE6FFFFFF);
+        letters.setTextSize(TypedValue.COMPLEX_UNIT_SP, letterSp);
+        letters.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        letters.setGravity(Gravity.CENTER);
+        GradientDrawable disc = new GradientDrawable();
+        disc.setShape(GradientDrawable.OVAL);
+        disc.setColor(0xFF3A3A42);
+        letters.setBackground(disc);
+        ring.addView(letters, new FrameLayout.LayoutParams(-1, -1));
+        final Art photo = new Art(c);
+        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        oval(photo);
+        photo.setAlpha(0f);
+        photo.shown = () -> photo.post(() -> {
+            photo.animate().cancel();
+            photo.setAlpha(0f);
+            photo.animate().alpha(1f).setDuration(Ui.REVEAL_MS).start();
+        });
+        ring.addView(photo, new FrameLayout.LayoutParams(-1, -1));
+        ring.setTag(R.id.icon, photo);
+        return ring;
+    }
+
+    /**
+     * Pure part of the people row: which of the entries shown before (`before`, by key) stay although they are no
+     * longer in `now` (they were let go on this page, `kept`): put back at their old places, so the row does not
+     * shift under the selector. Entries are {name, key, ...}.
+     */
+    static java.util.List<Object[]> keepEntries(java.util.List<Object[]> before, java.util.List<Object[]> now, java.util.Set<String> kept) {
+        if (before == null || kept == null || kept.isEmpty()) return now;
+        java.util.Set<String> have = new java.util.HashSet<>();
+        for (Object[] e : now) have.add((String) e[1]);
+        java.util.List<Object[]> out = new java.util.ArrayList<>(now);
+        for (int i = 0; i < before.size(); i++) {
+            Object[] e = before.get(i);
+            if (!kept.contains((String) e[1]) || have.contains((String) e[1])) continue;
+            out.add(Math.min(i, out.size()), e);
+            have.add((String) e[1]);
+        }
+        return out;
     }
 
     /**
@@ -638,5 +667,127 @@ final class Kit {
         for (int i = 0; i < now.size(); i++)
             if (want.equals(now.get(i)) && (best < 0 || Math.abs(i - oldAt) < Math.abs(best - oldAt))) best = i;
         return best;
+    }
+
+    /**
+     * A list as drawn again after the viewer marked some of its titles (`held`, by id): each held title that
+     * `before` showed and `now` has lost (watched and so hidden, taken off the watchlist) is put back at its old
+     * place, so nothing leaves the row under the selector. New titles in `now` stay where they are.
+     */
+    static java.util.List<String[]> keepPlaces(java.util.List<String[]> before, java.util.List<String[]> now, java.util.Set<String> held) {
+        if (before == null || now == null || held == null || held.isEmpty()) return now;
+        java.util.Set<String> have = new java.util.HashSet<>();
+        for (String[] t : now) if (t != null && t.length > 3) have.add(t[3]);
+        java.util.List<String[]> out = null;
+        for (int i = 0; i < before.size(); i++) {
+            String[] t = before.get(i);
+            if (t == null || t.length < 4 || !held.contains(t[3]) || have.contains(t[3])) continue;
+            if (out == null) out = new java.util.ArrayList<>(now);
+            out.add(Math.min(i, out.size()), t);
+            have.add(t[3]);
+        }
+        return out == null ? now : out;
+    }
+
+    /**
+     * Which titles to look up ahead of time, and when (pure scheduling; the caller does the asking). Two kinds:
+     * the picture the viewer has just stopped on (`want`: one slot, the newest replaces the older, done first and
+     * without waiting), and the quiet warm-up while nothing is pressed (`idle`: a queue, one step at most every
+     * `gapMs`). One step at a time in all; nothing at all while backed off (Wikidata said "too many").
+     */
+    static final class Warmer<T> {
+        private final long gapMs;
+        private String wantKey;
+        private T wantItem;
+        private final java.util.LinkedHashMap<String, T> idle = new java.util.LinkedHashMap<>();
+        private String running;
+        private boolean runningIdle;
+        private T runningItem;
+        private long nextIdleAt, quietUntil;
+
+        Warmer(long gapMs) {
+            this.gapMs = gapMs;
+        }
+
+        /** The selected title: it goes before everything, and replaces the one wanted before it. */
+        synchronized void want(String key, T item) {
+            wantKey = key;
+            wantItem = item;
+        }
+
+        /** A title for the quiet warm-up, once, after those already waiting; at most `most` wait. */
+        synchronized void addIdle(String key, T item, int most) {
+            if (key == null || idle.containsKey(key) || idle.size() >= most || key.equals(running)) return;
+            idle.put(key, item);
+        }
+
+        /** A key was pressed or the page went: the quiet warm-up stops (the selected title is still done). */
+        synchronized void stopIdle() {
+            idle.clear();
+        }
+
+        /** Everything forgotten (the page closed). A step running now still ends, but nothing follows it. */
+        synchronized void clear() {
+            idle.clear();
+            wantKey = null;
+            wantItem = null;
+        }
+
+        /** Asked too often: nothing starts for `ms`. */
+        synchronized void backOff(long now, long ms) {
+            quietUntil = Math.max(quietUntil, now + ms);
+        }
+
+        /** {key, item} of the step to do now, or null (one is running, backed off, too soon, or nothing waits). */
+        synchronized Object[] take(long now) {
+            if (running != null || now < quietUntil) return null;
+            if (wantKey != null) {
+                running = wantKey;
+                runningIdle = false;
+                runningItem = wantItem;
+                return new Object[]{wantKey, wantItem};
+            }
+            if (idle.isEmpty() || now < nextIdleAt) return null;
+            java.util.Map.Entry<String, T> e = idle.entrySet().iterator().next();
+            idle.remove(e.getKey());
+            running = e.getKey();
+            runningIdle = true;
+            runningItem = e.getValue();
+            return new Object[]{e.getKey(), e.getValue()};
+        }
+
+        /**
+         * The step taken has ended; `more` when that title has another step to do. A selected title keeps its slot
+         * for it unless a newer one took the slot meanwhile; a warm-up title goes back to the head of the queue.
+         */
+        synchronized void done(long now, boolean more) {
+            if (running == null) return;
+            if (runningIdle) {
+                nextIdleAt = now + gapMs;
+                if (more) {
+                    java.util.LinkedHashMap<String, T> again = new java.util.LinkedHashMap<>();
+                    again.put(running, runningItem);
+                    again.putAll(idle);
+                    idle.clear();
+                    idle.putAll(again);
+                }
+            } else if (!more && running.equals(wantKey)) {
+                wantKey = null;
+                wantItem = null;
+            }
+            running = null;
+            runningItem = null;
+        }
+
+        /** How long until a step could start (0: now), or -1 when nothing waits. */
+        synchronized long waitMs(long now) {
+            if (wantKey == null && idle.isEmpty()) return -1;
+            long at = Math.max(quietUntil, wantKey != null ? now : Math.max(now, nextIdleAt));
+            return Math.max(0, at - now);
+        }
+
+        synchronized boolean busy() {
+            return running != null;
+        }
     }
 }
