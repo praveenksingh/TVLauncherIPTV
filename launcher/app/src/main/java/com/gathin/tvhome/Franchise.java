@@ -247,7 +247,8 @@ final class Franchise {
      */
     static boolean listLike(String name) {
         String n = name.toLowerCase(Locale.US);
-        return n.startsWith("list of") || n.contains("feature film") || n.matches(".*\\bphase (one|two|three|four|five|six)\\b.*");
+        return n.startsWith("list of") || n.contains("feature film") || n.contains("greatest") || n.contains("best films")
+                || n.matches(".*\\bphase (one|two|three|four|five|six)\\b.*");
     }
 
     /**
@@ -417,9 +418,9 @@ final class Franchise {
     }
 
     /**
-     * Each member's own sub-series, from the names of all the series it is in (its fourth field, "a|b"): the
-     * smallest one that at least one other member shares and that is not every member's (the collection itself),
-     * lists left out. The fourth field is then that name, or "" when it has none.
+     * Each member's own sub-series, from the names of all the series it is in (its fourth field, "a|b"): the one
+     * most members share, short of all of them (the collection itself), lists left out ("Spider-Man" for
+     * Homecoming, not "The Infinity Saga" that only two share here). The fourth field is then that name, or "".
      */
     static void pickGroups(List<String[]> members) {
         Map<String, Integer> size = new HashMap<>();
@@ -429,7 +430,7 @@ final class Franchise {
             for (String g : groupsOf(m)) {
                 int n = size.get(g);
                 if (n < 2 || n >= members.size() || listLike(g)) continue;
-                if (best.isEmpty() || n < size.get(best)) best = g;
+                if (best.isEmpty() || n > size.get(best)) best = g;
             }
             if (m.length > 3) m[3] = best;
         }
@@ -587,21 +588,23 @@ final class Franchise {
         else if (id.startsWith("based:")) how = " ?m wdt:P144 wd:" + id.substring(6) + ".";
         // A series' or universe's titles, and those of the series inside it one level down (Peter Jackson's
         // Middle-earth films are two trilogies, which are its members themselves and have no IMDb id).
-        // Only through a pure collection (no IMDb id of its own): through a TV series it would bring its episodes.
-        else how = " { ?m wdt:P179|wdt:P8345 wd:" + id + ". } UNION { ?t2 wdt:P179|wdt:P8345 wd:" + id + "."
-                + " FILTER NOT EXISTS { ?t2 wdt:P345 ?t2i } ?m wdt:P179 ?t2. }";
-        // Names in any language when there is no English one: the catalogue gives the name shown, matched by IMDb id.
+        // As one path (a UNION of the two took Wikidata over a minute); the episodes this brings through a TV
+        // series are left out below.
+        else how = " ?m (wdt:P179|wdt:P8345)|(wdt:P179/(wdt:P179|wdt:P8345)) wd:" + id + ".";
         // For a series or universe, the names of the series each title is in, so its page can be shown in groups.
         boolean grouped = !studio && id.matches("Q\\d+");
-        return "SELECT ?m ?imdb (SAMPLE(COALESCE(?le, ?lm, ?t, ?la)) AS ?name) (MIN(?d) AS ?date)"
+        // One name each, from the label service: English first, then other languages (an Indian film may have no
+        // English label); when it has none of those, its own title. The catalogue gives the name shown.
+        return "SELECT ?m ?imdb (SAMPLE(IF(REGEX(STR(?ml), \"^Q[0-9]+$\") && BOUND(?t), STR(?t), STR(?ml))) AS ?name) (MIN(?d) AS ?date)"
                 + (grouped ? " (GROUP_CONCAT(DISTINCT ?gl; separator=\"|\") AS ?groups)" : "") + " WHERE {"
-                + (grouped ? " OPTIONAL { ?m wdt:P179 ?g. FILTER(?g != wd:" + id + ") ?g rdfs:label ?gl FILTER(lang(?gl) = \"en\") }" : "")
                 + how + " ?m wdt:P345 ?imdb."
                 // Films and series only: never an episode or a season of one.
                 + " FILTER NOT EXISTS { ?m wdt:P31 wd:Q21191270 } FILTER NOT EXISTS { ?m wdt:P31 wd:Q3464665 }"
                 + (studio ? " ?m wdt:P577 ?d." : " OPTIONAL { ?m wdt:P577|wdt:P580 ?d. }")
-                + " OPTIONAL { ?m rdfs:label ?le FILTER(lang(?le) = \"en\") } OPTIONAL { ?m rdfs:label ?lm FILTER(lang(?lm) = \"mul\") }"
-                + " OPTIONAL { ?m wdt:P1476 ?t } OPTIONAL { ?m rdfs:label ?la }"
+                + " OPTIONAL { ?m wdt:P1476 ?t }"
+                // For a series or universe, the names of the series each title is in, so its page can be grouped.
+                + (grouped ? " OPTIONAL { ?m wdt:P179 ?g. FILTER(?g != wd:" + id + ") ?g rdfs:label ?gl FILTER(lang(?gl) = \"en\") }" : "")
+                + " SERVICE wikibase:label { bd:serviceParam wikibase:language \"en,mul,hi,ml,ta,te,kn,bn,mr,fr,es,de,it,pt,ja,ko,zh\". ?m rdfs:label ?ml. }"
                 + " } GROUP BY ?m ?imdb" + (studio ? " HAVING (MIN(?d) <= NOW()) ORDER BY DESC(?date) LIMIT " + MOST : " LIMIT " + (MOST * 2));
     }
 
