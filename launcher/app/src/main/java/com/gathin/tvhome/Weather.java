@@ -243,7 +243,7 @@ final class Weather {
         e.putLong("wx_off", offsetMs);                 // the place's own clock, for the rain words
         // And its time zone by name ("America/New_York"), whose rules know the clock changes: the offset is only
         // right until the next one, and the rain hour can be a day ahead.
-        String tz = j.optString("timezone", "");
+        String tz = trustedZone(j.optString("timezone", ""), offsetMs, System.currentTimeMillis());
         e.putString("wx_tz", tz);
         TimeZone zone = zoneOf(tz, offsetMs);
         JSONObject cur = j.getJSONObject("current"), daily = j.getJSONObject("daily"), hourly = j.getJSONObject("hourly");
@@ -365,6 +365,17 @@ final class Weather {
      * The place's time zone: by its name when the forecast gave one Android knows, else the fixed offset it gave
      * (right until the place's next clock change).
      */
+    /**
+     * The zone name, or "" when the stick's own rules for it disagree with the forecast's offset right now: an old
+     * Fire OS can have stale rules (Brazil, Mexico, Egypt dropped or moved their clock changes), and the forecast's
+     * offset is the true one at fetch time.
+     */
+    static String trustedZone(String name, long offsetMs, long nowMs) {
+        if (name == null || name.isEmpty()) return "";
+        TimeZone z = TimeZone.getTimeZone(name);
+        return z.getID().equals(name) && z.getOffset(nowMs) == offsetMs ? name : "";
+    }
+
     static TimeZone zoneOf(String name, long offsetMs) {
         if (name != null && !name.isEmpty()) {
             TimeZone z = TimeZone.getTimeZone(name);

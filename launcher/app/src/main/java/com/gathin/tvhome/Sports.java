@@ -153,7 +153,8 @@ final class Sports {
         String chosen = tracked(p);
         long now = System.currentTimeMillis();
         for (Game g : games)
-            if (g.id.equals(chosen) || (autoTrack(p) && (g.live() || aboutToStart(g.state, g.start, now)))) out.add(g.id);
+            // playing(), not live(): a game whose score is stale for a few minutes is still on, and stays tracked.
+            if (g.id.equals(chosen) || (autoTrack(p) && (g.playing() || aboutToStart(g.state, g.start, now)))) out.add(g.id);
         return out;
     }
 
@@ -854,7 +855,7 @@ final class Sports {
                 if (!m.find()) continue;
                 try {
                     long t = f.parse(m.group(1) + " " + m.group(2)).getTime();
-                    if (Math.abs(t - g.start) >= 36 * 3600_000L || IptvStore.dead(c, x.id)) continue;
+                    if (!eventNear(fit, t - g.start) || IptvStore.dead(c, x.id)) continue;
                     if (fit == 2) return x;
                     loose = x;
                 } catch (Exception ignored) {
@@ -862,6 +863,15 @@ final class Sports {
             }
         }
         return loose;
+    }
+
+    /**
+     * Whether a game channel dated `fromStartMs` off the game's start can be this game's: within a day and a half
+     * when it names both teams, within three hours when one only by city or nickname, since New York or Los Angeles
+     * often has another team playing that week (Islanders and Rangers, Clippers and Lakers).
+     */
+    static boolean eventNear(int fit, long fromStartMs) {
+        return Math.abs(fromStartMs) < (fit == 2 ? 36 : 3) * 3600_000L;
     }
 
     /**
