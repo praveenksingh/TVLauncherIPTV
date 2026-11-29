@@ -70,6 +70,12 @@ final class Sports {
          */
         boolean stale;
 
+        /**
+         * Put on Home's last row. A game kept off it (a finished practice, a weekend whose race is over) is still
+         * loaded, so a card already on the row while the selector is there gets its Final.
+         */
+        boolean onRow = true;
+
         boolean live() {
             return playing() && !stale;
         }
@@ -576,8 +582,9 @@ final class Sports {
     private static final Map<String, Object[]> placeOf = new ConcurrentHashMap<>();
 
     /**
-     * The games on now or still to come today and tomorrow in the big leagues, and Formula 1's qualifying, sprint and
-     * race sessions this week, each with where to watch it; on now first, then soonest. Network: off the main thread.
+     * The games on now, still to come today and tomorrow, or finished today in the big leagues, and the current
+     * Formula 1 weekend's sessions (see sessionOnRow), each with where to watch it, in the row's order (see order).
+     * Network: off the main thread.
      */
     static List<Game> loadBig(Context c) {
         final SharedPreferences p = Profiles.prefs(c);
@@ -601,19 +608,25 @@ final class Sports {
         LinkedHashMap<String, Game> all = new LinkedHashMap<>();
         for (java.util.concurrent.Future<List<Game>> j : jobs) {
             try {
-                for (Game g : j.get(25, java.util.concurrent.TimeUnit.SECONDS)) {
-                    long until = g.race() ? now + 7 * 86_400_000L : endTomorrow;
-                    // On now, still to come (a kick-off up to three hours late still waits), or finished today: a
-                    // finished game is not shown again, but one on the row while the selector is there gets its Final.
-                    if (g.playing() || (g.done() && g.start >= today - 6 * 3600_000L) || ("pre".equals(g.state) && g.start > now - 3 * 3600_000L && g.start < until))
+                List<Game> got = j.get(25, java.util.concurrent.TimeUnit.SECONDS);
+                java.util.Set<String> over = racesOver(got);
+                for (Game g : got) {
+                    boolean recent = g.done() && g.start >= today - 6 * 3600_000L;
+                    if (g.race()) {
+                        g.onRow = sessionOnRow(practice(g), g.state, g.start, now, over.contains(g.away.name));
+                        // One just finished stays loaded off the row, so its card (if there) gets its Final.
+                        if (g.onRow || recent) all.put(g.id, g);
+                    } else if (g.playing() || recent || ("pre".equals(g.state) && g.start > now - 3 * 3600_000L && g.start < endTomorrow)) {
+                        // On now, still to come (a kick-off up to three hours late still waits), or finished today.
                         all.put(g.id, g);
+                    }
                 }
             } catch (Exception e) {
                 Log.w(TAG, "board: " + e);
             }
         }
         List<Game> a = new ArrayList<>(all.values());
-        Collections.sort(a, (x, y) -> x.live() != y.live() ? (x.live() ? -1 : 1) : Long.compare(x.start, y.start));
+        order(a);
         // Old days' boards and places past their time are let go, so neither grows over weeks.
         for (java.util.Iterator<Object[]> it = boards.values().iterator(); it.hasNext(); ) if (now - (Long) it.next()[0] > 86_400_000L) it.remove();
         for (java.util.Iterator<Object[]> it = placeOf.values().iterator(); it.hasNext(); ) if (now >= (Long) it.next()[0]) it.remove();
@@ -678,7 +691,7 @@ final class Sports {
         }
     }
 
-    /** A race weekend's sessions worth watching (qualifying, sprint, race; not practice), each a Game. */
+    /** A race weekend's sessions, practice too (which ones reach the row is sessionOnRow's call), each a Game. */
     private static List<Game> sessions(String path, String leagueName, String logo, JSONObject e) throws Exception {
         List<Game> out = new ArrayList<>();
         JSONObject circuit = e.optJSONObject("circuit");
@@ -689,7 +702,9 @@ final class Sports {
         for (int i = 0; cs != null && i < cs.length(); i++) {
             JSONObject c = cs.getJSONObject(i);
             JSONObject type = c.optJSONObject("type");
-            String what = sessionName(type == null ? "" : type.optString("abbreviation", ""));
+            String abbr = type == null ? "" : type.optString("abbreviation", "");
+            String what = sessionName(abbr);
+            if (what.isEmpty()) what = practiceName(abbr);
             if (what.isEmpty()) continue;
             Game g = new Game();
             g.id = path + ":" + c.optString("id");
@@ -739,6 +754,70 @@ final class Sports {
         if (a.equals("ss") || a.equals("sq") || a.contains("shootout") || (a.contains("sprint") && a.contains("q"))) return "Sprint Qualifying";
         if (a.startsWith("sprint") || a.equals("sr")) return "Sprint";
         return "";
+    }
+
+    /** ESPN's practice codes as words: "FP2" is "Practice 2"; "" for anything else. */
+    static String practiceName(String abbr) {
+        String a = abbr.toLowerCase(Locale.US).trim();
+        if (a.matches("fp\\d")) return "Practice " + a.substring(2);
+        return a.contains("prac") ? "Practice" : "";
+    }
+
+    static boolean practice(Game g) {
+        return g.race() && g.home.name.startsWith("Practice");
+    }
+
+    /** The Grand Prix (by name) whose race is over: their weekends leave the row. */
+    static java.util.Set<String> racesOver(List<Game> sessions) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (Game g : sessions) if (g.race() && g.done() && g.home.name.startsWith("Race")) out.add(g.away.name);
+        return out;
+    }
+
+    /**
+     * Whether an F1 session goes on the last row. None once its weekend's race is over. Practice only while on or
+     * starting within 24 hours, so a Friday does not flood the row, and gone once over. Qualifying, sprint and race
+     * from the week before until the race, a finished one keeping its Final. One past its start but not begun waits
+     * three hours, as a late kick-off does.
+     */
+    static boolean sessionOnRow(boolean practice, String state, long start, long now, boolean raceOver) {
+        if (raceOver || "off".equals(state)) return false;
+        if ("in".equals(state)) return true;
+        if ("post".equals(state)) return !practice;
+        return start > now - 3 * 3600_000L && start - now <= (practice ? 24 * 3600_000L : 7 * 86_400_000L);
+    }
+
+    /**
+     * The last row's order: on now first, then still to come by start, then today's finished games. A Formula 1
+     * weekend stays together in session order, placed by its best session (the live one, else the next to start).
+     */
+    static void order(List<Game> games) {
+        final Map<String, long[]> weekend = new java.util.HashMap<>();      // Grand Prix -> {rank, time}
+        for (Game g : games) {
+            if (!g.race() || !g.onRow) continue;
+            long[] was = weekend.get(g.away.name), mine = {rank(g), g.start};
+            if (was == null || mine[0] < was[0] || (mine[0] == was[0] && mine[1] < was[1])) weekend.put(g.away.name, mine);
+        }
+        Collections.sort(games, (x, y) -> {
+            long[] a = key(x, weekend), b = key(y, weekend);
+            if (a[0] != b[0]) return Long.compare(a[0], b[0]);
+            if (a[1] != b[1]) return Long.compare(a[1], b[1]);
+            int group = group(x).compareTo(group(y));
+            return group != 0 ? group : Long.compare(x.start, y.start);
+        });
+    }
+
+    private static long rank(Game g) {
+        return g.playing() ? 0 : g.done() ? 2 : 1;
+    }
+
+    private static long[] key(Game g, Map<String, long[]> weekend) {
+        long[] w = g.race() ? weekend.get(g.away.name) : null;
+        return w != null ? w : new long[]{rank(g), g.start};
+    }
+
+    private static String group(Game g) {
+        return g.race() ? "F1|" + g.away.name : g.id;
     }
 
     private static final String[] SPONSORS = {"formula 1", "qatar airways", "etihad airways", "gulf air", "aramco", "heineken silver", "heineken",
@@ -835,7 +914,8 @@ final class Sports {
         }
         if (place.isEmpty()) return null;
         String session = g.home.name.toLowerCase(Locale.US);
-        session = session.contains("sprint") ? (session.contains("qualifying") ? "sprint q" : "sprint") : session.startsWith("qual") ? "qualifying" : "race";
+        session = session.startsWith("practice") ? "practice" : session.contains("sprint") ? (session.contains("qualifying") ? "sprint q" : "sprint")
+                : session.startsWith("qual") ? "qualifying" : "race";
         SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
         f.setTimeZone(TimeZone.getTimeZone("America/New_York"));
         Xtream.Item best = null;
@@ -870,12 +950,14 @@ final class Sports {
 
     /**
      * Whether a channel's name (padded, plain words) is for another session of the weekend: the Race card never takes
-     * the qualifying channel. `session` is "race", "qualifying", "sprint" or "sprint q".
+     * the qualifying channel, and a practice card takes only a practice channel. `session` is "race", "qualifying",
+     * "sprint", "sprint q" or "practice".
      */
     static boolean namesOtherSession(String padded, String session) {
         boolean practice = padded.matches(".* (fp1|fp2|fp3|practice|p1|p2|p3) .*");
         boolean sprint = padded.contains(" sprint ");
         boolean qual = padded.contains(" qualifying ") || padded.contains(" quali ") || padded.contains(" shootout ");
+        if (session.equals("practice")) return !practice;
         if (practice) return true;
         switch (session) {
             case "race": return sprint || qual;
@@ -1150,6 +1232,30 @@ final class Sports {
     static String finalWords(String detail) {
         if (detail.isEmpty()) return "Final";
         return detail.replaceAll("\\bFT\\b", "Full time").replaceAll("\\bAET\\b", "After extra time").replace("-Pens", ", on penalties");
+    }
+
+    /** The small badge at the top left of a last-row card, as on the Apple TV app (see the other badge). */
+    static String badge(Game g) {
+        return badge(g, startOfToday());
+    }
+
+    /**
+     * "LIVE 67'", "HT", "LIVE" (an F1 session: the leader is on the card), "Final", "Today 8:50 AM", "Sun 8:50 AM"
+     * (any later day, as the row holds this week at most). `dayStart`: the start of today on the stick.
+     */
+    static String badge(Game g, long dayStart) {
+        if (g.stale) return g.race() ? "Timing unavailable" : "Score unavailable";
+        if (g.playing()) {
+            String d = g.detail.trim();
+            if (g.race() || d.isEmpty()) return "LIVE";
+            if (d.equalsIgnoreCase("HT") || d.toLowerCase(Locale.US).startsWith("half")) return "HT";
+            return "LIVE " + d;
+        }
+        if (g.done()) return "Final";
+        if ("off".equals(g.state)) return "Postponed";
+        String time = new SimpleDateFormat("h:mm a", Locale.US).format(new Date(g.start));
+        if (g.start >= dayStart && g.start < daysLater(dayStart, 1)) return "Today " + time;
+        return new SimpleDateFormat("EEE", Locale.US).format(new Date(g.start)) + " " + time;
     }
 
     /** "LIVE · Q3 4:12", "Final", "7:00 PM", "Tomorrow 7:00 PM", "Sat 3:30 PM". */
