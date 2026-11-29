@@ -127,7 +127,10 @@ final class Xtream {
             boolean same = server.equals(prefs(c).getString("server", "")) && user.trim().equals(prefs(c).getString("user", ""));
             prefs(c).edit().putString("server", server).putString("user", user.trim()).putString("pass", pass.trim())
                     .putString("expires", until).putInt("connections", info.optInt("max_connections", 1)).apply();
-            if (!same) forget(c);
+            if (!same) {
+                forgetTitlesIfNew(c, server, user.trim());
+                forget(c);
+            }
             return null;
         } catch (java.net.UnknownHostException e) {
             return "That address could not be found. Check the spelling.";
@@ -144,6 +147,50 @@ final class Xtream {
         int days = p.getInt("auto_days", 3);
         p.edit().clear().putInt("auto_days", days).apply();
         forget(c);
+    }
+
+    /**
+     * Another account than the last one signed in on this TV: every profile's favourites, Continue Watching and
+     * channel tiles are dropped. They are kept by the provider's numbers, which a new provider gives to other
+     * titles: a "BBC One" tile tuned whatever the new one numbers the same. Signing out and back in to the same
+     * account keeps them (signing out keeps them by design). Only a fingerprint of the account is kept, never
+     * its address or name, in a file signing out leaves alone.
+     */
+    private static void forgetTitlesIfNew(Context c, String server, String user) {
+        SharedPreferences owner = c.getApplicationContext().getSharedPreferences("iptv_owner", Context.MODE_PRIVATE);
+        String mark = accountMark(server, user), was = owner.getString("mark", "");
+        if (!was.isEmpty() && !was.equals(mark)) {
+            for (String[] p : Profiles.all(c)) {
+                SharedPreferences.Editor e = c.getSharedPreferences(Profiles.file(p[0]), Context.MODE_PRIVATE).edit()
+                        .remove("iptv_fav").remove("iptv_seen");
+                HomeChannels.dropAll(e);
+                e.apply();
+            }
+        }
+        owner.edit().putString("mark", mark).apply();
+    }
+
+    /**
+     * Notes the account now signed in as the one the profiles' lists belong to. Also catches an account that
+     * arrived another way (Receive from another TV) or was signed in before this was kept.
+     */
+    private static void noteOwner(Context c) {
+        SharedPreferences p = prefs(c);
+        if (!signedIn(c)) return;
+        c.getSharedPreferences("iptv_owner", Context.MODE_PRIVATE).edit()
+                .putString("mark", accountMark(p.getString("server", ""), p.getString("user", ""))).apply();
+    }
+
+    /** A one-way fingerprint of an account (provider address and username): tells accounts apart, reveals neither. */
+    static String accountMark(String server, String user) {
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest((server + "\n" + user).getBytes(StandardCharsets.UTF_8));
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i < 12; i++) b.append(String.format(Locale.US, "%02x", h[i] & 0xFF));
+            return b.toString();
+        } catch (Exception e) {
+            return String.valueOf((server + "\n" + user).hashCode());
+        }
     }
 
     /** Drops the saved libraries (another account, or signed out). */
@@ -262,6 +309,7 @@ final class Xtream {
         }
         problem = "";
         final Context c = ctx.getApplicationContext();
+        noteOwner(c);
         new Thread(() -> {
             try {
                 for (int k = 0; k < 3; k++) {

@@ -2066,19 +2066,9 @@ public class IptvActivity extends Activity {
             who = Profiles.current(this);
         } catch (Throwable ignored) {
         }
-        int res = who[3].isEmpty() ? 0 : getResources().getIdentifier(who[3], "drawable", getPackageName());
-        if (res != 0) {
-            ImageView face = new ImageView(this);
-            face.setImageResource(res);
-            face.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            round(face, 15);
-            me.addView(face, new LinearLayout.LayoutParams(px(30), px(30)));
-        } else {
-            TextView letter = text(who[1].isEmpty() ? "?" : who[1].substring(0, 1), 14, 0xFFFFFFFF);
-            letter.setGravity(Gravity.CENTER);
-            letter.setBackground(shape(-1, 0xFF5E5CE6, 0));
-            me.addView(letter, new LinearLayout.LayoutParams(px(30), px(30)));
-        }
+        // The profile's own face, as on "Who's watching?": its photo, or its letter on its chosen colour.
+        View face = Profiles.face(this, who, 14);
+        me.addView(face, new LinearLayout.LayoutParams(px(30), px(30)));
         TextView n = text(who[1], 13, 0xFFFFFFFF);
         n.setSingleLine(true);
         n.setEllipsize(TextUtils.TruncateAt.END);

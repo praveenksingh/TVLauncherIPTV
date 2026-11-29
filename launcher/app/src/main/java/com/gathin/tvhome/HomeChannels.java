@@ -73,6 +73,11 @@ final class HomeChannels {
         save(c, all);
     }
 
+    /** Takes every channel tile off a profile's home screen (another IPTV account numbers its channels differently). */
+    static void dropAll(SharedPreferences.Editor e) {
+        e.remove(PREF);
+    }
+
     private static void save(Context c, List<String[]> all) {
         try {
             JSONArray a = new JSONArray();

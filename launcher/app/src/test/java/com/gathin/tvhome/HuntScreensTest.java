@@ -87,4 +87,15 @@ public class HuntScreensTest {
         assertEquals(200, up.get(0).start);
         assertEquals(300, up.get(1).start);
     }
+
+    @Test
+    public void accountMarkTellsAccountsApartWithoutShowingThem() {
+        // Item 60: only a fingerprint of the account is kept, to see that a different one signed in.
+        String a = Xtream.accountMark("http://one.example:80", "alice");
+        assertEquals(a, Xtream.accountMark("http://one.example:80", "alice"));
+        assertEquals(24, a.length());
+        org.junit.Assert.assertNotEquals(a, Xtream.accountMark("http://two.example:80", "alice"));
+        org.junit.Assert.assertNotEquals(a, Xtream.accountMark("http://one.example:80", "bob"));
+        org.junit.Assert.assertFalse(a.contains("alice"));
+    }
 }
