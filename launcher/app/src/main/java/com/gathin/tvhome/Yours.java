@@ -103,10 +103,16 @@ final class Yours {
     private static YoursData.Data data;
     private static String dataSig = "", dataWho = "";
     private static boolean working;
+    /**
+     * Everyone who asked while a working out was under way, told when it ends: the You page opened while the You
+     * button's count was being worked out used to wait on "Adding up your marks…" until Back and You again.
+     */
+    private static final List<Runnable> waiting = new ArrayList<>();
 
     /**
      * The numbers for the active profile as last worked out (null the first time), and a fresh working out in the
-     * background when anything they come from has changed since; `changed` runs on the main thread if it did.
+     * background when anything they come from has changed since; `changed` runs on the main thread if it did
+     * (also when the working out was begun by another caller).
      */
     static synchronized YoursData.Data get(final MainActivity a, final Runnable changed) {
         final String who = Profiles.current(a)[0];
@@ -116,6 +122,7 @@ final class Yours {
             dataSig = "";
             dataWho = who;
         }
+        if (changed != null) waiting.add(changed);
         if (!working) {
             working = true;
             final SharedPreferences p = a.prefs();
@@ -131,14 +138,17 @@ final class Yours {
                 }
                 final YoursData.Data fresh = got;
                 final String s = sig;
+                final List<Runnable> tell;
                 synchronized (Yours.class) {
                     working = false;
                     if (fresh != null && who.equals(dataWho)) {
                         data = fresh;
                         dataSig = s;
                     }
+                    tell = new ArrayList<>(waiting);
+                    waiting.clear();
                 }
-                if (fresh != null && changed != null) a.runOnUiThread(changed);
+                if (fresh != null) for (Runnable r : tell) a.runOnUiThread(r);
             });
         }
         return data;
@@ -229,7 +239,7 @@ final class Yours {
             String r = Charts.runtime(t[3]);
             if (!r.isEmpty()) in.runtimes.put(t[3], r);
         }
-        List<Connections.Connection> threads = Connections.knownThreads();
+        List<Connections.Connection> threads = Connections.knownThreads(p);     // this profile's own, or none
         if (threads != null && !in.kid) {
             in.threads = new ArrayList<>(threads);
             for (Connections.Connection c : threads) {
@@ -835,7 +845,8 @@ final class Yours {
             basis.setPadding(px(a, 2), px(a, 6), 0, 0);
             body.addView(basis);
         }
-        if (d.genres.isEmpty()) return null;
+        // No genres yet (a new profile): Surprise me still works, and gives the page something to select.
+        if (d.genres.isEmpty()) return surpriseRow(body, h, d);
 
         LinearLayout row = new LinearLayout(a);
         row.setPadding(0, px(a, 10), 0, 0);
@@ -900,6 +911,12 @@ final class Yours {
             }
         }
 
+        return surpriseRow(body, h, d);
+    }
+
+    /** "Outside your usual": the genres the viewer keeps to and has never tried, and Surprise me (returned). */
+    private static View surpriseRow(LinearLayout body, Host h, YoursData.Data d) {
+        MainActivity a = h.activity();
         section(body, "OUTSIDE YOUR USUAL");
         String usual = d.usual.isEmpty() ? "" : "Your usual: " + Taste.join(d.usual) + ".";
         String never = d.blindSpots.isEmpty() ? "" : "  Never watched yet: " + Taste.join(d.blindSpots) + ".";
