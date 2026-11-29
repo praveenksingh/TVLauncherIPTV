@@ -37,7 +37,7 @@
             android:stateNotNeeded="true"
             android:excludeFromRecents="true"
             android:clearTaskOnLaunch="true"
-            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode|navigation|screenLayout|smallestScreenSize"
             android:screenOrientation="landscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -89,7 +89,7 @@
             android:banner="@drawable/iptv_banner"
             android:launchMode="singleTask"
             android:taskAffinity="com.gathin.tvhome.iptv"
-            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode|navigation|screenLayout|smallestScreenSize"
             android:windowSoftInputMode="adjustPan"
             android:screenOrientation="landscape">
             <intent-filter>
@@ -101,7 +101,7 @@
             android:name=".IptvPlayer"
             android:exported="false"
             android:taskAffinity="com.gathin.tvhome.iptv"
-            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode|navigation|screenLayout|smallestScreenSize"
             android:screenOrientation="landscape" />
     </application>
 </manifest>
