@@ -51,6 +51,23 @@ final class LocalAdb {
      */
     static volatile boolean everWorked;
 
+    /**
+     * Set once the TV's "Allow USB debugging?" box has been asked for in this start of HomeWatchService. Each
+     * address tried, each command and each retry used to offer the key again, so an unanswered box was followed
+     * by a run of them over whatever was playing.
+     */
+    private static final java.util.concurrent.atomic.AtomicBoolean asked = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** A new start of HomeWatchService: the approval box may be asked for once more. */
+    static void allowOneAsk() {
+        asked.set(false);
+    }
+
+    /** True the first time only (until allowOneAsk): whoever gets it may put up the approval box. */
+    static boolean takeAsk() {
+        return asked.compareAndSet(false, true);
+    }
+
     /** True while the last try was refused (recently, on a stick where it has worked before). */
     static boolean refused() {
         if (state < 0 && everWorked && System.currentTimeMillis() - refusedAt > 10 * 60_000L) state = 0;
@@ -119,7 +136,10 @@ final class LocalAdb {
                     send(out, AUTH, 2, 0, sig.sign());
                     signed = true;
                 } else {
-                    // Key not known to the TV yet: offer it and wait for the owner to approve on screen.
+                    // Key not known to the TV yet: offer it and wait for the owner to approve on screen. Only once
+                    // per start of the service (by whichever address got here first), and never while something
+                    // plays: the box would come up over it.
+                    if (playing(ctx) || !takeAsk()) throw new IllegalStateException("key not approved on the TV");
                     s.setSoTimeout(approvalTimeoutMs);
                     send(out, AUTH, 3, 0, publicKey((RSAPublicKey) keys.getPublic()));
                 }
@@ -138,6 +158,15 @@ final class LocalAdb {
                 }
             }
             return result.toString("UTF-8");
+        }
+    }
+
+    private static boolean playing(Context ctx) {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) ctx.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+            return am != null && am.isMusicActive();
+        } catch (Exception e) {
+            return false;
         }
     }
 

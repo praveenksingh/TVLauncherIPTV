@@ -1003,6 +1003,12 @@ final class Sheet {
             });
             t.setOnLongClickListener(v -> {
                 a.adapter.sendToHome(e.pkg);
+                if (a.adapter.utilities().isEmpty()) {
+                    // That was the last one: nothing is left here to select, so back to the Control Center.
+                    up();
+                    a.notice(e.label + " is now on the home screen, at the end of the apps");
+                    return true;
+                }
                 utilitiesPage();                     // the list is one shorter; focus keeps its place
                 say(e.label + " is now on the home screen, at the end of the apps.");
                 return true;
@@ -1550,8 +1556,9 @@ final class Sheet {
         if (place != null) {
             java.util.ArrayList<View> fs = new java.util.ArrayList<>();
             collect(rows, fs);
-            if (place[0] < fs.size()) {
-                final View keep = fs.get(place[0]);
+            int at = keptPlace(place[0], fs.size());
+            if (at >= 0) {
+                final View keep = fs.get(at);
                 final ScrollView sc = scroller(rows);
                 keep.requestFocus();
                 if (sc != null) {
@@ -1568,6 +1575,15 @@ final class Sheet {
             }
         }
         if (v != null) v.post(v::requestFocus);
+    }
+
+    /**
+     * Where focus goes back to on a page rebuilt with `count` things: the same place, or the new last one when the
+     * list got shorter under it (the last app moved out of More apps went to the first app); -1 if nothing is left.
+     */
+    static int keptPlace(int was, int count) {
+        if (was < 0 || count <= 0) return -1;
+        return Math.min(was, count - 1);
     }
 
     private int px(float dpv) {

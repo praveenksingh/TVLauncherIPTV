@@ -42,7 +42,10 @@ public final class ShellMain {
         }
         System.out.println("tvhome_home: watching for Home");
         while (true) {
-            Process logcat = new ProcessBuilder("logcat", "-v", "brief", "-T", "1", "ActivityManager:I", "TvHomeCmd:I", "*:S")
+            // Two buffers only: ActivityManager's START lines are in the system buffer, the launcher's TvHomeCmd line
+            // (an app's own log) in the main one. The crash buffer is not read.
+            Process logcat = new ProcessBuilder("logcat", "-b", "main", "-b", "system", "-v", "brief", "-T", "1",
+                    "ActivityManager:I", "TvHomeCmd:I", "*:S")
                     .redirectErrorStream(true).start();
             BufferedReader in = new BufferedReader(new InputStreamReader(logcat.getInputStream()));
             String line;

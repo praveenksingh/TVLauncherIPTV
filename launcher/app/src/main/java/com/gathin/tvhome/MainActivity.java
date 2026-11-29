@@ -176,6 +176,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             }, new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF));
         }
         super.onCreate(savedInstanceState);
+        // The Home cover mirrors this screen from now on, not only after its first onResume: a rebuild while the
+        // launcher is behind an app (IPTV's "Received setup") makes a new screen that is not resumed until it shows,
+        // and the cover went on mirroring (and passing keys to) the destroyed one meanwhile.
+        instance = new java.lang.ref.WeakReference<>(this);
         UiAudit.attach(this);
         HomeWatchService.setEnabled(this, true);   // Home always opens this launcher
         setContentView(R.layout.activity_main);
@@ -502,7 +506,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         updateWifiLabel();
         handler.postDelayed(minuteTick, MINUTE_MS);
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-        if (cm != null) cm.registerDefaultNetworkCallback(networkCallback);
+        if (cm != null && !netWatched) {
+            cm.registerDefaultNetworkCallback(networkCallback);
+            netWatched = true;
+        }
 
         // Return to the tile we left from, or the first one.
         grid.post(() -> {
@@ -548,6 +555,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     protected void onDestroy() {
+        if (instance != null && instance.get() == this) instance = null;
         UiAudit.detach(this);
         super.onDestroy();
     }
@@ -562,6 +570,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             grid.setAlpha(1f);
             ((View) findViewById(R.id.btnSettings).getParent()).setAlpha(1f);
             weather.setHidden(false, 0);
+            showGlance(false);           // else the headlines stayed under the clock on the awake home screen
         }
         if (editMode) {
             editMode = false;
@@ -570,8 +579,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
         handler.removeCallbacks(minuteTick);
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-        if (cm != null) cm.unregisterNetworkCallback(networkCallback);
+        // Only if onResume got as far as registering it: the end of a guest's visit returns early (to rebuild the
+        // home screen), and unregistering a callback that was never registered throws.
+        if (cm != null && netWatched) cm.unregisterNetworkCallback(networkCallback);
+        netWatched = false;
     }
+
+    /** True while networkCallback is registered (between onResume and onPause). */
+    private boolean netWatched;
 
     /** `am start ... --ez edit true` opens the home screen straight into edit mode (handy from a computer). */
     @Override
@@ -604,7 +619,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (intent != null && intent.getBooleanExtra("person", false)) grid.postDelayed(today::showFirstPerson, 400);
         if (intent != null && intent.getIntExtra("own", 0) < 0) {
             final int which = intent.getIntExtra("own", 0), part = intent.getIntExtra("part", 0);
-            grid.postDelayed(() -> today.showOwn(which, part), 400);
+            grid.postDelayed(() -> {
+                freshToday();
+                today.showOwn(which, part);
+            }, 400);
         }
         if (intent != null && intent.getBooleanExtra("appmenu", false)) grid.postDelayed(() -> {
             final String pkg = adapter.pkgAt(Math.max(0, lastFocused));
@@ -638,7 +656,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             final int which = intent.getIntExtra("mood", 0);
             grid.postDelayed(() -> today.showMood(which), 400);
         }
-        if (intent != null && intent.getBooleanExtra("news", false)) grid.postDelayed(() -> today.show(Today.NEWS, false), 400);
+        if (intent != null && intent.getBooleanExtra("news", false)) grid.postDelayed(() -> {
+            freshToday();
+            today.show(Today.NEWS, false);
+        }, 400);
         if (intent != null && intent.getBooleanExtra("seeall", false)) grid.postDelayed(today::showFirstDetail, 400);
         if (intent != null && intent.getBooleanExtra("title", false)) grid.postDelayed(today::showFirstTitle, 400);
         if (intent != null && intent.getBooleanExtra("wallpapers", false)) grid.postDelayed(() -> {
@@ -647,6 +668,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (intent != null && intent.getBooleanExtra("customize", false)) grid.postDelayed(() -> {
             if (!sheet.isOpen()) sheet.show(() -> sheet.settingsPage(sheet::close), null);
         }, 400);
+    }
+
+    /**
+     * Test hooks that name a page start from a closed Encore: Today.show() does nothing while a page is up (a mood
+     * list, the match game), so `--ez news true` left that page in front.
+     */
+    private void freshToday() {
+        if (today.isOpen()) today.dismissNow();
     }
 
     @Override
@@ -1083,6 +1112,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 if (Profiles.kid(this)) return true;       // a child may move apps, never remove, hide or open their settings
                 if (key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) return toMoreApps(position, pkg);
                 if (key == KeyEvent.KEYCODE_MENU) {
+                    if (HomeChannels.is(pkg)) {           // not an app: the system has no page for it
+                        notice("A channel has no app info. Play/Pause takes it off the home screen");
+                        return true;
+                    }
                     if (!pkg.startsWith("tvhome.folder")) {
                         stopEdit();
                         open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)));
@@ -1102,6 +1135,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** Edit mode, Fast forward: off the home screen and into More apps (Control Center). Hold OK on it there to bring it back. */
     private boolean toMoreApps(final int position, String pkg) {
         if (pkg.startsWith("tvhome.folder")) return true;
+        if (HomeChannels.is(pkg)) {
+            // More apps lists apps only: a channel sent there stayed on the home screen under a notice saying it had moved.
+            notice("Channels stay on the home screen. Play/Pause takes one off");
+            return true;
+        }
         String name = adapter.labelAt(position);
         stopEdit();
         adapter.sendToUtilities(pkg);
@@ -1149,6 +1187,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         boolean system = adapter.isSystemAt(position);
         String name = adapter.labelAt(position);
         stopEdit();
+        if (HomeChannels.is(pkg)) {
+            // A channel is not an installed app: it is taken off the home screen, as its own menu does (the system
+            // uninstaller was opened for it before).
+            HomeChannels.remove(this, pkg);
+            adapter.unpin(pkg);                    // also reloads the tiles
+            notice(name + " removed from the home screen");
+            grid.post(() -> focusTile(Math.min(position, adapter.getItemCount() - 1)));
+            return;
+        }
         if (system) {
             adapter.hide(pkg);
             notice(name + " hidden. Bring it back from Edit apps in the Control Center");
@@ -1420,7 +1467,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     /** Quiet: only the clock and the wallpaper stay. Any key brings the home screen back. */
     private void setQuiet(boolean quiet) {
-        if (quiet && (!resumed || editMode || sheet.isOpen() || today.isOpen() || picker.isOpen())) {
+        // Not under Search either: its keys never reach armQuiet (they go to the pane first), so the screen went quiet
+        // while someone typed, and the first key after closing it only woke the screen.
+        if (quiet && (!resumed || editMode || sheet.isOpen() || today.isOpen() || picker.isOpen() || search.isOpen())) {
             armQuiet();
             return;
         }
@@ -1824,6 +1873,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             hideGlass();
             hideHero();
             grid.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            // A RecyclerView can take focus itself, and with its tiles blocked it did: the selector went to the
+            // invisible grid and nothing on screen looked selected.
+            grid.setFocusable(false);
             findViewById(R.id.btnSettings).setFocusable(false);
             btnResume.setFocusable(false);
             btnProfile.setFocusable(false);
@@ -1837,6 +1889,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         } else {
             if (sheet.isOpen() || today.isOpen()) return;      // another side page is still up
             grid.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            grid.setFocusableInTouchMode(true);            // as RecyclerView makes itself (this also sets focusable)
             findViewById(R.id.btnSettings).setFocusable(true);
             btnResume.setFocusable(true);
             btnProfile.setFocusable(true);

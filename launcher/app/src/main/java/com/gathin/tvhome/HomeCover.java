@@ -68,7 +68,8 @@ final class HomeCover {
 
     private static void up(Context app) {
         final MainActivity a = MainActivity.instance == null ? null : MainActivity.instance.get();
-        if (cover != null || a == null || a.isFinishing() || MainActivity.resumed || !allowed(app)) return;
+        // A destroyed screen (rebuilt since) is never mirrored: its picture is old and its keys go nowhere.
+        if (cover != null || a == null || a.isFinishing() || a.isDestroyed() || MainActivity.resumed || !allowed(app)) return;
         View decor = a.getWindow().getDecorView();
         int w = decor.getWidth(), h = decor.getHeight();
         if (w <= 0 || h <= 0) return;
@@ -115,7 +116,7 @@ final class HomeCover {
     /** Passes a key to the launcher's own views, as its window would, then shows the result. */
     private static void key(KeyEvent e) {
         final MainActivity a = MainActivity.instance == null ? null : MainActivity.instance.get();
-        if (a == null) {
+        if (a == null || a.isDestroyed()) {
             down();
             return;
         }
@@ -157,7 +158,7 @@ final class HomeCover {
     /** Draws the launcher's views, laid out afresh if they asked for it, into the cover's picture. */
     private static void draw() {
         final MainActivity a = MainActivity.instance == null ? null : MainActivity.instance.get();
-        if (a == null || picture == null) return;
+        if (a == null || picture == null || a.isDestroyed()) return;
         try {
             View decor = a.getWindow().getDecorView();
             int w = picture.getWidth(), h = picture.getHeight();
