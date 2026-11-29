@@ -405,6 +405,7 @@ final class Charts {
         cache.clear();
         fetchedAt = 0;
         p.edit().remove("charts_cache5").remove("charts_at5").apply();
+        Franchise.purge(p);
     }
 
     /** True in a child's profile: only the children's lists are shown, and nothing is recommended. */
@@ -476,14 +477,14 @@ final class Charts {
                 }
             }
             try {
-                recommend(p, got);
-            } catch (Exception e) {
-                Log.w(TAG, "recommendations failed: " + e);
-            }
-            try {
                 if (!kid && Extras.on(p, "x_people")) fromPeople(p, got);
             } catch (Exception e) {
                 Log.w(TAG, "people failed: " + e);
+            }
+            try {
+                recommend(p, got);                         // after the people's titles: it mixes a few of them in
+            } catch (Exception e) {
+                Log.w(TAG, "recommendations failed: " + e);
             }
             try {
                 if (!kid && Extras.on(p, "x_episodes")) checkEpisodes(p);
@@ -567,7 +568,7 @@ final class Charts {
     /** How many recommended films, and how many series, are kept (they were ten in all). */
     static final int PICKS_EACH = 50;
     private static final String PICK_NODE = " { edges { node { id ... on Show { totalSeasonCount } content(country: %C, language: \"en\") { title originalReleaseYear originalReleaseDate runtime backdrops(profile: S1440, format: WEBP) { backdropUrl }"
-            + " genres { shortName } scoring { tomatoMeter imdbScore } } } } }";
+            + " genres { shortName } scoring { tomatoMeter imdbScore } lead: credits(first: 10) { personId } dir: credits(role: DIRECTOR) { personId } } } } }";
 
     /** A title from Watch Next's source is a series (its id starts "ts"), not a film ("tm"). */
     static boolean isSeries(String[] t) {
@@ -613,7 +614,9 @@ final class Charts {
 
     /**
      * Recommendations: the most popular films and series, on the services switched on, in the viewer's three
-     * favourite genres (see Library.tastes), leaving out anything already saved, liked or watched.
+     * favourite genres (see Library.tastes), leaving out anything already saved, liked or watched. The people and
+     * the collections the viewer follows count too: a candidate they made gets a clear boost (followScore), and a
+     * few of their titles the genres missed are mixed in (mixIn). Fifty films and fifty series.
      */
     private static void recommend(SharedPreferences p, Map<String, List<String[]>> out) throws Exception {
         Map<String, Integer> tastes = Library.tastes(p);
@@ -623,7 +626,16 @@ final class Charts {
         }
         List<String> genres = new ArrayList<>();
         for (Map.Entry<String, Integer> e : tastes.entrySet()) if (e.getValue() > 0) genres.add(e.getKey());   // only what is liked on balance
-        if (genres.isEmpty()) {
+        // Who and what is followed: person id ("tp123") -> name; title id -> the followed collection it is in.
+        Map<String, String> people = new HashMap<>(), inSet = new HashMap<>();
+        if (Extras.on(p, "x_people")) {
+            for (String[] f : followed(p)) people.put(f[1], f[0]);
+            for (String[] c : Franchise.followed(p)) {
+                List<String[]> theirs = Franchise.titlesOf(p, c);
+                if (theirs != null) for (String[] t : theirs) if (!inSet.containsKey(t[3])) inSet.put(t[3], c[2]);
+            }
+        }
+        if (genres.isEmpty() && people.isEmpty() && inSet.isEmpty()) {
             out.put(PICKS, new ArrayList<String[]>());
             return;
         }
@@ -632,76 +644,196 @@ final class Charts {
         int c = 0;
         while (c < COUNTRIES.length - 1 && !countryOn(p, c)) c++;
         String cc = COUNTRY_IDS[c];
-        StringBuilder packs = new StringBuilder(), gs = new StringBuilder();
-        for (String[] s : SERVICES[c]) {
-            if (CINEMA.equals(s[1]) || !serviceOn(p, s)) continue;
-            packs.append(packs.length() > 0 ? "," : "").append('"').append(s[1]).append('"');
-        }
-        for (String g : genres) gs.append(gs.length() > 0 ? "," : "").append('"').append(g).append('"');
-        // Candidates: popular, decently rated titles in those genres. Each is then scored by how well all of its
-        // genres fit the viewer (likes add, dislikes subtract), by its ratings, and a little by how popular it is.
-        // Films and series are asked for apart, two hundred of each (two pages: a page holds a hundred at most), so
-        // neither crowds the other out and fifty of each are left once everything already marked is taken out.
-        String filter = (packs.length() > 0 ? "packages: [" + packs + "], " : "") + "genres: [" + gs + "], imdbScore: {min: 6.5}})" + PICK_NODE.replace("%C", cc);
-        StringBuilder q = new StringBuilder("query {");
-        for (String[] kind : new String[][]{{"m", "MOVIE"}, {"s", "SHOW"}})
-            for (int page = 0; page < 2; page++)
-                q.append(' ').append(kind[0]).append(page).append(": popularTitles(country: ").append(cc).append(", first: ").append(PAGE)
-                        .append(", offset: ").append(page * PAGE).append(", sortBy: POPULAR, filter: {objectTypes: [").append(kind[1]).append("], ").append(filter);
-        q.append(" }");
-        JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
-                new JSONObject().put("query", q.toString()).toString())).getJSONObject("data");
-        JSONArray edges = new JSONArray();
-        List<Integer> place = new ArrayList<>();             // each candidate's place among its own kind, most popular first
-        for (String k : new String[]{"m", "s"}) {
-            int at = 0;
-            for (int page = 0; page < 2; page++) {
-                JSONObject list = data.optJSONObject(k + page);
-                JSONArray e = list == null ? null : list.optJSONArray("edges");
-                for (int i = 0; e != null && i < e.length(); i++) {
-                    edges.put(e.get(i));
-                    place.add(at++);
+        List<String[]> found = new ArrayList<>();
+        final Map<String, Double> score = new HashMap<>();
+        // Why each candidate was boosted: the names of the followed people and collections behind it.
+        Map<String, List<String>> why = new HashMap<>();
+        if (!genres.isEmpty()) {
+            StringBuilder packs = new StringBuilder(), gs = new StringBuilder();
+            for (String[] s : SERVICES[c]) {
+                if (CINEMA.equals(s[1]) || !serviceOn(p, s)) continue;
+                packs.append(packs.length() > 0 ? "," : "").append('"').append(s[1]).append('"');
+            }
+            for (String g : genres) gs.append(gs.length() > 0 ? "," : "").append('"').append(g).append('"');
+            // Candidates: popular, decently rated titles in those genres. Each is then scored by how well all of its
+            // genres fit the viewer (likes add, dislikes subtract), by its ratings, a little by how popular it is, and
+            // by who made it. Films and series are asked for apart, two hundred of each (two pages: a page holds a
+            // hundred at most), so neither crowds the other out and fifty of each are left once everything already
+            // marked is taken out.
+            String filter = (packs.length() > 0 ? "packages: [" + packs + "], " : "") + "genres: [" + gs + "], imdbScore: {min: 6.5}})" + PICK_NODE.replace("%C", cc);
+            StringBuilder q = new StringBuilder("query {");
+            for (String[] kind : new String[][]{{"m", "MOVIE"}, {"s", "SHOW"}})
+                for (int page = 0; page < 2; page++)
+                    q.append(' ').append(kind[0]).append(page).append(": popularTitles(country: ").append(cc).append(", first: ").append(PAGE)
+                            .append(", offset: ").append(page * PAGE).append(", sortBy: POPULAR, filter: {objectTypes: [").append(kind[1]).append("], ").append(filter);
+            q.append(" }");
+            JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
+                    new JSONObject().put("query", q.toString()).toString())).getJSONObject("data");
+            JSONArray edges = new JSONArray();
+            List<Integer> place = new ArrayList<>();             // each candidate's place among its own kind, most popular first
+            for (String k : new String[]{"m", "s"}) {
+                int at = 0;
+                for (int page = 0; page < 2; page++) {
+                    JSONObject list = data.optJSONObject(k + page);
+                    JSONArray e = list == null ? null : list.optJSONArray("edges");
+                    for (int i = 0; e != null && i < e.length(); i++) {
+                        edges.put(e.get(i));
+                        place.add(at++);
+                    }
                 }
             }
-        }
-        List<String[]> found = parse(edges, cc);
-        final Map<String, Double> score = new HashMap<>();
-        for (int i = 0; i < found.size(); i++) {
-            String[] t = found.get(i);
-            double sc = -place.get(i) * 0.04;
-            JSONArray g = edges.getJSONObject(i).getJSONObject("node").getJSONObject("content").optJSONArray("genres");
-            for (int k = 0; g != null && k < g.length(); k++) {
-                Integer w = tastes.get(g.getJSONObject(k).optString("shortName"));
-                if (w != null) sc += w;
+            found = parse(edges, cc);
+            for (int i = 0; i < found.size(); i++) {
+                String[] t = found.get(i);
+                double sc = -place.get(i) * 0.04;
+                JSONObject content = edges.getJSONObject(i).getJSONObject("node").getJSONObject("content");
+                JSONArray g = content.optJSONArray("genres");
+                for (int k = 0; g != null && k < g.length(); k++) {
+                    Integer w = tastes.get(g.getJSONObject(k).optString("shortName"));
+                    if (w != null) sc += w;
+                }
+                sc += ratingScore(t);
+                List<String> dirs = personIds(content.optJSONArray("dir")), leads = personIds(content.optJSONArray("lead"));
+                sc += followScore(dirs, leads, people.keySet(), inSet.containsKey(t[3]));
+                List<String> because = new ArrayList<>();
+                for (String id : dirs) if (people.containsKey(id) && !because.contains(people.get(id))) because.add(people.get(id));
+                for (String id : leads) if (people.containsKey(id) && !because.contains(people.get(id))) because.add(people.get(id));
+                if (inSet.containsKey(t[3])) because.add(inSet.get(t[3]));
+                if (!because.isEmpty()) why.put(t[3], because);
+                score.put(t[3], sc);
             }
-            if (!t[2].isEmpty()) sc += Integer.parseInt(t[2]) / 25.0;
-            if (t.length > 5 && !t[5].isEmpty()) sc += Double.parseDouble(t[5]) / 2.0;
-            score.put(t[3], sc);
+            java.util.Collections.sort(found, (x, y) -> Double.compare(score.get(y[3]), score.get(x[3])));
         }
-        java.util.Collections.sort(found, (x, y) -> Double.compare(score.get(y[3]), score.get(x[3])));
-        List<String[]> picks = new ArrayList<>();
-        int films = 0, shows = 0;
+        // The two kinds apart, fifty of each, nothing already marked.
+        List<String[]> films = new ArrayList<>(), shows = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
         for (String[] t : found) {
-            if (Library.flags(p, t[3]) != 0) continue;
-            boolean show = isSeries(t);
-            if (show ? shows >= PICKS_EACH : films >= PICKS_EACH) continue;
-            picks.add(t);
-            if (show) shows++;
-            else films++;
+            if (Library.flags(p, t[3]) != 0 || ids.contains(t[3])) continue;
+            List<String[]> mine = isSeries(t) ? shows : films;
+            if (mine.size() >= PICKS_EACH) continue;
+            mine.add(t);
+            ids.add(t[3]);
         }
+        // Titles from the people and collections followed that the genres missed (the list From People You Follow
+        // already has them): the best rated three of each kind, mixed in every fourth place.
+        List<String[]> extraFilms = new ArrayList<>(), extraShows = new ArrayList<>();
+        List<String[]> theirs = out.containsKey(PEOPLE) ? out.get(PEOPLE) : cached(PEOPLE);
+        if (theirs != null && (!people.isEmpty() || !inSet.isEmpty())) {
+            List<String[]> pool = new ArrayList<>();
+            for (String[] t : theirs) if (!ids.contains(t[3]) && Library.flags(p, t[3]) == 0) pool.add(t);
+            java.util.Collections.sort(pool, (x, y) -> Double.compare(ratingScore(y), ratingScore(x)));
+            for (String[] t : pool) {
+                List<String[]> mine = isSeries(t) ? extraShows : extraFilms;
+                if (mine.size() >= 3 || ids.contains(t[3])) continue;
+                mine.add(t);
+                ids.add(t[3]);
+                String who = whoMade.get(t[3]);
+                if (who == null) who = inSet.get(t[3]);
+                why.put(t[3], who == null ? java.util.Collections.singletonList("") : java.util.Collections.singletonList(who));
+            }
+        }
+        films = mixIn(films, extraFilms, 4, PICKS_EACH);
+        shows = mixIn(shows, extraShows, 4, PICKS_EACH);
+        List<String[]> picks = new ArrayList<>(films);
+        picks.addAll(shows);
         out.put(PICKS, picks);
-        List<String> names = new ArrayList<>();
+        // The line over the picks says only what is true of them: the genres asked for, and who followed is in them.
+        List<String> names = new ArrayList<>(), follow = new ArrayList<>();
         for (String g : genres) {
             String name = g;
             for (String[] known : GENRES) if (known[0].equals(g)) name = known[1];
             names.add(name);
         }
-        p.edit().putString("picks_why", android.text.TextUtils.join(", ", names)).apply();
+        for (String[] t : picks) {
+            List<String> w = why.get(t[3]);
+            if (w != null) for (String n : w) if (!follow.contains(n)) follow.add(n);
+        }
+        p.edit().putString("picks_why", android.text.TextUtils.join(", ", names)).putString("picks_follow", followWords(follow)).apply();
     }
+
+    /** A title's ratings as points: its Tomatometer (up to 4) and its IMDb score (up to 5). */
+    static double ratingScore(String[] t) {
+        double sc = 0;
+        try {
+            if (!t[2].isEmpty()) sc += Integer.parseInt(t[2]) / 25.0;
+            if (t.length > 5 && !t[5].isEmpty()) sc += Double.parseDouble(t[5]) / 2.0;
+        } catch (NumberFormatException ignored) {
+        }
+        return sc;
+    }
+
+    /**
+     * The boost a candidate gets from what the viewer follows: 3 for each followed director, 2 for each followed
+     * actor among its leads, 2.5 for being in a followed series or studio; 7 at the most, so one title with three
+     * followed actors does not bury everything else. (A liked genre is worth 3 a like: see Library.tastes.)
+     */
+    static double followScore(List<String> directors, List<String> leads, java.util.Set<String> followed, boolean inFollowedSet) {
+        double sc = inFollowedSet ? 2.5 : 0;
+        List<String> counted = new ArrayList<>();
+        for (String id : directors) if (followed.contains(id) && !counted.contains(id)) {
+            counted.add(id);
+            sc += 3;
+        }
+        for (String id : leads) if (followed.contains(id) && !counted.contains(id)) {
+            counted.add(id);
+            sc += 2;
+        }
+        return Math.min(7, sc);
+    }
+
+    /**
+     * `ranked` with the titles of `extra` put in every `every`-th place (the 4th, 8th...), those left over at the
+     * end, then cut to `most`; `extra` keeps its order.
+     */
+    static List<String[]> mixIn(List<String[]> ranked, List<String[]> extra, int every, int most) {
+        List<String[]> out = new ArrayList<>();
+        int e = 0;
+        for (String[] t : ranked) {
+            if (e < extra.size() && (out.size() + 1) % every == 0) out.add(extra.get(e++));
+            out.add(t);
+        }
+        while (e < extra.size()) out.add(extra.get(e++));
+        return out.size() > most ? new ArrayList<>(out.subList(0, most)) : out;
+    }
+
+    /** "Denis Villeneuve", "Denis Villeneuve and Pixar", "Denis Villeneuve, Pixar and 2 more"; an unknown name ("") is "people you follow". */
+    static String followWords(List<String> names) {
+        List<String> known = new ArrayList<>();
+        boolean someone = false;
+        for (String n : names) if (n.isEmpty()) someone = true; else if (!known.contains(n)) known.add(n);
+        if (known.isEmpty()) return someone ? "people you follow" : "";
+        if (known.size() == 1) return known.get(0);
+        if (known.size() == 2) return known.get(0) + " and " + known.get(1);
+        return known.get(0) + ", " + known.get(1) + " and " + (known.size() - 2) + " more";
+    }
+
+    /** The line over the recommendations: "Because you like Drama, Thriller · and follow Denis Villeneuve". */
+    static String because(String genres, String follows) {
+        boolean g = genres != null && !genres.isEmpty(), f = follows != null && !follows.isEmpty();
+        boolean someone = f && follows.equals("people you follow");          // followed, but not known which one
+        if (g && f) return "Because you like " + genres + "  \u00B7  " + (someone ? "and the people you follow" : "and follow " + follows);
+        if (f) return someone ? "Because of the people you follow" : "Because you follow " + follows;
+        return "Because you like " + (g ? genres : "these");
+    }
+
+    /** The person ids ("tp123") in a credits answer [{personId}]. */
+    private static List<String> personIds(JSONArray credits) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; credits != null && i < credits.length(); i++) {
+            long id = credits.optJSONObject(i) == null ? 0 : credits.optJSONObject(i).optLong("personId");
+            if (id > 0) out.add("tp" + id);
+        }
+        return out;
+    }
+
+    /** For titles in From People You Follow: which followed person or collection brought each in (for the line above). */
+    private static final Map<String, String> whoMade = java.util.Collections.synchronizedMap(new HashMap<String, String>());
 
     /** What the title page shows beyond the list item: a description, genres, and where it can be watched. */
     static final class Info {
         String about = "", genres = "", genreCodes = "", poster = "", age = "";
+        /** Its IMDb id ("tt1160419"), by which its series and studios are found (see Franchise); "" when unknown. */
+        String imdbId = "";
         int minutes;
         /** Scores and standing beyond the Tomatometer; empty or zero when unknown. */
         String imdb = "", imdbVotes = "", tmdb = "", justWatch = "";
@@ -771,7 +903,7 @@ final class Charts {
     static Info info(String[] item) throws Exception {
         String cc = item[4];
         String q = "query { node(id: \"" + item[3] + "\") { ... on MovieOrShow { content(country: " + cc
-                + ", language: \"en\") { shortDescription originalReleaseDate runtime posterUrl ageCertification"
+                + ", language: \"en\") { shortDescription originalReleaseDate runtime posterUrl ageCertification externalIds { imdbId }"
                 + " genres { shortName translation(language: \"en\") }"
                 + " scoring { imdbScore imdbVotes tmdbScore jwRating } credits { role name personId } }"
                 + " streamingCharts(country: " + cc + ") { edges { streamingChartInfo { rank daysInTop10 } } }"
@@ -786,6 +918,8 @@ final class Charts {
         noteMinutes(item[3], out.minutes);
         noteReleased(item[3], content.isNull("originalReleaseDate") ? "" : content.optString("originalReleaseDate"));
         out.age = content.isNull("ageCertification") ? "" : content.optString("ageCertification");
+        JSONObject ext = content.optJSONObject("externalIds");
+        if (ext != null && !ext.isNull("imdbId")) out.imdbId = ext.optString("imdbId");
         if (!content.isNull("posterUrl")) {
             out.poster = "https://images.justwatch.com" + content.optString("posterUrl").replace("{profile}", "s332").replace("{format}", "webp");
         }
@@ -981,16 +1115,36 @@ final class Charts {
     /** The key under which titles from followed people sit in the cache. */
     static final String PEOPLE = "people";
 
-    /** Titles from the people the viewer follows: up to six from each, nothing already watched or disliked. */
+    /**
+     * Titles from the people and the collections (series, studios) the viewer follows: up to six from each, nothing
+     * already watched or disliked. A collection gives its newest titles.
+     */
     private static void fromPeople(SharedPreferences p, Map<String, List<String[]>> out) throws Exception {
         List<List<String[]>> each = new ArrayList<>();
         List<String> seen = new ArrayList<>();
+        List<List<String[]>> sources = new ArrayList<>();
+        List<String> names = new ArrayList<>();
         for (String[] f : followed(p)) {
+            sources.add(byPerson(p, f[1], 12));
+            names.add(f[0]);
+        }
+        for (String[] c : Franchise.followed(p)) {
+            List<String[]> theirs = Franchise.titlesOf(p, c);
+            if (theirs == null) continue;
+            theirs = new ArrayList<>(theirs);
+            if (Franchise.SERIES.equals(c[0])) java.util.Collections.reverse(theirs);      // a series is in release order
+            sources.add(theirs);
+            names.add(c[2]);
+        }
+        for (int s = 0; s < sources.size(); s++) {
+            List<String[]> theirs = sources.get(s);
+            if (whoMade.size() > 2000) whoMade.clear();
+            for (String[] t : theirs) if (!whoMade.containsKey(t[3])) whoMade.put(t[3], names.get(s));
             List<String[]> mine = new ArrayList<>();
-            for (String[] t : byPerson(p, f[1], 12)) {
+            for (String[] t : theirs) {
                 if (mine.size() >= 6 || seen.contains(t[3]) || (Library.flags(p, t[3]) & (Library.WATCHED | Library.DISLIKED)) != 0) continue;
                 seen.add(t[3]);
-                mine.add(t);
+                mine.add(t.length > 6 ? java.util.Arrays.copyOf(t, 6) : t);
             }
             each.add(mine);
         }
@@ -1002,20 +1156,26 @@ final class Charts {
         out.put(PEOPLE, all);
     }
 
-    /** Refetches the titles from followed people in the background (after following or unfollowing someone). */
+    /**
+     * Refetches the titles from followed people and collections in the background (after following or unfollowing
+     * one), then the recommendations, which now weigh them differently.
+     */
     static void refreshPeople(final MainActivity a) {
         final SharedPreferences p = a.prefs();
         final String who = Profiles.current(a)[0];
-        final int gen = generation;
+        final int gen = generation, mine = ++picksGen;
         Ui.work(() -> {
             final Map<String, List<String[]>> got = new HashMap<>();
             try {
                 fromPeople(p, got);
+                recommend(p, got);                        // mixes in from the list just fetched
             } catch (Exception e) {
-                Log.w(TAG, "people failed: " + e);
+                Log.w(TAG, "people failed: " + e.getClass().getSimpleName());
             }
             a.runOnUiThread(() -> {
                 if (!stillFor(a, who, gen)) return;        // begun under another profile: its titles are dropped
+                if (mine != picksGen) got.remove(PICKS);   // a newer list of recommendations is coming
+                else if (got.containsKey(PICKS)) got.put(PICKS, unmarked(p, got.get(PICKS)));
                 cache.putAll(got);
                 save(p);
                 if (a.today != null) a.today.render();
@@ -1243,6 +1403,52 @@ final class Charts {
         }
         java.util.Collections.shuffle(pool);
         return pool.size() > 10 ? new ArrayList<>(pool.subList(0, 10)) : pool;
+    }
+
+    /**
+     * Encore's list items for titles named by Wikidata, {IMDb id, name, date}, in the same order: each looked up by
+     * its name and known by its IMDb id (see Franchise.match). Each has a seventh field, its certificate. Titles the
+     * catalogue does not have are left out. Thirty to a request. Network call: off the main thread.
+     */
+    static List<String[]> byImdb(SharedPreferences p, List<String[]> wanted) throws Exception {
+        String cc = COUNTRY_IDS[mainCountry(p)];
+        List<String[]> out = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
+        for (int from = 0; from < wanted.size(); from += 30) {
+            List<String[]> part = wanted.subList(from, Math.min(wanted.size(), from + 30));
+            StringBuilder q = new StringBuilder("query {");
+            for (int i = 0; i < part.size(); i++)
+                q.append(" m").append(i).append(": popularTitles(country: ").append(cc).append(", first: 4, filter: {searchQuery: ")
+                        .append(JSONObject.quote(part.get(i)[1])).append("}) { edges { node { id ... on Show { totalSeasonCount } content(country: ")
+                        .append(cc).append(", language: \"en\") { title originalReleaseYear originalReleaseDate runtime backdrops(profile: S1440, format: WEBP) { backdropUrl }")
+                        .append(" scoring { tomatoMeter imdbScore } externalIds { imdbId } ageCertification } } } }");
+            q.append(" }");
+            JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
+                    new JSONObject().put("query", q.toString()).toString())).getJSONObject("data");
+            for (int i = 0; i < part.size(); i++) {
+                JSONObject list = data.optJSONObject("m" + i);
+                JSONArray edges = list == null ? null : list.optJSONArray("edges");
+                if (edges == null) continue;
+                List<String[]> found = new ArrayList<>();
+                for (int k = 0; k < edges.length(); k++) {
+                    JSONObject c = edges.getJSONObject(k).getJSONObject("node").getJSONObject("content");
+                    JSONObject ext = c.optJSONObject("externalIds");
+                    found.add(new String[]{ext == null || ext.isNull("imdbId") ? "" : ext.optString("imdbId"), c.optString("title"),
+                            c.isNull("originalReleaseYear") ? "" : String.valueOf(c.optInt("originalReleaseYear"))});
+                }
+                int at = Franchise.match(part.get(i)[0], part.get(i)[1], part.get(i)[2], found);
+                if (at < 0) continue;
+                JSONObject node = edges.getJSONObject(at).getJSONObject("node"), content = node.getJSONObject("content");
+                String id = node.optString("id");
+                if (ids.contains(id)) continue;
+                ids.add(id);
+                noteMinutes(id, content.optInt("runtime"));
+                noteSeasons(id, node.optInt("totalSeasonCount"));
+                noteBackdrop(id, content);
+                out.add(row(node, content, cc, content.isNull("ageCertification") ? "" : content.optString("ageCertification")));
+            }
+        }
+        return out;
     }
 
     /** Titles matching a name, most popular first, from every service. Network call: off the main thread. */

@@ -60,6 +60,8 @@ final class SearchOverlay {
     /** What matches inside Watch Next: {the title, where it sits there}. Then the rest of the catalogue. */
     private List<Object[]> inNext = new ArrayList<>();
     private List<String[]> elsewhere = new ArrayList<>();
+    /** Series and studios whose name matches: {kind, Wikidata id, name, other words} (see Franchise.find). */
+    private List<String[]> sets = new ArrayList<>();
     private boolean looking;
 
     SearchOverlay(MainActivity a) {
@@ -84,6 +86,7 @@ final class SearchOverlay {
         onlyNext = nextOnly;
         inNext = new ArrayList<>();
         elsewhere = new ArrayList<>();
+        sets = new ArrayList<>();
         looking = false;
         d = a.getResources().getDisplayMetrics().density;
         layer = new FrameLayout(a);
@@ -257,6 +260,7 @@ final class SearchOverlay {
         if (words.length() < 2) {
             inNext = new ArrayList<>();
             elsewhere = new ArrayList<>();
+            sets = new ArrayList<>();
             looking = false;
             draw(words);
             return;
@@ -266,6 +270,14 @@ final class SearchOverlay {
         work.execute(() -> {
             // Watch Next first: the viewer's own lists, then what its page is showing. All of it is on the stick.
             final List<Object[]> found = new ArrayList<>();
+            // Series and studios by name (Dune, Star Wars, Pixar), from the stick: famous ones, followed, opened before.
+            List<String[]> named = new ArrayList<>();
+            try {
+                named = Franchise.find(words, Franchise.known(a.prefs(), Profiles.kid(a)));
+            } catch (Exception e) {
+                Log.w(TAG, "collection search failed: " + e.getClass().getSimpleName());
+            }
+            final List<String[]> setsFound = named;
             try {
                 String want = words.toLowerCase(Locale.US);
                 int most = onlyNext ? 12 : 4;
@@ -292,6 +304,7 @@ final class SearchOverlay {
             main.post(() -> {
                 if (mineAsk != asked || results == null) return;
                 inNext = found;
+                sets = setsFound;
                 draw(words);
             });
             if (!wide) return;
@@ -382,7 +395,7 @@ final class SearchOverlay {
         final Object hadId = had == null ? null : had.getTag();
         results.removeAllViews();
         if (words.length() < 2) {
-            hint.setText((onlyNext ? "Looks in your watchlist, likes, watched titles and what Encore is showing." : "Type, or hold the microphone button on the remote and say it.")
+            hint.setText((onlyNext ? "Looks in your watchlist, likes, watched titles, what Encore is showing, and series and studios." : "Type, or hold the microphone button on the remote and say it.")
                     + "   Back closes.");
             return;
         }
@@ -394,6 +407,16 @@ final class SearchOverlay {
                 String where = (String) hit[1];
                 shown.add(t[3]);
                 title(t, "Watchlist".equals(where) ? "✓" : "Liked".equals(where) ? "♥" : "▶", where);
+            }
+        }
+        if (!sets.isEmpty()) {
+            caption("SERIES AND STUDIOS");
+            for (final String[] c : sets) {
+                boolean studio = Franchise.STUDIO.equals(c[0]);
+                row("set:" + c[1], studio ? "◎" : "≡", c[2], studio ? "Studio" : "Series", () -> {
+                    close();
+                    a.today.openCollectionNow(new String[]{c[0], c[1], c[2]});
+                });
             }
         }
         if (onlyNext) {
@@ -426,7 +449,7 @@ final class SearchOverlay {
                 }
             }
         }
-        boolean any = !inNext.isEmpty() || (!onlyNext && !elsewhere.isEmpty());
+        boolean any = !inNext.isEmpty() || !sets.isEmpty() || (!onlyNext && !elsewhere.isEmpty());
         hint.setText(looking ? "Searching…" : !any ? (onlyNext ? "Nothing by that name in Encore." : "Nothing by that name.")
                 : "OK opens the title's page, where you choose how to watch it.   Back closes.");
         if (hadId != null) {
