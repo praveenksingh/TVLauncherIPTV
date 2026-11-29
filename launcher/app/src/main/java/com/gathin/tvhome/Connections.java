@@ -770,7 +770,7 @@ final class Connections {
      * GETs. Only a question too long for an address is sent as a form. Network call: off the main thread.
      */
     private static String ask(String sparql) throws Exception {
-        if (System.currentTimeMillis() < quietUntil) throw new Franchise.Busy();   // asked for quiet: nothing sent
+        if (Franchise.quietMs() > 0) throw new Franchise.Busy();   // asked for quiet: nothing sent
         String form = "query=" + URLEncoder.encode(sparql, "UTF-8");
         boolean get = fitsAddress(form);
         HttpURLConnection c = (HttpURLConnection) new URL("https://query.wikidata.org/sparql" + (get ? "?" + form : "")).openConnection();
@@ -786,12 +786,8 @@ final class Connections {
                 c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
                 c.getOutputStream().write(form.getBytes("UTF-8"));
             }
-            // 429: these questions keep quiet for a while; the series lookups (Franchise) keep their own pace.
-            long quiet = Franchise.busyFor(c);
-            if (quiet > 0) {
-                quietUntil = System.currentTimeMillis() + quiet;
-                throw new Franchise.Busy();
-            }
+            // 429: quiet for a while, shared with the series lookups (Franchise), as both ask the same server.
+            Franchise.busy(c);
             try (InputStream in = c.getInputStream()) {
                 return new String(Kit.readAll(in, 2_000_000), "UTF-8");
             }
@@ -800,12 +796,12 @@ final class Connections {
         }
     }
 
-    /** Until when Wikidata asked these questions for quiet (see ask). */
-    private static volatile long quietUntil;
-
-    /** True when an encoded question (`query=…`) is short enough to be sent in the address. */
+    /**
+     * True when an encoded question (`query=…`) is short enough to be sent in the address. Measured: Wikidata
+     * answers 431 (address too long) from about 7340 characters; 7320 passed. Kept well under that.
+     */
     static boolean fitsAddress(String form) {
-        return form.length() < 7500;
+        return form.length() < 6500;
     }
 
     // ---- kept answers -----------------------------------------------------------------------------------------
