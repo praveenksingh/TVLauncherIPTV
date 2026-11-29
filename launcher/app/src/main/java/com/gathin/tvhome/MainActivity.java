@@ -869,32 +869,68 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         placeWayHint(onDock && lastFocused == 0, ra, padX);
     }
 
-    /** "‹ Encore" beside the dock's left end, while the first app is selected: Left goes there from that app. */
+    /**
+     * A small glass capsule under the dock's left end, "‹ Encore" in the page's own colours, while the first app is
+     * selected: Left goes there from that app. It fades in with one gentle nudge to the left, once per visit.
+     */
     private TextView wayHint;
+    private boolean wayNudged;
 
     private void placeWayHint(boolean onFirst, Rect first, int padX) {
         android.content.SharedPreferences p = prefs();
-        String page = lite(p) ? null : Today.moviesOn(p) ? Today.NAME_MOVIES : Today.enabled(p) ? Today.NAME_NEWS : null;
-        boolean show = onFirst && page != null && !editMode && !quietNow && (today == null || !today.isOpen());
+        boolean movies = !lite(p) && Today.moviesOn(p), news = !lite(p) && !movies && Today.enabled(p);
+        boolean show = onFirst && (movies || news) && !editMode && !quietNow && (today == null || !today.isOpen());
         if (wayHint == null) {
             if (!show) return;
             wayHint = new TextView(this);
             wayHint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12);
-            wayHint.setTextColor(0xCCFFFFFF);
-            wayHint.setLetterSpacing(0.06f);
-            wayHint.setShadowLayer(6f, 0f, 1f, 0x99000000);
+            wayHint.setTypeface(android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL));
+            wayHint.setLetterSpacing(0.08f);
+            wayHint.setIncludeFontPadding(false);
+            wayHint.setPadding((int) (12 * density), (int) (5 * density), (int) (14 * density), (int) (6 * density));
+            android.graphics.drawable.GradientDrawable glass = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x2EFFFFFF, 0x14FFFFFF});
+            glass.setCornerRadius(100 * density);
+            glass.setStroke(Math.max(1, (int) (0.75f * density)), 0x33FFFFFF);
+            wayHint.setBackground(glass);
             wayHint.setAlpha(0f);
             wayHint.setFocusable(false);
             root.addView(wayHint, new FrameLayout.LayoutParams(-2, -2));
         }
+        if (!show) wayNudged = false;
         if (show) {
-            wayHint.setText("\u2039  " + page);
+            String name = movies ? Today.NAME_MOVIES : Today.NAME_NEWS;
+            wayHint.setText("\u2039   " + name);
+            // The page's name in the same colours as its title on the page: Encore warm, Prelude cool.
+            int[] tint = movies ? new int[]{0xFFFFE9A8, 0xFFFFC06E, 0xFFFF86A6} : new int[]{0xFFA6D4FF, 0xFFC2B8FF, 0xFFFFDDA3};
             wayHint.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-            wayHint.setX(first.left - padX - 14 * density - wayHint.getMeasuredWidth() + grid.getTranslationX());
-            wayHint.setY(first.exactCenterY() - wayHint.getMeasuredHeight() / 2f);
+            float tw = wayHint.getPaint().measureText(wayHint.getText().toString());
+            wayHint.getPaint().setShader(new android.graphics.LinearGradient(wayHint.getPaddingLeft(), 0, wayHint.getPaddingLeft() + tw, 0,
+                    tint, null, android.graphics.Shader.TileMode.CLAMP));
+            wayHint.invalidate();
+            // Under the left end of the dock's glass, clear of the screen edge and of the app's name above it.
+            float x = Math.max(16 * density, first.left - padX + grid.getTranslationX());
+            float y = first.bottom + 13 * density + 10 * density;
+            float maxY = root.getHeight() - wayHint.getMeasuredHeight() - 6 * density;
+            wayHint.setX(x);
+            wayHint.setY(Math.min(y, maxY));
         }
         float to = show ? 1f : 0f;
-        if (wayHint.getAlpha() != to) wayHint.animate().alpha(to).setDuration(show ? 260 : 160).start();
+        if (wayHint.getAlpha() == to) return;
+        wayHint.animate().cancel();
+        if (show && !wayNudged) {
+            wayNudged = true;
+            wayHint.setTranslationX(6 * density);
+            wayHint.animate().alpha(1f).translationX(0f).setDuration(420)
+                    .setInterpolator(new DecelerateInterpolator(2f)).withEndAction(() -> {
+                        if (wayHint == null || wayHint.getAlpha() < 1f) return;
+                        // One soft nudge towards the page: the way to go, said without words.
+                        wayHint.animate().translationX(-5 * density).setDuration(260).setInterpolator(new DecelerateInterpolator())
+                                .withEndAction(() -> wayHint.animate().translationX(0f).setDuration(320).start()).start();
+                    }).start();
+        } else {
+            wayHint.animate().alpha(to).translationX(0f).setDuration(show ? 260 : 160).start();
+        }
     }
 
     private void setAmbient(int color) {
