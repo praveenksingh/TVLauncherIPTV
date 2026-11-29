@@ -422,7 +422,7 @@ public class IptvActivity extends Activity {
             boolean on = full != null && Transfer.waitFor(full, true, setup -> {
                 Log.i("UiAudit", "transfer: test stand-in received and unlocked");
                 return true;
-            }, () -> Log.i("UiAudit", "transfer: twenty tries used, waiting stopped"));
+            }, timedOut -> Log.i("UiAudit", "transfer: " + (timedOut ? "ten minutes passed" : "twenty tries used") + ", waiting stopped"));
             Log.i("UiAudit", "transfer: waiting for a test stand-in: " + on);
         }
         if ("send_test".equals(move) && moveCode != null) Ui.work(() -> {
@@ -565,8 +565,7 @@ public class IptvActivity extends Activity {
         // A TV accepts nothing unless its receive screen is in front: a send that came later would replace the
         // account behind whatever is playing.
         if (receiving) {
-            Transfer.stopWaiting();
-            receiving = false;
+            stopReceiving();
             receiveLeft = true;
         }
         super.onStop();
@@ -879,8 +878,7 @@ public class IptvActivity extends Activity {
         menuBack = null;
         stopPreview();
         previewFrame = null;
-        Transfer.stopWaiting();
-        receiving = false;
+        stopReceiving();
         sectionBack = null;
         openSort = openFilter = openCategory = openVersion = null;
         titleFill = null;
@@ -3383,6 +3381,7 @@ public class IptvActivity extends Activity {
                             if (code == KeyEvent.KEYCODE_MENU) shelfAt = h.getBindingAdapterPosition();
                             return quickKey(code, e, x, null, null, () -> notifyItemChanged(h.getBindingAdapterPosition()), null, null);
                         });
+                        tip(h.itemView, () -> "Options");        // the bottom-right hint, as quickOnMenu gives every other card
                     }
 
                     @Override
@@ -4625,7 +4624,10 @@ public class IptvActivity extends Activity {
         final boolean live = x.kind == Xtream.LIVE;
         final List<String> more = extras == null ? new ArrayList<>() : extras;
         final String[] known = markedEntry(x);
-        final int flags = known == null ? 0 : Library.flags(Profiles.prefs(this), known[3]);
+        // No entry with the very same year (a provider title with no year, or one a year off): the rows are
+        // worded from the one near entry, so a mark made from elsewhere can still be taken off here.
+        final String[] near = known != null ? known : markedEntry(x, true);
+        final int flags = near == null ? 0 : Library.flags(Profiles.prefs(this), near[3]);
         final Runnable plays = play != null ? play : live ? () -> activate(x, null)
                 : x.kind == Xtream.SERIES ? () -> playSeries(x) : () -> playFilm(x, false);
         if (playWords == null) playWords = IptvStore.playWords(x.kind == Xtream.MOVIES ? IptvStore.seen(this, x.key()) : null, live);
@@ -4642,15 +4644,15 @@ public class IptvActivity extends Activity {
             else if (row == IptvStore.Q_FAV) {
                 notice(IptvStore.favouriteNotice(IptvStore.toggleFavourite(this, x.key())));
                 if (after != null) after.run();
-            } else quickMark(x, known, row);
+            } else quickMark(x, known, row, IptvStore.alreadyOn(flags, row));
         });
     }
 
     /**
-     * Switches one of Encore's marks on `x` from the quick menu. A title not marked before is first found in
-     * Watch Next's source (the network; a moment).
+     * Switches one of Encore's marks on `x` from the quick menu. A title not known by its exact year is first found
+     * in Watch Next's source (the network; a moment). `offeredOn`: the row said the mark was on ("Remove …").
      */
-    private void quickMark(final Xtream.Item x, String[] known, final int flag) {
+    private void quickMark(final Xtream.Item x, String[] known, final int flag, final boolean offeredOn) {
         if (known != null) {
             markTitle(x, known, flag, Charts.knownInfo(known[3]));
             return;
@@ -4679,8 +4681,8 @@ public class IptvActivity extends Activity {
             main.post(() -> {
                 if (mine != gen) return;                   // the viewer has gone to another screen meanwhile
                 if (m == null) notice(offline ? "Could not reach Encore's catalogue. Try again in a moment." : "This title was not found in Encore's catalogue");
-                else if (IptvStore.alreadyOn(Library.flags(Profiles.prefs(this), m[3]), flag))
-                    notice(IptvStore.markNotice(flag, 0, Library.flags(Profiles.prefs(this), m[3]), false));   // the menu offered to add it: never take it away
+                else if (!quickSwitches(offeredOn, Library.flags(Profiles.prefs(this), m[3]), flag))
+                    notice(IptvStore.markNotice(flag, 0, Library.flags(Profiles.prefs(this), m[3]), false));   // already as the row asked: say so
                 else markTitle(x, m, flag, i);
             });
         });
@@ -5382,14 +5384,30 @@ public class IptvActivity extends Activity {
                 Log.w(TAG, "a setup arrived but could not be used: " + e.getClass().getSimpleName());
                 return false;
             }
-        }, () -> main.post(() -> {
-            // Twenty tries came and none had the code: this code is done with. The screen closes; opening it
-            // again makes a new code.
+        }, timedOut -> main.post(() -> {
+            // Twenty tries came and none had the code, or ten minutes passed: this code is done with. The screen
+            // closes (a dead code left showing would only be typed in vain); opening it again makes a new code.
             if (col.isAttachedToWindow()) onBackPressed();
-            notice("Too many tries with a wrong code. Open Receive again for a new code.");
+            notice(gaveUpNotice(timedOut));
         }));
         if (!listening) state.setText("This TV could not start waiting. Close and open this screen again.");
         receiving = listening;
+        // The wait can take minutes: the screensaver must not start meanwhile, as leaving the screen stops the
+        // wait (onStop) and the code shown would change on waking.
+        if (listening) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    /** What the Receive screen says as it closes by itself: why the wait ended. */
+    static String gaveUpNotice(boolean timedOut) {
+        return timedOut ? "Stopped waiting after ten minutes. Open Receive again when the other TV is ready."
+                : "Too many tries with a wrong code. Open Receive again for a new code.";
+    }
+
+    /** The Receive screen's wait is over: the screensaver may come again. */
+    private void stopReceiving() {
+        Transfer.stopWaiting();
+        receiving = false;
+        getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     /** A setup has arrived and is in place: start again from the top with it. */
@@ -6070,12 +6088,42 @@ public class IptvActivity extends Activity {
      * button or a menu row can say "Remove from watchlist" at once. Null when it carries no mark.
      */
     private String[] markedEntry(Xtream.Item x) {
+        return markedEntry(x, false);
+    }
+
+    /** As above; `near` also takes the one entry a year either side or with no year (nearOwnEntry). */
+    private String[] markedEntry(Xtream.Item x, boolean near) {
         if (x.kind == Xtream.LIVE) return null;
         List<String[]> mine = new ArrayList<>();
         for (org.json.JSONArray t : Library.raw(Profiles.prefs(this))) {
             mine.add(new String[]{t.optString(0), t.optString(1), t.optString(2), t.optString(3), t.optString(4), t.optString(11)});
         }
-        return ownEntry(x, mine);
+        return near ? nearOwnEntry(x, mine) : ownEntry(x, mine);
+    }
+
+    /**
+     * The viewer's own entry that is probably `x` when ownEntry finds none: the same name, a year either side or
+     * with no year, and only when exactly one entry is that close (as pick does). Good enough to word a menu row
+     * ("Remove from watchlist"), never to act on: the catalogue, which sees every show of that name, decides then.
+     */
+    static String[] nearOwnEntry(Xtream.Item x, List<String[]> mine) {
+        try {
+            String[] h = pick(x, x.clean, mine);
+            String shorter = withoutLanguage(x.clean);
+            if (h == null && shorter != null) h = pick(x, shorter, mine);
+            return h;
+        } catch (RuntimeException e) {               // a year that is not a number: no match, rather than a crash
+            return null;
+        }
+    }
+
+    /**
+     * Whether the quick menu's mark row, worded as `offeredOn` (it said "Remove …"), should switch mark `flag` now
+     * that the catalogue's entry has `flags`: only when it is still as the menu showed it. Otherwise it is already
+     * as asked, and that is said instead (a menu that offered to add it never takes it away).
+     */
+    static boolean quickSwitches(boolean offeredOn, int flags, int flag) {
+        return IptvStore.alreadyOn(flags, flag) == offeredOn;
     }
 
     /**
