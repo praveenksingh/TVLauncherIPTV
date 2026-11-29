@@ -71,6 +71,7 @@ final class IptvDb extends SQLiteOpenHelper {
         db.delete("item", null, null);
         db.delete("cat", null, null);
         db.delete("epg", null, null);
+        changes++;
     }
 
     /**
@@ -81,6 +82,7 @@ final class IptvDb extends SQLiteOpenHelper {
     int replace(int kind, File cats, File list, Progress progress) throws Exception {
         SQLiteDatabase db = getWritableDatabase();
         int count = 0;
+        replacing = true;
         db.beginTransaction();
         try {
             String[] k = {String.valueOf(kind)};
@@ -184,6 +186,8 @@ final class IptvDb extends SQLiteOpenHelper {
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
+            replacing = false;
+            changes++;
         }
         replaced.incrementAndGet(kind);
         return count;
@@ -224,6 +228,7 @@ final class IptvDb extends SQLiteOpenHelper {
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
+            changes++;
         }
     }
 
@@ -462,7 +467,8 @@ final class IptvDb extends SQLiteOpenHelper {
     List<String[]> lookedUpGenres(int kind, int most) {
         final Map<String, Integer> counts = new HashMap<>();
         int titles = 0;
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT genres FROM meta WHERE key LIKE ? AND genres<>''", new String[]{kind + "|%"})) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT genres FROM meta WHERE key >= ? AND key < ? AND genres<>''", new String[]{kind + "|", kind + "}"})) {
+            // A range on the key ('}' follows '|'), which the key's index serves; LIKE read every looked-up title.
             while (c.moveToNext()) {
                 titles++;
                 for (String g : c.getString(0).split(",")) {
@@ -506,12 +512,23 @@ final class IptvDb extends SQLiteOpenHelper {
      */
     /** The languages found in films and series, most titles first: {language, how many}. Unknown is left out. */
     List<String[]> languages() {
+        // Counted over every film and series, which takes a moment on the screen's thread: kept until the lists change.
+        int stamp = changes;
+        List<String[]> kept = langKept;
+        if (kept != null && langStamp == stamp) return new ArrayList<>(kept);
         List<String[]> out = new ArrayList<>();
         try (Cursor c = getReadableDatabase().rawQuery("SELECT lang, COUNT(*) FROM item WHERE kind>0 AND lang<>'' GROUP BY lang ORDER BY 2 DESC", null)) {
             while (c.moveToNext()) out.add(new String[]{c.getString(0), String.valueOf(c.getInt(1))});
         }
-        return out;
+        langKept = out;
+        langStamp = stamp;
+        return new ArrayList<>(out);
     }
+
+    /** Bumped whenever the titles change (replaced, emptied, names folded): what was counted from them is stale. */
+    private volatile int changes;
+    private volatile List<String[]> langKept;
+    private volatile int langStamp;
 
     List<Xtream.Item> search(String words, int kind, int most) {
         return search(words, kind, most, "", null);
@@ -692,8 +709,15 @@ final class IptvDb extends SQLiteOpenHelper {
         String title = "", about = "";
     }
 
-    /** Replaces what is known about one channel's schedule. */
-    void saveGuide(String sid, List<Show> shows) {
+    /**
+     * A library is being written (one long transaction, a minute for a big film list). Only one write runs at a
+     * time, so anything else that writes waits for it: a schedule's save held one of the shared workers that long.
+     */
+    private volatile boolean replacing;
+
+    /** Replaces what is known about one channel's schedule. Skipped while a library is written (it is asked again later). */
+    boolean saveGuide(String sid, List<Show> shows) {
+        if (replacing) return false;
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
@@ -722,6 +746,7 @@ final class IptvDb extends SQLiteOpenHelper {
         } finally {
             db.endTransaction();
         }
+        return true;
     }
 
     /** When a channel's schedule was last fetched (0 if never). */
@@ -729,6 +754,14 @@ final class IptvDb extends SQLiteOpenHelper {
         try (Cursor c = getReadableDatabase().rawQuery("SELECT MAX(fetched) FROM epg WHERE sid=?", new String[]{sid})) {
             return c.moveToFirst() ? c.getLong(0) : 0;
         }
+    }
+
+    /** Of `shows`, the ones that have not ended yet, soonest first, at most `most`: as guide() would give them. */
+    static List<Show> upcoming(List<Show> shows, int most, long now) {
+        List<Show> out = new ArrayList<>();
+        for (Show s : shows) if (s.stop > now) out.add(s);
+        java.util.Collections.sort(out, (a, b) -> Long.compare(a.start, b.start));
+        return out.size() > most ? new ArrayList<>(out.subList(0, most)) : out;
     }
 
     /** A channel's programmes that have not ended yet, soonest first. */

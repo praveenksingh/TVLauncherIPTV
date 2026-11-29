@@ -158,6 +158,8 @@ final class Xtream {
         // A refresh saving a library holds the database for many seconds, and sign out is pressed on the screen:
         // emptying it here froze the screen until then. That refresh empties it instead, as it stops.
         if (!running) IptvDb.get(c).clear();
+        // The wide pictures are kept by title number, and another provider gives the same numbers to other titles.
+        WIDE.clear();
         for (int k = 0; k < 3; k++) {
             new File(c.getCacheDir(), "iptv_list" + k + ".json").delete();
             new File(c.getCacheDir(), "iptv_cats" + k + ".json").delete();
@@ -342,7 +344,7 @@ final class Xtream {
         }
         Object eps = o.opt("episodes");
         List<JSONArray> seasons = new ArrayList<>();
-        List<Integer> seasonNums = new ArrayList<>();          // the provider's own grouping: "1", "2", ... (0 if not a number)
+        List<Integer> seasonNums = new ArrayList<>();          // the provider's own grouping: "1", "2", ... (-1 if not a number, 0 for Specials)
         if (eps instanceof JSONObject) {
             JSONObject by = (JSONObject) eps;
             List<String> keys = new ArrayList<>();
@@ -350,7 +352,7 @@ final class Xtream {
             java.util.Collections.sort(keys, (a, b) -> num(a) - num(b));
             for (String k : keys) if (by.optJSONArray(k) != null) {
                 seasons.add(by.optJSONArray(k));
-                seasonNums.add(num(k));
+                seasonNums.add(isNumber(k) ? num(k) : -1);
             }
         } else if (eps instanceof JSONArray) {
             JSONArray arr = (JSONArray) eps;
@@ -359,7 +361,10 @@ final class Xtream {
         for (int si2 = 0; si2 < seasons.size(); si2++) {
             JSONArray season = seasons.get(si2);
             // Some providers leave "season" out or say 1 on every episode; the group the episode sits in is then the truth.
-            int group = si2 < seasonNums.size() && seasonNums.get(si2) > 0 ? seasonNums.get(si2) : seasons.size() > 1 ? si2 + 1 : 0;
+            // Group "0" is the Specials: season 0 of its own, never counted as Season 1.
+            int given = si2 < seasonNums.size() ? seasonNums.get(si2) : -1;
+            boolean specials = given == 0;
+            int group = given > 0 ? given : given < 0 && seasons.size() > 1 ? si2 + 1 : 0;
             for (int i = 0; i < season.length(); i++) {
                 JSONObject e = season.optJSONObject(i);
                 if (e == null) continue;
@@ -368,7 +373,7 @@ final class Xtream {
                 x.title = field(e, "title");
                 x.ext = field(e, "container_extension");
                 if (x.ext.isEmpty()) x.ext = "mp4";
-                x.season = group > 0 ? group : e.optInt("season", 1);
+                x.season = specials ? 0 : group > 0 ? group : e.optInt("season", 1);
                 x.num = e.optInt("episode_num", i + 1);
                 JSONObject info = e.optJSONObject("info");
                 if (info != null) {
@@ -379,7 +384,23 @@ final class Xtream {
                 if (!x.id.isEmpty()) out.add(x);
             }
         }
+        sortEpisodes(out);
         return out;
+    }
+
+    /**
+     * Season by season with the Specials (season 0) last, each season by episode number: Play on a series not yet
+     * watched starts S1 E1, and "next" is the following episode even when the provider lists them out of order.
+     */
+    static void sortEpisodes(List<Episode> eps) {
+        java.util.Collections.sort(eps, (a, b) -> {
+            int sa = a.season == 0 ? Integer.MAX_VALUE : a.season, sb = b.season == 0 ? Integer.MAX_VALUE : b.season;
+            return sa != sb ? Integer.compare(sa, sb) : Integer.compare(a.num, b.num);
+        });
+    }
+
+    private static boolean isNumber(String s) {
+        return s.trim().matches("\\d+");
     }
 
     private static int num(String s) {
@@ -442,7 +463,9 @@ final class Xtream {
                 s.stop = e.optLong("stop_timestamp", 0) * 1000;
                 if (s.start > 0 && !s.title.isEmpty()) got.add(s);
             }
-            db.saveGuide(streamId, got);
+            // While a library is being written the schedule is not kept (that would wait for the whole write): it
+            // is shown as fetched, and asked for again next time.
+            if (!db.saveGuide(streamId, got)) return IptvDb.upcoming(got, 12, System.currentTimeMillis());
         } catch (Exception e) {
             Log.w(TAG, "schedule failed: " + e.getClass().getSimpleName());   // never the message: it can hold the address, with the account in it
             return db.guide(streamId, 12);

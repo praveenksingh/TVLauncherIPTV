@@ -11,7 +11,9 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.view.ViewGroup;
 
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -118,11 +120,126 @@ final class Kit {
 
     /** A sideways-scrolling row with no scroll bar that lets selected pieces grow past its edges. */
     static HorizontalScrollView strip(Context c) {
-        HorizontalScrollView hs = new HorizontalScrollView(c);
+        HorizontalScrollView hs = new Strip(c);
         hs.setHorizontalScrollBarEnabled(false);
         hs.setClipChildren(false);
         hs.setClipToPadding(false);
         return hs;
+    }
+
+    /** A plain up-and-down scroller whose Up and Down always reach the next thing, however long its page is. */
+    static ScrollView scroller(Context c) {
+        return new Scroller(c);
+    }
+
+    /**
+     * A sideways row whose Left and Right always reach the card beside the selected one. Android 7 measures the
+     * distance to each card squared in an int: on a row over about 12,850 px (two dozen game cards) a card far
+     * along came out "nearest", the row slid a screen away and the selector vanished. The scroller still moves
+     * and selects as Android does; only its choice of card is made with the distance in longs.
+     */
+    static final class Strip extends HorizontalScrollView {
+        private View only;               // while choosing: the one card Android's search may see
+
+        Strip(Context c) {
+            super(c);
+        }
+
+        /** The card a Left or Right press leads to from `focused`, or null when there is none (or the caller set one). */
+        View next(View focused, int direction) {
+            return nextWithin(this, focused, direction);
+        }
+
+        @Override
+        public boolean arrowScroll(int direction) {
+            only = next(findFocus(), direction);
+            try {
+                return super.arrowScroll(direction);
+            } finally {
+                only = null;
+            }
+        }
+
+        @Override
+        public void addFocusables(java.util.ArrayList<View> views, int direction, int focusableMode) {
+            if (only != null) views.add(only);
+            else super.addFocusables(views, direction, focusableMode);
+        }
+    }
+
+    /** The same for Up and Down on a long list (Settings' categories, a long page): see Strip. */
+    static final class Scroller extends ScrollView {
+        private View only;
+
+        Scroller(Context c) {
+            super(c);
+        }
+
+        @Override
+        public boolean arrowScroll(int direction) {
+            only = nextWithin(this, findFocus(), direction);
+            try {
+                return super.arrowScroll(direction);
+            } finally {
+                only = null;
+            }
+        }
+
+        @Override
+        public void addFocusables(java.util.ArrayList<View> views, int direction, int focusableMode) {
+            if (only != null) views.add(only);
+            else super.addFocusables(views, direction, focusableMode);
+        }
+    }
+
+    /**
+     * Of the selectable things in `group`, the one a direction key leads to from `focused` (see nextInDirection),
+     * or null: when there is none that way, or the screen names its own next one (setNextFocus…Id), which
+     * Android's search then keeps to.
+     */
+    static View nextWithin(ViewGroup group, View focused, int direction) {
+        if (focused == null || focused == group || !group.isLaidOut()) return null;
+        if (userNext(focused, direction) != View.NO_ID) return null;
+        java.util.ArrayList<View> all = new java.util.ArrayList<>();
+        group.addFocusables(all, direction, View.FOCUSABLES_ALL);
+        android.graphics.Rect r = new android.graphics.Rect();
+        int[] from = rectIn(group, focused, r);
+        if (from == null) return null;
+        java.util.List<View> can = new java.util.ArrayList<>();
+        java.util.List<int[]> rects = new java.util.ArrayList<>();
+        for (View v : all) {
+            if (v == focused || v == group || !v.isShown()) continue;
+            int[] at = rectIn(group, v, r);
+            if (at == null) continue;
+            can.add(v);
+            rects.add(at);
+        }
+        int i = nextInDirection(from, rects, direction);
+        return i < 0 ? null : can.get(i);
+    }
+
+    private static int userNext(View v, int direction) {
+        switch (direction) {
+            case View.FOCUS_LEFT:
+                return v.getNextFocusLeftId();
+            case View.FOCUS_RIGHT:
+                return v.getNextFocusRightId();
+            case View.FOCUS_UP:
+                return v.getNextFocusUpId();
+            case View.FOCUS_DOWN:
+                return v.getNextFocusDownId();
+            default:
+                return View.NO_ID;
+        }
+    }
+
+    /** {left, top, right, bottom} of `v` in `group`'s coordinates, as Android's own search measures it. */
+    private static int[] rectIn(ViewGroup group, View v, android.graphics.Rect r) {
+        if (!v.isLaidOut()) return null;
+        for (android.view.ViewParent p = v.getParent(); p != group; p = p.getParent()) if (!(p instanceof View)) return null;
+        v.getFocusedRect(r);
+        group.offsetDescendantRectToMyCoords(v, r);
+        return new int[]{r.left, r.top, r.right, r.bottom};
     }
 
     // ---- small helpers for the pieces below --------------------------------------------------------------

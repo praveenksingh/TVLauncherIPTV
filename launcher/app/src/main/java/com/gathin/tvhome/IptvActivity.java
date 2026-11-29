@@ -316,7 +316,7 @@ public class IptvActivity extends Activity {
                 metaNear.evictAll();
                 Xtream.prefs(this).edit().putBoolean("folded_names2", true).apply();
             } catch (Exception e) {
-                Log.w(TAG, "folding names failed: " + e);
+                Log.w(TAG, "folding names failed: " + e.getClass().getSimpleName());
             }
         });
         // A library that is empty on disk (a new version of the app rebuilt its store) counts as never fetched,
@@ -526,6 +526,7 @@ public class IptvActivity extends Activity {
     protected void onPause() {
         filling = false;
         inFront = false;
+        trailerAsk++;                    // a trailer still being looked up never opens after leaving
         main.removeCallbacks(sportsWatch);
         stopPreview();
         super.onPause();
@@ -673,6 +674,8 @@ public class IptvActivity extends Activity {
     /** IptvDb.replaced as last seen by `watch`, per library. */
     /** The tab that was drawn again for its library landing during the refresh now running; -1 for none. */
     private int drawnForRefresh = -1;
+    /** Some library was replaced during the refresh now running: only then is there anything new to draw at its end. */
+    private boolean changedThisRefresh;
     private final int[] seenReplaced = {IptvDb.replaced.get(0), IptvDb.replaced.get(1), IptvDb.replaced.get(2)};
     private final Runnable watch = new Runnable() {
         @Override
@@ -692,15 +695,21 @@ public class IptvActivity extends Activity {
                 int n = IptvDb.replaced.get(k);
                 if (n != seenReplaced[k]) {
                     seenReplaced[k] = n;
+                    changedThisRefresh = true;
                     if (tab == k + 1) landed = true;
                 }
             }
             if (landed) drawnForRefresh = tab;
             boolean done = wasBusy && !Xtream.busy;
             // At the end everything is drawn once more, unless this tab was already drawn with its new list (a
-            // second redraw would only take the selector back to the start again). A refresh that failed is shown.
-            boolean again = landed || (done && (drawnForRefresh != tab || !Xtream.problem.isEmpty()));
-            if (done) drawnForRefresh = -1;
+            // second redraw would only take the selector back to the start again). A refresh that brought nothing
+            // new (the provider or the network down) draws nothing: the screen keeps its selector and its preview,
+            // and the notice below says what went wrong.
+            boolean again = landed || (done && changedThisRefresh && drawnForRefresh != tab);
+            if (done) {
+                drawnForRefresh = -1;
+                changedThisRefresh = false;
+            }
             // Not while something is being typed (the Search tab keeps what is there) or a page is open over the
             // tabs (Back draws the tab afresh).
             // Signed out meanwhile: the sign-in screen is left as it is (what was typed in it stays), and nothing is said.
@@ -1328,6 +1337,13 @@ public class IptvActivity extends Activity {
         return Math.min(a[1] + x.getHeight(), b[1] + y.getHeight()) > Math.max(a[1], b[1]);
     }
 
+    /** The sideways row `v` is in, or null. */
+    private static Kit.Strip stripOf(View v) {
+        if (v == null) return null;
+        for (android.view.ViewParent p = v.getParent(); p instanceof View; p = p.getParent()) if (p instanceof Kit.Strip) return (Kit.Strip) p;
+        return null;
+    }
+
     private static boolean within(View v, View of) {
         for (android.view.ViewParent p = v.getParent(); p instanceof View; p = p.getParent()) if (p == of) return true;
         return false;
@@ -1626,8 +1642,13 @@ public class IptvActivity extends Activity {
             // the selector somewhere else on the screen. The one crossing allowed is a section's categories at
             // the left and its list beside them.
             View f = root.findFocus();
+            int dir = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT ? View.FOCUS_LEFT : View.FOCUS_RIGHT;
+            // In a sideways row with a card that way, the row moves to it (Kit.Strip). Android's own search, asked
+            // here, picked a card far along on a long row (or one in another row) and the key did nothing.
+            Kit.Strip strip = stripOf(f);
+            if (strip != null && strip.next(f, dir) != null) f = null;
             if (f != null) {
-                View next = f.focusSearch(e.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT ? View.FOCUS_LEFT : View.FOCUS_RIGHT);
+                View next = f.focusSearch(dir);
                 boolean sides = sideList != null && sideList.isAttachedToWindow() && (within(f, sideList) || within(next == null ? f : next, sideList));
                 if (next != null && next != f && !sides && !sameRow(f, next)) return true;
             }
@@ -1760,7 +1781,8 @@ public class IptvActivity extends Activity {
     private LinearLayout scrolling(ViewGroup into, int topDp) {
         // The list is clipped to its own area (so it never runs over a heading), but that area reaches a little
         // past the column at both sides and the top, so a selected thing can grow and glow without being cut.
-        ScrollView scroll = new ScrollView(this);
+        // Kit.scroller: Up and Down reach the next row however long the list is (Hide categories can hold hundreds).
+        ScrollView scroll = Kit.scroller(this);
         scroll.setVerticalScrollBarEnabled(false);
         int spill = px(40);
         LinearLayout body = new LinearLayout(this);
@@ -2312,7 +2334,8 @@ public class IptvActivity extends Activity {
                         tip(card, () -> "Remove from Continue Watching");
                         card.setOnKeyListener((v, code, e) -> {
                             if (code != KeyEvent.KEYCODE_MENU) return false;
-                            if (e.getAction() == KeyEvent.ACTION_UP)
+                            // Opened as the key goes down (see the game cards).
+                            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0)
                                 menu(s.name, new String[]{"Remove from Continue Watching"}, 0, c -> {
                                     IptvStore.forgetTitle(this, s.itemKey);
                                     notice(s.name + " removed from Continue Watching");
@@ -2715,7 +2738,9 @@ public class IptvActivity extends Activity {
         else tip(card, () -> tracking ? "Stop tracking" : autoTracked(g) ? "Tracked: Track live games is on" : "Track: pull this game to the top");
         card.setOnKeyListener((v, code, e) -> {
             if (code != KeyEvent.KEYCODE_MENU) return false;
-            if (e.getAction() == KeyEvent.ACTION_UP) {
+            // Opened as the key goes down: Menu pressed again closes the menu on its way down, and opened on the way
+            // up it came straight back. Its release while the menu is open is taken by the menu.
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
                 if (big) watchMenu((Sports.Game) words[0].getTag());
                 else gameMenu(g);
             }
@@ -2886,15 +2911,21 @@ public class IptvActivity extends Activity {
         found.setOrientation(LinearLayout.VERTICAL);
         body.addView(found);
         final SharedPreferences p = Profiles.prefs(this);
+        // OK on the keyboard (Search) asked for these results: once they are in, the selector goes to the first.
+        final boolean[] focusAfter = {false};
         final Runnable look = () -> {
             final String q = box.getText().toString().trim();
-            if (q.length() < 2) return;
+            if (q.length() < 2) {
+                focusAfter[0] = false;
+                return;
+            }
             Ui.work(() -> {
                 final List<String[]> teams = Sports.search(q);
                 main.post(() -> {
                     if (!q.equals(box.getText().toString().trim())) return;
                     found.removeAllViews();
                     if (teams.isEmpty()) {
+                        focusAfter[0] = false;
                         found.addView(text("No teams found for " + q, 13, 0x99FFFFFF));
                         return;
                     }
@@ -2908,15 +2939,18 @@ public class IptvActivity extends Activity {
                             notice(t[2] + " added to Your Teams");
                         });
                     }
+                    if (focusAfter[0]) {
+                        focusAfter[0] = false;
+                        found.getChildAt(0).requestFocus();
+                    }
                 });
             });
         };
         box.setOnEditorActionListener((v, id, e) -> {
+            // The results come in a moment later (off the screen's thread): the selector moves when they are in,
+            // not to whatever the search before left here.
+            focusAfter[0] = true;
             look.run();
-            View first = found.getChildCount() > 0 ? found.getChildAt(0) : null;
-            if (first != null) main.postDelayed(() -> {
-                if (found.getChildCount() > 0 && found.getChildAt(0).isFocusable()) found.getChildAt(0).requestFocus();
-            }, 1200);
             return false;
         });
         box.addTextChangedListener(new android.text.TextWatcher() {
@@ -2927,6 +2961,7 @@ public class IptvActivity extends Activity {
             }
 
             public void afterTextChanged(android.text.Editable s) {
+                focusAfter[0] = false;               // still typing: the selector stays in the box
                 main.removeCallbacks(look);
                 main.postDelayed(look, 500);
             }
@@ -2964,13 +2999,25 @@ public class IptvActivity extends Activity {
         still.cropFromTop(0.2f);                      // as on a title's page: heads stay in the picture
         still.setCropToPadding(true);                 // the picture stays inside its own box
         still.setAlpha(0f);
-        hero.addView(still, new FrameLayout.LayoutParams(-1, -1));
-        View fromLeft = new View(this);
+        // The picture itself fades out at its foot, into whatever page is behind it: a shade painted over it in a
+        // fixed dark colour ended in a hard line where the picture stopped. The cut wipes the picture away there
+        // (it is drawn "out" of the picture's own layer), so the wallpaper shows through.
+        FrameLayout picture = new FrameLayout(this);
+        picture.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        picture.addView(still, new FrameLayout.LayoutParams(-1, -1));
+        View fromLeft = new View(this);              // in the layer too: the cut fades its dark edge with the picture
         fromLeft.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{0xE6060609, 0x99060609, 0x00060609}));
-        hero.addView(fromLeft, new FrameLayout.LayoutParams(px(640), -1));
+        picture.addView(fromLeft, new FrameLayout.LayoutParams(px(640), -1));
+        View cut = new View(this);
+        cut.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, new int[]{0xFF000000, 0x99000000, 0x00000000}));
+        android.graphics.Paint out = new android.graphics.Paint();
+        out.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_OUT));
+        cut.setLayerType(View.LAYER_TYPE_HARDWARE, out);
+        picture.addView(cut, new FrameLayout.LayoutParams(-1, px(150), Gravity.BOTTOM));
+        hero.addView(picture, new FrameLayout.LayoutParams(-1, -1));
         View fromBottom = new View(this);
-        fromBottom.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, new int[]{0xF2090A0E, 0x8C090A0E, 0x00090A0E}));
-        hero.addView(fromBottom, new FrameLayout.LayoutParams(-1, px(170), Gravity.BOTTOM));
+        fromBottom.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, new int[]{0x00090A0E, 0x8C090A0E, 0x00090A0E}));
+        hero.addView(fromBottom, new FrameLayout.LayoutParams(-1, px(170), Gravity.BOTTOM));   // clear at its foot too: no line
         View fromTop = new View(this);
         fromTop.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x99060609, 0x00060609}));
         hero.addView(fromTop, new FrameLayout.LayoutParams(-1, px(90), Gravity.TOP));
@@ -3182,11 +3229,16 @@ public class IptvActivity extends Activity {
         grid.setLayoutManager(new GridLayoutManager(this, 6));
         grid.setClipChildren(false);
         grid.setClipToPadding(false);
-        grid.setPadding(0, px(18), 0, px(60));
+        int spill = px(24);
+        grid.setPadding(spill, px(18), spill, px(60));
         grid.setItemAnimator(null);
+        // In a window that cuts what scrolls past its top (as scrolling() does): the row scrolled away was drawn
+        // over the heading. The window reaches past the grid's sides, so a selected poster still grows whole.
+        FrameLayout window = new FrameLayout(this);
+        window.addView(grid, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(-1, 0, 1f);
-        gl.setMargins(-px(8), 0, -px(8), 0);
-        col.addView(grid, gl);
+        gl.setMargins(-px(8) - spill, 0, -px(8) - spill, 0);
+        col.addView(window, gl);
         final TextView wait = text("One moment\u2026", 14, 0xB8FFFFFF);
         col.addView(wait, 1);
         Ui.work(() -> {
@@ -3402,9 +3454,13 @@ public class IptvActivity extends Activity {
     private void sectionTab(final int kind) {
         final int mine = gen;
         if (db.count(kind) == 0) {
+            // Fetched, and the provider had none (an account without series): said so. Fetching only what is
+            // missing skipped this library, as it counts as fetched, so the button asks for everything again.
+            final boolean none = !Xtream.busy && Xtream.emptyAtProvider(this, kind);
             empty(Xtream.busy ? "Getting " + Xtream.NAMES[kind] + " from your provider…\n\n" + Xtream.status
-                    : Xtream.NAMES[kind] + " has not been fetched yet.", Xtream.busy ? null : "Fetch it now", () -> {
-                Xtream.refresh(this, true, null);
+                    : none ? "Your provider has no " + Xtream.NAMES[kind] + "."
+                    : Xtream.NAMES[kind] + " has not been fetched yet.", Xtream.busy ? null : none ? "Ask again" : "Fetch it now", () -> {
+                Xtream.refresh(this, !none, null);
                 rebuild();
             });
             if (Xtream.busy) main.postDelayed(() -> {
@@ -3474,9 +3530,17 @@ public class IptvActivity extends Activity {
         sideList = side;
         side.setLayoutManager(new LinearLayoutManager(this));
         side.setClipToPadding(false);
-        side.setPadding(0, px(4), px(10), px(60));
+        // In a window of its own, as the list is: a category scrolled half away was drawn whole above the column,
+        // under the capsule. The window reaches a little past the column at the left and the top (the column's
+        // rows start where they did), so a selected category's glow is not cut.
+        final int sideSpill = px(8);
+        side.setPadding(sideSpill, px(4) + sideSpill, px(10), px(60));
         side.setItemAnimator(null);
-        row.addView(side, new FrameLayout.LayoutParams(sideW, -1));
+        final FrameLayout sideWin = new FrameLayout(this);
+        sideWin.addView(side, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(sideW + sideSpill, -1);
+        sl.setMargins(-sideSpill, -sideSpill, 0, 0);
+        row.addView(sideWin, sl);
 
         // The list has the whole height: its first row starts under the line of buttons, and as it scrolls the
         // buttons fade and the rows pass up to the top bar, where the list's window cuts them.
@@ -3535,8 +3599,8 @@ public class IptvActivity extends Activity {
         final int[] lastAt = {Math.max(0, leftPos[kind])};
         final Runnable place = () -> {
             float f = open[0];
-            side.setTranslationX(-(sideW + px(52)) * (1f - f));
-            side.setAlpha(f);
+            sideWin.setTranslationX(-(sideW + px(52)) * (1f - f));
+            sideWin.setAlpha(f);
             right.setTranslationX(sideW * f);
             if (posters) for (View b : pinned) b.setTranslationX(-sideW * f);
             if (!posters) col.setAlpha(1f - f);
@@ -3739,6 +3803,10 @@ public class IptvActivity extends Activity {
                     intoList = false;
                     pager.set(got);
                     titles.notifyDataSetChanged();
+                    // An empty list's sentence may take two lines: beside the categories one line holds about half
+                    // of it ("No favourites yet. Press Me…"). The list is empty, so nothing is under the second.
+                    count.setSingleLine(ids.length > 0);
+                    if (ids.length == 0) count.setMaxLines(2);
                     count.setText(ids.length == 0 ? (id.equals("+") ? "No favourites yet. Press Menu on a title to add one."
                             : id.equals("~") ? "Channels you watch will be listed here."
                             : words.isEmpty() ? "Nothing here." : "Nothing here matches: " + words)
@@ -5202,6 +5270,8 @@ public class IptvActivity extends Activity {
     private String[] provider;
     private List<Xtream.Episode> episodes;
     private String episodesFor = "";
+    /** The last ask for the episodes failed (no network, provider down): not the same as a series with none. */
+    private boolean episodesFailed;
     private int season = -1;
 
     /** Set while a title's own page is showing: they fill in what has been looked up, in place. Null on other screens. */
@@ -5224,6 +5294,7 @@ public class IptvActivity extends Activity {
         if (series && !episodesFor.equals(x.key())) {
             episodesFor = x.key();
             episodes = null;
+            episodesFailed = false;
             season = -1;
             Ui.work(() -> {
                 List<Xtream.Episode> got = new ArrayList<>();
@@ -5239,10 +5310,11 @@ public class IptvActivity extends Activity {
                 main.post(() -> {
                     if (!episodesFor.equals(x.key())) return;
                     if (tryAgain) {
-                        episodesFor = "";                       // asked again on the next visit
-                        notice("Could not load the episodes. Open the series again to try.");
+                        episodesFor = "";                       // asked again on the next visit, or on Play
+                        notice("Could not load the episodes. Press Play to try again.");
                     }
                     episodes = list;
+                    episodesFailed = tryAgain;
                     if (titleFill != null && matchFor.equals(titleKey(x))) titleFill.run();
                     if (titleEpisodes != null && matchFor.equals(titleKey(x))) titleEpisodes.run();
                 });
@@ -5361,6 +5433,7 @@ public class IptvActivity extends Activity {
             }
             Xtream.Episode e = nextEpisode();
             if (e != null) playEpisode(x, e);
+            else if (episodesFailed) rebuild();                // asks for the episodes again (episodesFor was cleared)
             else notice(episodes == null ? "The episodes are still loading" : "Your provider lists no episodes for this series");
         });
         play.setTag("first");
@@ -5483,7 +5556,7 @@ public class IptvActivity extends Activity {
             int nSeasons = 0;
             if (series && episodes != null && episodes.size() > 0 && episodesFor.equals(x.key())) {
                 List<Integer> had = new ArrayList<>();
-                for (Xtream.Episode e : episodes) if (!had.contains(e.season)) had.add(e.season);
+                for (Xtream.Episode e : episodes) if (e.season != 0 && !had.contains(e.season)) had.add(e.season);   // Specials are not a season
                 nSeasons = had.size();
             }
             meta.setText((series ? "Series" : "Film") + (nSeasons > 0 ? "   ·   " + nSeasons + (nSeasons == 1 ? " Season" : " Seasons") : "")
@@ -5618,7 +5691,9 @@ public class IptvActivity extends Activity {
             String w2 = Xtream.WIDE.get(x.key());
             if (w2 != null && titleWide == wide && wide.getTag(R.id.icon) == null) IptvStore.picture(w2, wide, px(480));
             if (episodes == null || episodes.isEmpty()) {
-                TextView wait = text(episodes == null ? "Loading episodes…" : "Your provider lists no episodes for this series.", 14, 0xC7FFFFFF);
+                TextView wait = text(episodes == null ? "Loading episodes…" : episodesFailed
+                        ? "Couldn't reach your provider for the episodes. Press Play to try again."
+                        : "Your provider lists no episodes for this series.", 14, 0xC7FFFFFF);
                 wait.setPadding(0, px(26), 0, 0);
                 below.addView(wait);
                 return;
@@ -5631,10 +5706,10 @@ public class IptvActivity extends Activity {
             if (next != null) {
                 IptvStore.Seen s = seen.get("e:" + next.id);
                 boolean on = s != null && s.dur > 0 && !s.finished() && s.pos > 30_000;
-                setPlay(play, "S" + next.season + " · E" + next.num + (on ? "   ·   " + shortLeft(s.dur - s.pos) + " left" : ""),
+                setPlay(play, (next.season == 0 ? "Special" : "S" + next.season) + " · E" + next.num + (on ? "   ·   " + shortLeft(s.dur - s.pos) + " left" : ""),
                         on ? s.pos / (float) s.dur : 0f);
             }
-            TextView h = rowHeading("Season " + season);
+            TextView h = rowHeading(seasonName(season));
             below.addView(h);
             View firstOfRow = null;
             LinearLayout pills = null;
@@ -5646,7 +5721,7 @@ public class IptvActivity extends Activity {
                 pills.setPadding(0, px(4), px(20), px(10));
                 hs.addView(pills);
                 for (final int sn : seasons) {
-                    TextView pill = button((sn == season ? "•  " : "") + "Season " + sn, () -> {
+                    TextView pill = button((sn == season ? "•  " : "") + seasonName(sn), () -> {
                         if (season == sn) return;
                         season = sn;
                         titleEpisodes.run();
@@ -5704,6 +5779,11 @@ public class IptvActivity extends Activity {
     /** The wide picture of the title page now showing, for the lookup to fill; and the address the lookup found. */
     private Art titleWide;
     private String matchWide = "";
+
+    /** "Season 2"; season 0 is the provider's Specials. */
+    static String seasonName(int season) {
+        return season == 0 ? "Specials" : "Season " + season;
+    }
 
     /** The episode to watch next: the one left unfinished, else the one after the last finished, else the first. */
     private Xtream.Episode nextEpisode() {
@@ -5826,11 +5906,18 @@ public class IptvActivity extends Activity {
         IptvPlayer.start(this, queue, index);
     }
 
+    /** Bumped by each trailer asked for and each time IPTV leaves the front: an older search's answer is dropped. */
+    private int trailerAsk;
+
     private void trailer(final String words) {
         notice("Finding the trailer…");
+        final int ask = ++trailerAsk, mine = gen;
         Ui.work(() -> {
             final String address = Charts.youtube(words + " official trailer");
             main.post(() -> {
+                // Only on the page it was asked from: once a film has started, Back or Home was pressed, or another
+                // page is open, YouTube opening on top would end the film or pop up over something else.
+                if (ask != trailerAsk || mine != gen || !inFront || isFinishing()) return;
                 if (!Charts.openYouTube(this, address)) notice("YouTube is not installed");
             });
         });
