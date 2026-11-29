@@ -125,6 +125,11 @@ final class Profiles {
         return current(c)[0].equals(id);
     }
 
+    /** The PIN typed so far without its last digit (Back on the pad when some are in). */
+    static String takeBack(String entered) {
+        return entered.isEmpty() ? entered : entered.substring(0, entered.length() - 1);
+    }
+
     static boolean kid(Context c) {
         return "1".equals(current(c)[2]);
     }
@@ -464,6 +469,18 @@ final class Profiles {
         /** The "+ Add profile" card's place in `shown`. */
         private static final String[] ADD = {"+", "Add profile", "0", "", "0"};
 
+        /**
+         * True when "Who's watching?" was opened on purpose (the top-bar face, Settings' Profile): Back then stays
+         * in the current profile. On wake or start it is the way in, so Back does nothing there.
+         */
+        private boolean backStays;
+
+        /** Opens "Who's watching?"; `onPurpose` lets Back leave it (see backStays). */
+        void show(boolean onPurpose) {
+            backStays = onPurpose;
+            show();
+        }
+
         /** Who's watching? One round picture per profile; Left and Right choose, OK goes, hold OK or Menu edits. */
         void show() {
             LinearLayout col = open("Who’s watching?");
@@ -516,8 +533,9 @@ final class Profiles {
                 if (p[0].equals(now[0])) sel = i;
             }
             col.addView(row);
-            TextView hint = text(child ? "Left and Right to choose, OK to start"
-                    : "Left and Right to choose, OK to start, hold OK to change a profile", 11, 0x99FFFFFF);
+            TextView hint = text((child ? "Left and Right to choose, OK to start"
+                    : "Left and Right to choose, OK to start, hold OK to change a profile")
+                    + (backStays ? ", Back to stay" : ""), 11, 0x99FFFFFF);
             hint.setPadding(0, px(30), 0, 0);
             col.addView(hint);
             paintCards();
@@ -597,7 +615,7 @@ final class Profiles {
                 digits.add(t);
             }
             col.addView(row);
-            prompt = text("Left and Right to choose a digit, OK to enter it, Back to cancel", 11, 0x99FFFFFF);
+            prompt = text("Left and Right to choose a digit, OK to enter it, Back to take one back or cancel", 11, 0x99FFFFFF);
             prompt.setPadding(0, px(26), 0, 0);
             col.addView(prompt);
             onPin = then;              // after open(), which clears them
@@ -662,7 +680,9 @@ final class Profiles {
             if (!digits.isEmpty()) {                              // the PIN pad
                 if (key == KeyEvent.KEYCODE_DPAD_LEFT) digit = (digit + 9) % 10;
                 else if (key == KeyEvent.KEYCODE_DPAD_RIGHT) digit = (digit + 1) % 10;
-                else if (key == KeyEvent.KEYCODE_BACK) {
+                else if (key == KeyEvent.KEYCODE_BACK && !entered.isEmpty()) {
+                    entered = takeBack(entered);                   // one wrong digit: only that one goes
+                } else if (key == KeyEvent.KEYCODE_BACK) {
                     Runnable back = onCancel;
                     close();
                     if (back != null) back.run();                  // one step back: to where the pad was asked from
@@ -682,9 +702,24 @@ final class Profiles {
             else if (key == KeyEvent.KEYCODE_MENU && !cards.isEmpty()) {
                 manage(shown.get(sel));
                 return true;
+            } else if (key == KeyEvent.KEYCODE_BACK && backStays && !cards.isEmpty()) {
+                stay();
+                return true;
             }
             paintCards();
             return true;
+        }
+
+        /** Back: as OK on the profile already in use, with no PIN (nobody is changing who watches). */
+        private void stay() {
+            String now = current(a)[0];
+            for (int i = 0; i < shown.size(); i++) {
+                if (shown.get(i) != ADD && shown.get(i)[0].equals(now)) {
+                    sel = i;
+                    enter(shown.get(i), true);
+                    return;
+                }
+            }
         }
 
         /** OK on a card: the Kids lock to leave a child's profile, then the chosen profile's own PIN, then in. */

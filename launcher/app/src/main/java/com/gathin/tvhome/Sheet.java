@@ -276,7 +276,7 @@ final class Sheet {
         toggleChip(who, "Profile", false, () -> Profiles.current(a)[1], () -> false, Ui.CYAN,
                 "Who is watching. OK switches profile.", () -> {
                     dismissNow();
-                    a.picker.show();
+                    a.picker.show(true);
                 }, null);
         toggleChip(who, "More settings", false, () -> "", () -> false, Ui.CYAN,
                 "Kids lock, world clocks, Lite mode, theme, sounds and the extras.", this::extrasPage, null);
