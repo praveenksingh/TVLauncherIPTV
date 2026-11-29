@@ -335,6 +335,9 @@ final class Sports {
         try {
             JSONArray ev = new JSONObject(Weather.get(BASE + team[0] + "/teams/" + team[1])).getJSONObject("team").optJSONArray("nextEvent");
             Game g = ev == null || ev.length() == 0 ? null : game(p, team[0], team[3], ev.getJSONObject(0));
+            // A canceled or postponed next game hides nothing: the one after it is taken from the team's schedule.
+            if (g != null && "off".equals(g.state)) g = fromSchedule(p, team, false);
+            noteNext(p, team, g);
             if (g != null) nextOf.put(key, g);
             else nextOf.remove(key);
             nextAt.put(key, System.currentTimeMillis());
@@ -346,6 +349,174 @@ final class Sports {
         }
     }
 
+    // ESPN's page for a team moves its next game on to the following one at kick-off, so the game being played (and
+    // its Final) is never on it. The game last seen there as next is remembered in the profile; when the page moves
+    // on and that game has begun today, it is the team's game of the day, read by itself (a small answer) every
+    // minute while it is on and not again once it is over. Teams that do not play today cost nothing more.
+    private static final String NEXT = "sport_next", BEGAN = "sport_began";
+    private static final Object MEMO = new Object();
+
+    /** A remembered "event id|start" for a team, from the profile's lines "team=id|start"; null if none. */
+    private static String[] memo(SharedPreferences p, String which, String team) {
+        synchronized (MEMO) {
+            for (String line : p.getString(which, "").split("\n")) {
+                int eq = line.lastIndexOf('=');
+                if (eq > 0 && line.substring(0, eq).equals(team)) {
+                    String[] f = line.substring(eq + 1).split("\\|");
+                    if (f.length == 2) return f;
+                }
+            }
+            return null;
+        }
+    }
+
+    /** Sets (or with null clears) a team's remembered "event id|start"; written only when it changes. */
+    private static void memo(SharedPreferences p, String which, String team, String value) {
+        synchronized (MEMO) {
+            StringBuilder b = new StringBuilder();
+            String was = null;
+            for (String line : p.getString(which, "").split("\n")) {
+                int eq = line.lastIndexOf('=');
+                if (eq <= 0) continue;
+                if (line.substring(0, eq).equals(team)) was = line.substring(eq + 1);
+                else b.append(b.length() > 0 ? "\n" : "").append(line);
+            }
+            if (value == null ? was == null : value.equals(was)) return;
+            if (value != null) b.append(b.length() > 0 ? "\n" : "").append(team).append('=').append(value);
+            p.edit().putString(which, b.toString()).apply();
+        }
+    }
+
+    /**
+     * Whether a game the team's page showed as next, and no longer shows, has begun and belongs to today's games:
+     * its start has come (ESPN moves on at kick-off), and it began today or late last night (still on after midnight).
+     */
+    static boolean begunToday(long start, long now, long dayStart) {
+        return start > 0 && start <= now + 15 * 60_000L && start >= dayStart - 12 * 3600_000L;
+    }
+
+    private static String eventId(String[] team, Game g) {
+        return g.id.substring(team[0].length() + 1);
+    }
+
+    /** Called with each new answer from the team's page: notes a next game that the page has moved on from. */
+    private static void noteNext(SharedPreferences p, String[] team, Game g) {
+        String key = team[0] + "/" + team[1];
+        String[] was = memo(p, NEXT, key);
+        if (was == null) {
+            // Never seen before (a team just added, the first start after this update): its game may be on now.
+            Game today = fromSchedule(p, team, true);
+            if (today != null) memo(p, BEGAN, key, eventId(team, today) + "|" + today.start);
+        } else if (g == null || !eventId(team, g).equals(was[0])) {
+            long start = 0;
+            try {
+                start = Long.parseLong(was[1]);
+            } catch (NumberFormatException ignored) {
+            }
+            if (begunToday(start, System.currentTimeMillis(), startOfToday())) memo(p, BEGAN, key, was[0] + "|" + start);
+        }
+        // "none" when the page has no next game (season over), so a team is not taken for new again.
+        memo(p, NEXT, key, g == null || "off".equals(g.state) ? "none|0" : eventId(team, g) + "|" + g.start);
+    }
+
+    /** One team's schedule as last read: {when read (Long), its games (List<Game>)}; read at most every three hours. */
+    private static final Map<String, Object[]> schedules = new ConcurrentHashMap<>();
+
+    /**
+     * From the team's schedule: with `today`, its game on now or finished today; else its next game still to come
+     * that is not canceled or postponed. Null if none, or if the schedule cannot be read. Soccer schedules list only
+     * the league and not the cups, so for a club this is a best try.
+     */
+    private static Game fromSchedule(SharedPreferences p, String[] team, boolean today) {
+        // A soccer schedule lists results unless asked for fixtures.
+        String address = BASE + team[0] + "/teams/" + team[1] + "/schedule" + (today || !team[0].startsWith("soccer/") ? "" : "?fixture=true");
+        Object[] have = schedules.get(address);
+        long now = System.currentTimeMillis();
+        List<Game> all;
+        if (have != null && now - (Long) have[0] < 3 * 3600_000L) {
+            @SuppressWarnings("unchecked") List<Game> was = (List<Game>) have[1];
+            all = was;
+        } else {
+            all = new ArrayList<>();
+            try {
+                JSONArray ev = new JSONObject(Weather.get(address)).optJSONArray("events");
+                for (int i = 0; ev != null && i < ev.length(); i++) {
+                    try {
+                        all.add(game(p, team[0], team[3], ev.getJSONObject(i)));
+                    } catch (Exception ignored) {
+                    }
+                }
+                schedules.put(address, new Object[]{now, all});
+            } catch (Exception e) {
+                Log.w(TAG, "schedule failed: " + team[0] + "/" + team[1] + " " + e.getClass().getSimpleName());
+                return null;
+            }
+        }
+        Game best = null;
+        long dayStart = startOfToday();
+        for (Game g : all) {
+            boolean fits = today ? g.playing() || (g.done() && g.start >= dayStart) : "pre".equals(g.state) && g.start > now;
+            if (fits && (best == null || (today ? g.start > best.start : g.start < best.start))) best = g;
+        }
+        return best;
+    }
+
+    /** Today's game of one team as last read by itself: kept a minute while on, for good once it is over. */
+    private static final Map<String, Game> todayOf = new ConcurrentHashMap<>();
+    private static final Map<String, Long> todayAt = new ConcurrentHashMap<>();
+
+    /** The team's game that began today (on now or over), with its score; null if it has none. */
+    private static Game teamToday(SharedPreferences p, String[] team) {
+        String key = team[0] + "/" + team[1];
+        String[] b = memo(p, BEGAN, key);
+        if (b == null) return null;
+        long now = System.currentTimeMillis(), start = 0;
+        try {
+            start = Long.parseLong(b[1]);
+        } catch (NumberFormatException ignored) {
+        }
+        String id = team[0] + ":" + b[0];
+        Game have = todayOf.get(key);
+        if (have != null && !have.id.equals(id)) have = null;
+        // Over for a day: let go, so a game from days ago is not read again.
+        if (start < startOfToday() - 12 * 3600_000L && (have == null || !have.playing())) {
+            memo(p, BEGAN, key, null);
+            todayOf.remove(key);
+            return null;
+        }
+        Long at = todayAt.get(key);
+        if (have != null && (have.done() || "off".equals(have.state))) return have;
+        if (have != null && at != null && now - at < 60_000L) return have;
+        try {
+            // The event by itself, in the scoreboard's form (about 2 KB): its state, score and broadcasters.
+            Game g = game(p, team[0], team[3], new JSONObject(Weather.get(BASE + team[0] + "/scoreboard/" + b[0])));
+            todayOf.put(key, g);
+            todayAt.put(key, now);
+            return g;
+        } catch (java.io.FileNotFoundException e) {
+            // ESPN no longer knows the game (taken off the calendar): nothing to show or to ask again.
+            memo(p, BEGAN, key, null);
+            todayOf.remove(key);
+            return null;
+        } catch (Exception e) {
+            Log.w(TAG, "today's game failed: " + key + " " + e.getClass().getSimpleName());
+            if (have != null && at != null) markStale(have, at, now);
+            return have;
+        }
+    }
+
+    /** The team's game to show: today's while it is on and, once over, for the rest of its day; else its next one. */
+    private static Game teamGame(SharedPreferences p, String[] team) {
+        Game next = teamNext(p, team);            // first: it notes a game that has just begun
+        Game today = teamToday(p, team);
+        return today != null && showsToday(today.state, today.start, startOfToday()) ? today : next;
+    }
+
+    /** Whether the game that began today still has the card: on (or a late start), or finished today. */
+    static boolean showsToday(String state, long start, long dayStart) {
+        return "in".equals(state) || "pre".equals(state) || ("post".equals(state) && start >= dayStart);
+    }
+
     /** Each followed team's game on now or next (within a week; a finished one stays for its day), soonest first. */
     static List<Game> load(Context c) {
         final SharedPreferences p = Profiles.prefs(c);
@@ -354,7 +525,7 @@ final class Sports {
         java.util.Set<String> clubs = new java.util.HashSet<>();
         for (final String[] t : teams(p)) {
             if (t[0].startsWith("soccer/") && !clubs.add(t[1])) continue;     // a club's page lists every competition
-            jobs.add(NET.submit(() -> teamNext(p, t)));
+            jobs.add(NET.submit(() -> teamGame(p, t)));
             keys.add(t[0] + "/" + t[1]);
         }
         long now = System.currentTimeMillis();
@@ -411,12 +582,17 @@ final class Sports {
         // ESPN's days are US Eastern days; the window itself is the stick's today and tomorrow.
         SimpleDateFormat day = new SimpleDateFormat("yyyyMMdd", Locale.US);
         day.setTimeZone(TimeZone.getTimeZone("America/New_York"));
-        long now = System.currentTimeMillis(), today = startOfToday(), endTomorrow = today + 2 * 86_400_000L;
+        long now = System.currentTimeMillis(), today = startOfToday(), endTomorrow = daysLater(today, 2);
         List<String[]> asks = new ArrayList<>();
         for (String[] l : BIG)
             // Yesterday's board too: a late kick-off (10:30 PM Eastern) is filed under the day it began, and is
             // still being played, or just over, after midnight Eastern.
-            for (int d = -1; d < 2; d++) asks.add(new String[]{l[0], l[1], BASE + l[0] + "/scoreboard?dates=" + day.format(new Date(now + d * 86_400_000L))});
+            for (int d = -1; d < 2; d++) {
+                Calendar et = Calendar.getInstance(TimeZone.getTimeZone("America/New_York"));
+                et.setTimeInMillis(now);
+                et.add(Calendar.DAY_OF_MONTH, d);          // a calendar day, also on a 23- or 25-hour day
+                asks.add(new String[]{l[0], l[1], BASE + l[0] + "/scoreboard?dates=" + day.format(et.getTime())});
+            }
         asks.add(new String[]{F1, "Formula 1", BASE + F1 + "/scoreboard"});
         List<java.util.concurrent.Future<List<Game>>> jobs = new ArrayList<>();
         for (final String[] a : asks) jobs.add(NET.submit(() -> board(p, a[0], a[1], a[2])));
@@ -707,6 +883,14 @@ final class Sports {
         }
     }
 
+    /** Midnight `days` days after the midnight `dayStart`, on the stick's calendar: a clock-change day is 23 or 25 hours. */
+    static long daysLater(long dayStart, int days) {
+        Calendar k = Calendar.getInstance();
+        k.setTimeInMillis(dayStart);
+        k.add(Calendar.DAY_OF_MONTH, days);
+        return k.getTimeInMillis();
+    }
+
     private static long startOfToday() {
         Calendar k = Calendar.getInstance();
         k.set(Calendar.HOUR_OF_DAY, 0);
@@ -820,10 +1004,11 @@ final class Sports {
                 if (best >= 100) break;
             }
         }
-        if (g.channel == null || best < 100) {
-            Xtream.Item ev = eventChannel(c, db, g);
-            if (ev != null && (g.channel == null || !g.app.isEmpty())) g.channel = ev;
-        }
+        // A channel made for this very game, naming both teams, beats the network's: a local affiliate or a national
+        // feed of a network whose games are regional (NFL on FOX and CBS) often shows another game. One that names a
+        // team only by its city or nickname is taken only when nothing better was found.
+        Xtream.Item ev = eventChannel(c, db, g);
+        if (ev != null && (g.channel == null || !g.app.isEmpty() || fits(ev.name, g.away, g.home) == 2)) g.channel = ev;
         if (g.channel != null) Log.i(TAG, g.away.abbr + "@" + g.home.abbr + " " + g.on + " -> " + g.channel.name);
         else if (!g.app.isEmpty()) Log.i(TAG, g.away.abbr + "@" + g.home.abbr + " " + g.on + " -> app " + g.app);
         else Log.i(TAG, g.away.abbr + "@" + g.home.abbr + " " + g.on + " -> nothing");
@@ -838,7 +1023,8 @@ final class Sports {
     private static Xtream.Item eventChannel(Context c, IptvDb db, Game g) {
         List<String> a = names(g.away), h = names(g.home);
         if (a.isEmpty() || h.isEmpty()) return null;
-        Xtream.Item loose = null;                    // one that matched a team only by its city or nickname
+        Xtream.Item exact = null, loose = null;      // loose: one that matched a team only by its city or nickname
+        long exactOff = Long.MAX_VALUE, looseOff = Long.MAX_VALUE;
         SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
         f.setTimeZone(TimeZone.getTimeZone("America/New_York"));
         for (String word : new String[]{h.get(0), a.get(0)}) {
@@ -850,19 +1036,27 @@ final class Sports {
             }
             for (Xtream.Item x : found) {
                 int fit = fits(x.name, g.away, g.home);
-                if (fit == 0 || (fit == 1 && loose != null)) continue;
+                if (fit == 0) continue;
                 java.util.regex.Matcher m = WHEN.matcher(x.name);
                 if (!m.find()) continue;
                 try {
                     long t = f.parse(m.group(1) + " " + m.group(2)).getTime();
                     if (!eventNear(fit, t - g.start) || IptvStore.dead(c, x.id)) continue;
-                    if (fit == 2) return x;
-                    loose = x;
+                    // The one dated nearest the start: in a series against the same team (NHL, MLB) a provider
+                    // can still list yesterday's game.
+                    long off = Math.abs(t - g.start);
+                    if (fit == 2 && off < exactOff) {
+                        exact = x;
+                        exactOff = off;
+                    } else if (fit == 1 && off < looseOff) {
+                        loose = x;
+                        looseOff = off;
+                    }
                 } catch (Exception ignored) {
                 }
             }
         }
-        return loose;
+        return exact != null ? exact : loose;
     }
 
     /**
@@ -949,16 +1143,23 @@ final class Sports {
 
     // ---- words --------------------------------------------------------------------------------------
 
+    /** A finished game's words from ESPN's: "Final", "Full time"; a soccer game after extra time or on penalties
+     *  ("AET", "FT-Pens") in words too. */
+    static String finalWords(String detail) {
+        if (detail.isEmpty()) return "Final";
+        return detail.replaceAll("\\bFT\\b", "Full time").replaceAll("\\bAET\\b", "After extra time").replace("-Pens", ", on penalties");
+    }
+
     /** "LIVE · Q3 4:12", "Final", "7:00 PM", "Tomorrow 7:00 PM", "Sat 3:30 PM". */
     static String when(Game g) {
         if (g.stale) return g.race() ? "Timing unavailable" : "Score unavailable";
         if (g.live()) return g.detail.isEmpty() ? "Live" : g.detail;
-        if (g.done()) return g.detail.isEmpty() ? "Final" : g.detail.replace("FT", "Full time");
+        if (g.done()) return finalWords(g.detail);
         SimpleDateFormat t = new SimpleDateFormat("h:mm a", Locale.US);
         String time = t.format(new Date(g.start));
         long today = startOfToday();
-        if (g.start < today + 86_400_000L) return "Today " + time;
-        if (g.start < today + 2 * 86_400_000L) return "Tomorrow " + time;
+        if (g.start < daysLater(today, 1)) return "Today " + time;
+        if (g.start < daysLater(today, 2)) return "Tomorrow " + time;
         return new SimpleDateFormat("EEE", Locale.US).format(new Date(g.start)) + " " + time;
     }
 }

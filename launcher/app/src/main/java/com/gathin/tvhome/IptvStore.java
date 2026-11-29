@@ -180,6 +180,26 @@ final class IptvStore {
         return playing || stillForMs < AWAKE_GRACE_MS || meant && stillForMs < STALL_AWAKE_MS;
     }
 
+    /** The most the player holds ahead of the picture: fits the stick's 192 MB heap beside IPTV's pictures. */
+    static final int BUFFER_BYTES = 40 << 20;
+
+    /** The player saves where a title is every this many half-second ticks: 30 seconds (and always on leaving). */
+    static final int REMEMBER_TICKS = 60;
+
+    /**
+     * Whether scrub previews may be read for a picture this size: Android 7 hands back every frame at full size,
+     * and a frame above 1080p (16-33 MB) could run the player out of memory. Unknown sizes (0) are allowed.
+     */
+    static boolean previewFits(int width, int height) {
+        return (long) width * height <= 1920L * 1088;
+    }
+
+    /** A list's row `by` places from `at` (one up or down), staying on the first or last row at either end. */
+    static int stepRow(int at, int by, int count) {
+        if (count <= 0) return -1;
+        return Math.max(0, Math.min(count - 1, at + by));
+    }
+
     /** The next episode may be (re)marked "Up next": nothing is known of it yet, or it is "Up next" already. */
     static boolean upNextDue(Seen next) {
         return next == null || next.pos == UP_NEXT;

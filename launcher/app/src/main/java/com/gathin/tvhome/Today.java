@@ -311,6 +311,7 @@ final class Today {
         cache.clear();
         fetchedAt = 0;
         restored = false;
+        fetching = false;             // the old profile's fetch is dropped; the new profile's may start at once
     }
 
     /** The News page is switched on (and Lite mode is off). */
@@ -898,10 +899,11 @@ final class Today {
             final List<String[]> newOnes = Extras.on(p, "x_episodes") ? Charts.newEpisodes(p) : new ArrayList<String[]>();
             final List<String[]> theirs = Extras.on(p, "x_people") ? Charts.cached(Charts.PEOPLE) : null;
             final List<String[]> people = Extras.on(p, "x_people") ? Charts.followed(p) : new ArrayList<String[]>();
-            if (!people.isEmpty()) {
+            final List<String[]> sets = Extras.on(p, "x_people") && !Charts.kid ? Franchise.followed(p) : new ArrayList<String[]>();
+            if (!people.isEmpty() || !sets.isEmpty()) {
                 jumps.add(new String[]{"People", "FROM PEOPLE YOU FOLLOW"});
                 sections.add(() -> {
-                    heading("FROM PEOPLE YOU FOLLOW", people.size() + " followed  \u00B7  Menu on a name unfollows", null);
+                    heading("FROM PEOPLE YOU FOLLOW", (people.size() + sets.size()) + " followed  \u00B7  Menu on a name unfollows", null);
                     // Who is followed, one capsule each: OK opens their page, where Following can be switched off.
                     HorizontalScrollView hs = Kit.strip(a);
                     LinearLayout who = new LinearLayout(a);
@@ -920,6 +922,17 @@ final class Today {
                             if (Charts.follows(p, f[1])) Charts.toggleFollow(p, f[0], f[1]);
                             Charts.refreshPeople(a);
                             a.notice("Unfollowed " + f[0]);
+                            render();
+                        });
+                        who.addView(pl);
+                    }
+                    // The series and studios followed, after the people: OK opens the collection's page.
+                    for (final String[] c : sets) {
+                        View pl = pill(kindWord(c) + ": " + c[2] + "  \u203A", (Runnable) () -> openCollection(c));
+                        menuOn.put(pl, () -> {
+                            if (Franchise.follows(p, c[1])) Franchise.toggleFollow(p, c);
+                            Charts.refreshPeople(a);
+                            a.notice("Unfollowed " + c[2]);
                             render();
                         });
                         who.addView(pl);
@@ -950,7 +963,7 @@ final class Today {
                     heading("FOR YOU", "Your lists", null);
                     // Films and series apart, each with its own row of pictures; then the viewer's own lists.
                     if (hasPicks) {
-                        String why = "Because you like " + p.getString("picks_why", "these");
+                        String why = Charts.because(p.getString("picks_why", ""), p.getString("picks_follow", ""));
                         List<String[]> pf = Library.unwatched(p, Charts.picksOf(false)), ps = Library.unwatched(p, Charts.picksOf(true));
                         if (!pf.isEmpty()) pictureBlock("Recommended Films", why, pf, "picks_f", null, 10);
                         if (!ps.isEmpty()) pictureBlock("Recommended Series", why, ps, "picks_s", null, 10);
@@ -1205,7 +1218,7 @@ final class Today {
     /** As below, `first` pictures (ten: two rows) until its "All" card is pressed, then every one. */
     private void stills(List<String[]> titles, final String key, int first) {
         // Watched titles leave the grids when the viewer asks; never their own lists (Watchlist, Liked).
-        if (!"saved".equals(key) && !"liked".equals(key) && !"episodes".equals(key) && !"again".equals(key) && !key.startsWith("person"))
+        if (!"saved".equals(key) && !"liked".equals(key) && !"episodes".equals(key) && !"again".equals(key) && !key.startsWith("person") && !key.startsWith("set"))
             titles = Library.unwatched(a.prefs(), titles);
         if (titles == null) {
             TextView wait = text("Loading\u2026", 13, 0x80FFFFFF);
@@ -1646,7 +1659,7 @@ final class Today {
         if (s[4] != null) {                                                    // a person, or a list
             int[] d = (int[]) s[4];
             String person = (String) s[9], list = (String) s[7];
-            if (d[0] == -5 && person != null && !person.isEmpty()) return person;
+            if ((d[0] == -5 || d[0] == COLLECTION) && person != null && !person.isEmpty()) return person;
             if (list != null && !list.isEmpty()) return list;
             return "the list";
         }
@@ -1716,6 +1729,7 @@ final class Today {
 
     private void openTitle(final String[] item) {
         Charts.seenEpisodes(a.prefs(), item[3]);
+        setsAsked.remove(item[3]);
         push();
         open = item;
         info = null;
@@ -2035,14 +2049,27 @@ final class Today {
                     } : null));
         }
 
-        // The people in it, as round faces; their portraits come in one request.
-        if (!Charts.kid && !info.people.isEmpty()) {
-            rowHeading("Cast & Crew");
+        // What it belongs to (its series, its studios), asked of Wikidata once; shown when it comes, nothing if not.
+        final Franchise.Links sets = setsOf(item);
+        final String[] setRow = sets == null ? null : sets.row();
+        final List<String[]> inSeries = setRow == null ? null : Franchise.forViewer(Franchise.knownTitles(setRow[1]), Charts.kid);
+        final boolean seriesShown = inSeries != null && hasOther(inSeries, item[3]);
+        List<String[]> entries = new ArrayList<>();
+        if (sets != null) for (String[] c : sets.all()) {
+            // A child's profile: only a series whose titles for children are shown, and the studios for children.
+            if (Charts.kid && (Franchise.SERIES.equals(c[0]) ? c != setRow || !seriesShown : !familyStudio(c[1]))) continue;
+            entries.add(c);
+        }
+
+        // The people in it, as round faces; their portraits come in one request. Then its series and studios.
+        boolean people = !Charts.kid && !info.people.isEmpty();
+        if (people || !entries.isEmpty()) {
+            rowHeading(people ? "Cast & Crew" : "Collections");
             final LinearLayout faces = sideways();
             final List<String> ids = new ArrayList<>();
             int n = 0;
             List<String> once = new ArrayList<>();                  // one face per person, even with two roles
-            for (final String[] who : info.people) {
+            if (people) for (final String[] who : info.people) {
                 if (once.contains(who[2])) continue;
                 once.add(who[2]);
                 if (n++ >= 10) break;
@@ -2051,8 +2078,9 @@ final class Today {
                         () -> openPerson(who)));
                 ids.add(who.length > 2 ? who[2] : "");
             }
+            for (String[] c : entries) faces.addView(setFace(c));
             final int mineGen = renderGen;
-            Ui.work(() -> {
+            if (!ids.isEmpty()) Ui.work(() -> {
                 final Map<String, String> got = Charts.portraits(a.prefs(), ids);
                 a.runOnUiThread(() -> {
                     if (page == null || mineGen != renderGen) return;
@@ -2063,6 +2091,17 @@ final class Today {
                     }
                 });
             });
+        }
+
+        // The other films (and series) of its series, in release order, this one marked.
+        if (seriesShown) {
+            rowHeading("In this series   \u00B7   " + setRow[2]);
+            int from = items.size();
+            stills(inSeries, "set_row_" + setRow[1], 10);
+            for (int k = from; k < items.size(); k++) {
+                View v = items.get(k);
+                if (v.getTag() instanceof String[] && item[3].equals(((String[]) v.getTag())[3])) markThisOne(v);
+            }
         }
 
         // About: the whole story, and the numbers that did not fit above.
@@ -2088,6 +2127,163 @@ final class Today {
         h.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         h.setPadding(px(2), px(24), 0, px(8));
         body.addView(h);
+    }
+
+    /** The page that shows a collection (a series or a studio): its titles as pictures, and Follow. */
+    private static final int COLLECTION = -10;
+    /** The titles whose series and studios are being asked for (once a visit to the title's page). */
+    private final java.util.Set<String> setsAsked = new java.util.HashSet<>();
+
+    /**
+     * What the title on the page belongs to, if known; when it is not, it is asked for in the background and the
+     * page is drawn again when it comes (the selector stays on what it was on). Null until then, and for good when
+     * Wikidata has nothing or cannot be reached: then the page shows nothing of it.
+     */
+    private Franchise.Links setsOf(final String[] item) {
+        if (info == null || info.imdbId.isEmpty()) return null;
+        final String imdb = info.imdbId;
+        Franchise.Links have = Franchise.knownLinks(imdb);
+        String[] row = have == null ? null : have.row();
+        if (have != null && (row == null || Franchise.knownTitles(row[1]) != null)) return have;
+        if (!setsAsked.add(item[3])) return have;                // already being asked (or failed) this visit
+        final SharedPreferences p = a.prefs();
+        Ui.work(() -> {
+            final Franchise.Links got = Franchise.linksFor(p, imdb);
+            String[] r = got == null ? null : got.row();
+            if (r != null) Franchise.titlesOf(p, r);
+            a.runOnUiThread(() -> {
+                if (page == null || open == null || !open[3].equals(item[3])) return;
+                if (got == null || got.all().isEmpty()) return;       // nothing to add: no redraw
+                render();
+                // The redraw leaves the picture behind the page undimmed; dim it again for where the page is now.
+                scroll.post(() -> {
+                    if (stage != null && open != null) stageDim.setAlpha(Math.min(1f, scroll.getScrollY() / (float) px(300)));
+                });
+            });
+        });
+        return have;
+    }
+
+    /** True when `titles` has one other than `id`. */
+    static boolean hasOther(List<String[]> titles, String id) {
+        for (String[] t : titles) if (!t[3].equals(id)) return true;
+        return false;
+    }
+
+    private static boolean familyStudio(String id) {
+        for (String[] s : Franchise.STUDIOS) if (s[0].equals(id)) return "1".equals(s[2]);
+        return false;
+    }
+
+    /** "Series" or "Studio": what a collection is, in words. */
+    private static String kindWord(String[] c) {
+        return Franchise.STUDIO.equals(c[0]) ? "Studio" : "Series";
+    }
+
+    /** A series or studio beside the cast: a round face with its mark in place of a portrait, its name, its kind. */
+    private View setFace(final String[] c) {
+        View v = face(c[2], kindWord(c) + (Franchise.follows(a.prefs(), c[1]) ? "  \u00B7  Following" : ""), () -> openCollection(c));
+        View ring = ((ViewGroup) v).getChildAt(0);
+        if (ring instanceof FrameLayout && ((FrameLayout) ring).getChildAt(0) instanceof TextView) {
+            ((TextView) ((FrameLayout) ring).getChildAt(0)).setText("");
+            ImageView mark = new ImageView(a);
+            mark.setImageDrawable(new Glyph(Franchise.STUDIO.equals(c[0]) ? Glyph.FILM : Glyph.STACK, 0xE6FFFFFF));
+            ((FrameLayout) ring).addView(mark, new FrameLayout.LayoutParams(px(28), px(28), Gravity.CENTER));
+        }
+        return v;
+    }
+
+    /** The title whose page this is, in its own series row: marked "This one", and OK on it does nothing. */
+    private void markThisOne(View card) {
+        card.setTag((Runnable) () -> { });
+        if (!(card instanceof ViewGroup) || !(((ViewGroup) card).getChildAt(0) instanceof FrameLayout)) return;
+        TextView badge = text("This one", 11, 0xFF16161C);
+        badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        badge.setPadding(px(7), px(2), px(7), px(2));
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setCornerRadius(px(8));
+        g.setColor(0xF2FFFFFF);
+        badge.setBackground(g);
+        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        bl.setMargins(px(6), px(6), 0, 0);
+        ((FrameLayout) ((ViewGroup) card).getChildAt(0)).addView(badge, bl);
+    }
+
+    /** Opens a collection's page straight from the search. */
+    void openCollectionNow(String[] c) {
+        if (page == null) {
+            forgetKept(MOVIES);
+            show(MOVIES, false);
+        }
+        if (page != null) openCollection(c);
+    }
+
+    /**
+     * Opens a collection's page, `c` = {kind, Wikidata id, name}. It uses the person fields (its name, id and kind
+     * in personName, personId, personRole), so Back and the kept place work as for a person's page.
+     */
+    private void openCollection(final String[] c) {
+        push();
+        personName = c[2];
+        personId = c[1];
+        personRole = c[0];
+        personInfo = null;
+        final int[] asked = {COLLECTION, 0};
+        detail = asked;
+        detailKind = 0;
+        detailList = null;
+        listTitle = c[2];
+        listNote = kindWord(c);
+        render();
+        final SharedPreferences p = a.prefs();
+        Ui.work(() -> {
+            List<String[]> got = Franchise.titlesOf(p, c);
+            final List<String[]> list = Franchise.forViewer(got == null ? new ArrayList<String[]>() : got, Charts.kid);
+            a.runOnUiThread(() -> {
+                if (detail != asked) return;
+                detailList = list;
+                if (open == null) render();
+            });
+        });
+    }
+
+    /** A collection's page: its name, what it is and how many titles, Follow, then every title as pictures. */
+    private void renderCollection() {
+        final SharedPreferences p = a.prefs();
+        final String[] c = {personRole, personId, personName};
+        final boolean studio = Franchise.STUDIO.equals(c[0]);
+        TextView name = text(personName, 28, 0xFFFFFFFF);
+        name.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        name.setPadding(px(2), px(6), 0, 0);
+        body.addView(name);
+        int films = 0, shows = 0;
+        if (detailList != null) for (String[] t : detailList) if (Charts.isSeries(t)) shows++; else films++;
+        String facts = (studio ? "Studio   \u00B7   newest first" : "Series   \u00B7   in release order")
+                + (detailList == null ? "" : "   \u00B7   " + films + (films == 1 ? " film" : " films") + (shows > 0 ? ", " + shows + " series" : ""));
+        TextView meta = text(facts, 13, 0xCCFFFFFF);
+        meta.setPadding(px(2), px(4), 0, 0);
+        body.addView(meta);
+        // Following a collection puts a few of its newest titles with those from the people followed.
+        final boolean on = Franchise.follows(p, c[1]);
+        LinearLayout acts = new LinearLayout(a);
+        acts.setPadding(px(2), px(14), 0, px(4));
+        acts.addView(button(on ? "\u2713  Following" : "+  Follow", on, () -> {
+            if (!Franchise.toggleFollow(p, c)) {
+                a.notice("You follow " + Franchise.MAX_FOLLOWED + " series and studios, the most. Unfollow one first.");
+                return;
+            }
+            Charts.refreshPeople(a);
+            render();
+        }));
+        body.addView(acts);
+        if (detailList == null || detailList.isEmpty()) {
+            TextView wait = text(detailList == null ? "Loading\u2026" : "No titles found here.", 14, 0xB3FFFFFF);
+            wait.setPadding(px(2), px(24), 0, 0);
+            body.addView(wait);
+            return;
+        }
+        heading(studio ? "NEWEST FIRST" : "IN RELEASE ORDER", detailList.size() + (detailList.size() == 1 ? " title" : " titles"), null);
+        stills(detailList, "set_" + c[1], Franchise.MOST);
     }
 
     /** A row that scrolls sideways inside the page; returns the row to put things in. */
@@ -3082,6 +3278,10 @@ final class Today {
         }
         if (detail[0] == -5) {
             renderPerson();
+            return;
+        }
+        if (detail[0] == COLLECTION) {
+            renderCollection();
             return;
         }
         if (detail[0] == -7) {
