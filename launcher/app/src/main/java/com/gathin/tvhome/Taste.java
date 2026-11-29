@@ -2,7 +2,6 @@ package com.gathin.tvhome;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.CornerPathEffect;
 import android.graphics.LinearGradient;
@@ -14,19 +13,14 @@ import android.graphics.Typeface;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
 
-import org.json.JSONArray;
-
 import java.util.ArrayList;
-import java.util.Calendar;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * What the viewer's own marks add up to: the taste profile, the year in review, the badges, and the code that
- * carries a watchlist to another TV. Everything is worked out on the stick from the Library; nothing is sent
- * anywhere. The small charts these pages draw are here too.
+ * Shared pieces of the viewer's own pages (worked out in YoursData, drawn by Yours): genre names and colours, the
+ * code that carries a watchlist to another TV, and the small charts the pages draw. Nothing is sent anywhere.
  */
 final class Taste {
 
@@ -52,80 +46,6 @@ final class Taste {
         return Ui.GREY;
     }
 
-    // ---- the numbers ---------------------------------------------------------------------------------
-
-    /** What a set of marks adds up to. */
-    static final class Stats {
-        int marked, watched, liked, disliked, saved, films, series, minutes, scored, scoreSum;
-        /** Watched titles per month of the year (January first), and per decade of release. */
-        final int[] months = new int[12];
-        final Map<Integer, Integer> decades = new java.util.TreeMap<>();
-        /** Genre code -> watched titles; person -> watched or liked titles they are in. */
-        final Map<String, Integer> genres = new HashMap<>(), people = new HashMap<>();
-        /** Watched titles as list items, best IMDb score first; and the first one watched. */
-        final List<String[]> best = new ArrayList<>();
-        String first = "";
-        private long firstAt = Long.MAX_VALUE;
-    }
-
-    /** The viewer's marks, for one calendar year (by when a title was marked watched) or, with 0, for all time. */
-    static Stats stats(SharedPreferences p, int year) {
-        Stats s = new Stats();
-        Calendar cal = Calendar.getInstance();
-        final Map<String, Double> scoreOf = new HashMap<>();
-        for (JSONArray t : Library.raw(p)) {
-            int f = t.optInt(6);
-            long watchedAt = t.optLong(7), addedAt = t.optLong(8);
-            cal.setTimeInMillis(watchedAt > 0 ? watchedAt : addedAt);
-            if (year != 0 && cal.get(Calendar.YEAR) != year) continue;
-            s.marked++;
-            if ((f & Library.LIKED) != 0) s.liked++;
-            if ((f & Library.DISLIKED) != 0) s.disliked++;
-            if ((f & Library.WATCHLIST) != 0) s.saved++;
-            boolean seen = (f & Library.WATCHED) != 0;
-            if (seen || (f & Library.LIKED) != 0) {
-                for (String who : t.optString(9).split("\\|")) if (!who.isEmpty()) bump(s.people, who);
-            }
-            if ((f & Library.LIKED) != 0 && !t.optString(2).isEmpty()) {
-                s.scored++;
-                s.scoreSum += t.optInt(2);
-            }
-            if (!seen) continue;
-            s.watched++;
-            if (t.optString(3).startsWith("ts")) s.series++;
-            else {
-                s.films++;
-                s.minutes += t.optInt(10);
-            }
-            s.months[cal.get(Calendar.MONTH)]++;
-            for (String g : t.optString(5).split(",")) if (!g.isEmpty()) bump(s.genres, g);
-            int made = t.optInt(1);
-            if (made > 1900) {
-                Integer had = s.decades.get(made / 10 * 10);
-                s.decades.put(made / 10 * 10, (had == null ? 0 : had) + 1);
-            }
-            if (watchedAt > 0 && watchedAt < s.firstAt) {
-                s.firstAt = watchedAt;
-                s.first = t.optString(0);
-            }
-            String[] item = {t.optString(0), t.optString(1), t.optString(2), t.optString(3), t.optString(4), t.optString(11)};
-            s.best.add(item);
-            double score = 0;
-            try {
-                score = Double.parseDouble(t.optString(11));
-            } catch (Exception ignored) {
-            }
-            scoreOf.put(item[3], score);
-        }
-        Collections.sort(s.best, (x, y) -> Double.compare(scoreOf.get(y[3]), scoreOf.get(x[3])));
-        return s;
-    }
-
-    private static void bump(Map<String, Integer> m, String key) {
-        Integer had = m.get(key);
-        m.put(key, (had == null ? 0 : had) + 1);
-    }
-
     /** The keys of a count, largest first; at most `n`. */
     static List<String> top(final Map<String, Integer> m, int n) {
         List<String> keys = new ArrayList<>(m.keySet());
@@ -140,61 +60,6 @@ final class Taste {
             b.append(i == 0 ? "" : i == names.size() - 1 ? " and " : ", ").append(names.get(i));
         }
         return b.toString();
-    }
-
-    // ---- badges --------------------------------------------------------------------------------------
-
-    /** Each badge: {name, what it takes, the mark drawn inside it, how far along, how many it takes}. */
-    static List<String[]> badges(SharedPreferences p) {
-        Stats s = stats(p, 0);
-        int fresh = 0, classics = 0, year = Calendar.getInstance().get(Calendar.YEAR);
-        for (String[] t : s.best) {
-            int made = 0;
-            try {
-                made = Integer.parseInt(t[1]);
-            } catch (Exception ignored) {
-            }
-            if (made >= year) fresh++;
-            if (made > 1900 && made < 1980) classics++;
-        }
-        Integer docs = s.genres.get("doc"), fam = s.genres.get("fml"), laughs = s.genres.get("cmy");
-        List<String[]> out = new ArrayList<>();
-        add(out, "First mark", "Mark your first title", "1", s.marked, 1);
-        add(out, "Ten down", "Watch ten titles", "10", s.watched, 10);
-        add(out, "Fifty", "Watch fifty titles", "50", s.watched, 50);
-        add(out, "Century", "Watch a hundred titles", "100", s.watched, 100);
-        add(out, "Explorer", "Watch titles in eight different genres", "✦", s.genres.size(), 8);
-        add(out, "Time traveller", "Watch titles from four different decades", "\u221E", s.decades.size(), 4);
-        add(out, "Classic", "Watch something made before 1980", "♛", classics, 1);
-        add(out, "Up to date", "Watch five titles from this year", "★", fresh, 5);
-        add(out, "Truth seeker", "Watch ten documentaries", "DOC", docs == null ? 0 : docs, 10);
-        add(out, "Good company", "Watch five family titles", "\u2661", fam == null ? 0 : fam, 5);
-        add(out, "Light heart", "Watch ten comedies", "HA", laughs == null ? 0 : laughs, 10);
-        add(out, "Binger", "Watch five series", "TV", s.series, 5);
-        add(out, "Critic", "Like ten titles and dislike five", "✎", Math.min(s.liked, 10) + Math.min(s.disliked, 5), 15);
-        add(out, "Collector", "Keep twenty titles on your watchlist", "+20", s.saved, 20);
-        add(out, "Fan", "Follow five people", "\u2606", Charts.followed(p).size(), 5);
-        add(out, "Matchmaker", "Finish three matches for two", "⚭", p.getInt("match_done", 0), 3);
-        return out;
-    }
-
-    private static void add(List<String[]> out, String name, String what, String mark, int have, int need) {
-        out.add(new String[]{name, what, mark, String.valueOf(Math.min(have, need)), String.valueOf(need)});
-    }
-
-    /** The names of badges earned since this was last asked, or null. Once told, a badge is not told again. */
-    static String newBadges(SharedPreferences p) {
-        String had = p.getString("badges_got", ""), now = had, told = null;
-        int more = 0;
-        for (String[] b : badges(p)) {
-            if (!b[3].equals(b[4]) || ("," + had + ",").contains("," + b[0] + ",")) continue;
-            now += (now.isEmpty() ? "" : ",") + b[0];
-            if (told == null) told = b[0];
-            else more++;
-        }
-        if (told == null) return null;
-        p.edit().putString("badges_got", now).apply();
-        return told + (more > 0 ? "  and " + more + " more" : "");
     }
 
     // ---- the watchlist code ----------------------------------------------------------------------------
