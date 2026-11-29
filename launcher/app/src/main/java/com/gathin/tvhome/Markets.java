@@ -49,6 +49,7 @@ final class Markets {
         double ext;                            // the latest price outside the regular session; 0 if none
         double[] day = new double[0];          // the regular session's prices, oldest first, for the little line
         long preStart, regStart, regEnd, postEnd, extAt, at;   // seconds, as Yahoo gives them; `at` is milliseconds
+        long lastTrade;                        // seconds: Yahoo's regularMarketTime, the latest trade; 0 if not given
 
         double change() {
             return previous == 0 ? 0 : (price - previous) / previous * 100.0;
@@ -64,7 +65,12 @@ final class Markets {
         }
 
         int state(long nowSec) {
-            return Markets.state(nowSec, preStart, regStart, regEnd, postEnd, "CRYPTOCURRENCY".equals(type));
+            int s = Markets.state(nowSec, preStart, regStart, regEnd, postEnd, "CRYPTOCURRENCY".equals(type));
+            // An index is worked out only in the regular session: Yahoo's pre and post windows for ^GSPC are the
+            // stocks' extended hours, not the index's.
+            if (index() && (s == PRE || s == AFTER)) return CLOSED;
+            if (s == OPEN && quiet(type, lastTrade, nowSec)) return CLOSED;
+            return s;
         }
     }
 
@@ -76,6 +82,16 @@ final class Markets {
         if (preStart > 0 && preStart < regStart && now >= preStart && now < regStart) return PRE;
         if (postEnd > regEnd && now >= regEnd && now < postEnd) return AFTER;
         return CLOSED;
+    }
+
+    /**
+     * Whether a market Yahoo says is in its session is in fact shut. For futures (gold, silver, oil) and currencies
+     * Yahoo gives a whole-day window even when the exchange is closed (all of Sunday until CME opens at 6 PM Eastern,
+     * the daily break): there it is open only while trades come, the latest within half an hour.
+     */
+    static boolean quiet(String type, long lastTradeSec, long nowSec) {
+        if (!"FUTURE".equals(type) && !"CURRENCY".equals(type)) return false;
+        return lastTradeSec > 0 && nowSec - lastTradeSec > 30 * 60;
     }
 
     /** "Market open", "Pre-market", "After hours", "Market closed"; "" for a market that never closes. */
@@ -266,6 +282,7 @@ final class Markets {
         q.previous = m.optDouble("chartPreviousClose", m.optDouble("previousClose", 0));
         q.low = m.optDouble("regularMarketDayLow", 0);
         q.high = m.optDouble("regularMarketDayHigh", 0);
+        q.lastTrade = m.optLong("regularMarketTime", 0);
         JSONObject per = m.optJSONObject("currentTradingPeriod");
         if (per != null) {
             JSONObject pre = per.optJSONObject("pre"), reg = per.optJSONObject("regular"), post = per.optJSONObject("post");
