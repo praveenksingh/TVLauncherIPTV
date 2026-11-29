@@ -939,6 +939,17 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
     }
 
+    /**
+     * Fades the Encore hint out with the rest of the home screen (a side page, Quiet). Nothing else redraws it while
+     * the home screen is away; updateTray brings it back once the apps have faded in again.
+     */
+    private void hideWayHint(long ms) {
+        wayNudged = false;
+        if (wayHint == null || wayHint.getAlpha() == 0f) return;
+        wayHint.animate().cancel();
+        wayHint.animate().alpha(0f).translationX(0f).setDuration(ms).start();
+    }
+
     private void setAmbient(int color) {
         ambientColor = color;
         trayColor = color;
@@ -1588,6 +1599,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (quiet) {
             hideGlass();
             hideHero();
+            hideWayHint(ms);
         } else {
             View f = getCurrentFocus();
             if (f != null && f.getId() == R.id.card) onTileFocused(lastFocused, f);
@@ -1988,6 +2000,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     .setInterpolator(new DecelerateInterpolator(1.6f)).start();
             dockTray.animate().alpha(0f).setDuration(200).start();
             bar.animate().alpha(0f).setDuration(200).start();
+            hideWayHint(200);
             weather.setHidden(today != null && today.isOpen(), 200);
         } else {
             if (sheet.isOpen() || today.isOpen()) return;      // another side page is still up

@@ -630,6 +630,7 @@ final class Today {
         closeQuick();
         dropClosing();
         if (page == null) return;
+        stopWarming();                       // as close(): nothing more is looked up for a page that went
         keepPlace();
         items.clear();
         before = null;
@@ -996,9 +997,7 @@ final class Today {
             if (!follows.isEmpty()) {
                 jumps.add(new String[]{"People", "FROM PEOPLE YOU FOLLOW"});
                 sections.add(() -> {
-                    int on = 0;
-                    for (Object[] f : follows) if (following((String) f[1], (String[]) f[2])) on++;
-                    heading("FROM PEOPLE YOU FOLLOW", on + " followed", null);
+                    followedNote = heading("FROM PEOPLE YOU FOLLOW", followedWords(follows), null);
                     followRow(follows);
                     if (theirs != null && !theirs.isEmpty()) stills(theirs, "people", 10);
                 });
@@ -1182,8 +1181,13 @@ final class Today {
         find.setMinWidth(px(250));
         find.setPadding(px(16), px(7), px(16), px(7));
         top.addView(find);
-        // "You", with the badges earned once there are any; worked out in the background (Yours.get).
-        TextView you = (TextView) pill(Yours.buttonWords(Extras.on(a.prefs(), "x_badges") ? Yours.get(a, null) : null), (Runnable) this::openYou);
+        // "You", with the badges earned once there are any; worked out in the background (Yours.get), once per
+        // visit or mark rather than on every drawing, and the words changed in place when the numbers arrive.
+        boolean badges = Extras.on(a.prefs(), "x_badges");
+        YoursData.Data d = !badges ? null : youAsked ? Yours.known(a) : Yours.get(a, this::youWords);
+        youAsked = badges;
+        TextView you = (TextView) pill(Yours.buttonWords(d), (Runnable) this::openYou);
+        youPill = you;
         you.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         you.setPadding(px(16), px(7), px(16), px(7));
         top.addView(you);
@@ -1419,8 +1423,11 @@ final class Today {
         heading(kind, country, null);
     }
 
-    /** As above, with a "See all" button at the right when `seeAll` ({country, list}) is given. */
-    private void heading(String kind, String country, int[] seeAll) {
+    /**
+     * As above, with a "See all" button at the right when `seeAll` ({country, list}) is given. Returns the quieter
+     * words beside the name (null when there are none), for a section that changes them in place.
+     */
+    private TextView heading(String kind, String country, int[] seeAll) {
         // Sections stand apart: a clear line between one section and the next, then the name large in title
         // case ("From People You Follow"), what it holds quieter beside it.
         if (body.getChildCount() > 0) body.addView(rule(0x4DFFFFFF, 30));
@@ -1432,8 +1439,9 @@ final class Today {
         TextView k = text(titleCase(kind), 22, 0xFFFFFFFF);
         k.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         words.addView(k);
+        TextView c = null;
         if (country != null && !country.isEmpty()) {
-            TextView c = text("   " + country, 13, 0x99FFFFFF);
+            c = text("   " + country, 13, 0x99FFFFFF);
             c.setPadding(0, 0, 0, px(3));
             words.addView(c);
         }
@@ -1441,6 +1449,7 @@ final class Today {
         h.addView(words, new LinearLayout.LayoutParams(-2, -2));
         h.setTag(R.id.section_head, kind);       // found again by the section bar
         body.addView(h);
+        return c;
     }
 
     /** "FROM PEOPLE YOU FOLLOW" as "From People You Follow"; short words stay small, TV and US stay capitals. */
@@ -1482,8 +1491,19 @@ final class Today {
         return out;
     }
 
+    /** The top line's "You" button, and whether its numbers were asked for on this visit (see topLine). */
+    private TextView youPill;
+    private boolean youAsked;
+
+    /** The numbers behind "You" arrived: its words change in place (nothing else is redrawn). */
+    private void youWords() {
+        if (page == null || youPill == null || !youPill.isAttachedToWindow()) return;
+        youPill.setText(Yours.buttonWords(Extras.on(a.prefs(), "x_badges") ? Yours.known(a) : null));
+    }
+
     /** Encore opened afresh: marks made on the last visit no longer hold titles in place. */
     private void forgetMarkedHere() {
+        youAsked = false;
         followShown = null;
         unfollowedHere.clear();
         markedHere.clear();
@@ -2188,6 +2208,7 @@ final class Today {
             for (Xtream.Item x : new ArrayList<>(mineList)) IptvStore.forgetTitle(a, x.key());
         Charts.refreshPicks(a);          // drops the title from the recommendations now, then fetches a fresh list
         if (Extras.on(a.prefs(), "x_badges")) Yours.tellNewBadges(a);      // a moment later, worked out off the main thread
+        youAsked = false;                    // the badge count may have changed: asked again on the next drawing
         markButtons();
     }
 
@@ -2894,7 +2915,8 @@ final class Today {
     /** Starts the next step when one may start, or comes back when it may. */
     private void pumpWarm() {
         later.removeCallbacks(warmPump);
-        if (page == null) return;
+        // Not for a child's profile (as warmSoon and warmIdle): a title wanted before a switch to one stays unasked.
+        if (page == null || Charts.kid) return;
         long now = System.currentTimeMillis();
         long quiet = Franchise.quietMs();
         if (quiet > 0) warmer.backOff(now, quiet);
@@ -3893,9 +3915,19 @@ final class Today {
             if (on == null) return;
             if (!on) unfollowedHere.add(id);
             show.run();
+            if (followedNote != null && followShown != null) followedNote.setText("   " + followedWords(followShown));
             a.notice(on ? "Following " + name + " again" : "Unfollowed " + name + "   ·   Menu again to undo");
         });
         return v;
+    }
+
+    /** The People heading's count ("3 followed"); changed in place when Menu lets one go or follows again. */
+    private TextView followedNote;
+
+    private String followedWords(List<Object[]> entries) {
+        int on = 0;
+        for (Object[] f : entries) if (following((String) f[1], (String[]) f[2])) on++;
+        return on + " followed";
     }
 
     private boolean following(String id, String[] set) {
@@ -4367,14 +4399,16 @@ final class Today {
         if (from == null) return null;
         List<View> can = new ArrayList<>();
         List<int[]> rects = new ArrayList<>();
+        List<Boolean> inBody = new ArrayList<>();
         for (View v : items) {
             if (v == f || v.getTag() == null || !v.isFocusable() || !v.isShown()) continue;
             int[] r = rectIn(root, v);
             if (r == null) continue;
             can.add(v);
             rects.add(r);
+            inBody.add(topInScroll(v) != Integer.MIN_VALUE);
         }
-        int i = Kit.nextInDirection(from, rects, direction);
+        int i = Kit.nextKeepingToBody(from, topInScroll(f) != Integer.MIN_VALUE, rects, inBody, direction);
         return i < 0 ? null : can.get(i);
     }
 

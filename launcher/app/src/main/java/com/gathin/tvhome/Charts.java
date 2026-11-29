@@ -453,6 +453,11 @@ final class Charts {
         restored = false;
         generation++;
         fetching = false;             // the refresh under way is dropped; the new profile's may start at once
+        // The titles held in place were the last profile's; held belongs to the main thread (an import may call
+        // this from its own).
+        android.os.Looper main = android.os.Looper.getMainLooper();
+        if (main == null || android.os.Looper.myLooper() == main) held.clear();
+        else new android.os.Handler(main).post(held::clear);
     }
 
     /** True when a refresh begun under profile `who` at `gen` may store what it got (see generation). */

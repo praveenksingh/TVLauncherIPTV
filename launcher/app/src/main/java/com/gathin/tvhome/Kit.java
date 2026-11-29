@@ -553,6 +553,26 @@ final class Kit {
         return best;
     }
 
+    /**
+     * As nextInDirection, for a page whose bar is pinned above its scrolling part. Up or Down from a thing in the
+     * scrolling part (`fromBody`) stays in it while anything there lies that way: a row scrolled off the top is
+     * measured above the bar, so the bar's buttons used to win and Up jumped to them instead of the row above.
+     * The bar (the entries of `inBody` that are false) is reached only from the first row.
+     */
+    static int nextKeepingToBody(int[] src, boolean fromBody, java.util.List<int[]> rects,
+                                 java.util.List<Boolean> inBody, int direction) {
+        if (!fromBody || across(direction)) return nextInDirection(src, rects, direction);
+        java.util.List<int[]> body = new java.util.ArrayList<>();
+        java.util.List<Integer> at = new java.util.ArrayList<>();
+        for (int i = 0; i < rects.size(); i++) {
+            if (!inBody.get(i)) continue;
+            body.add(rects.get(i));
+            at.add(i);
+        }
+        int i = nextInDirection(src, body, direction);
+        return i >= 0 ? at.get(i) : nextInDirection(src, rects, direction);
+    }
+
     private static boolean across(int d) {
         return d == View.FOCUS_LEFT || d == View.FOCUS_RIGHT;
     }
@@ -704,6 +724,8 @@ final class Kit {
         private boolean runningIdle;
         private T runningItem;
         private long nextIdleAt, quietUntil;
+        /** Counts stopIdle and clear calls: a warm-up step that started before one is not queued again after it. */
+        private int idleStops, runningStops;
 
         Warmer(long gapMs) {
             this.gapMs = gapMs;
@@ -724,11 +746,13 @@ final class Kit {
         /** A key was pressed or the page went: the quiet warm-up stops (the selected title is still done). */
         synchronized void stopIdle() {
             idle.clear();
+            idleStops++;
         }
 
         /** Everything forgotten (the page closed). A step running now still ends, but nothing follows it. */
         synchronized void clear() {
             idle.clear();
+            idleStops++;
             wantKey = null;
             wantItem = null;
         }
@@ -753,18 +777,20 @@ final class Kit {
             running = e.getKey();
             runningIdle = true;
             runningItem = e.getValue();
+            runningStops = idleStops;
             return new Object[]{e.getKey(), e.getValue()};
         }
 
         /**
          * The step taken has ended; `more` when that title has another step to do. A selected title keeps its slot
-         * for it unless a newer one took the slot meanwhile; a warm-up title goes back to the head of the queue.
+         * for it unless a newer one took the slot meanwhile; a warm-up title goes back to the head of the queue,
+         * unless the warm-up was stopped while it ran (a key was pressed: it used to carry on with this one title).
          */
         synchronized void done(long now, boolean more) {
             if (running == null) return;
             if (runningIdle) {
                 nextIdleAt = now + gapMs;
-                if (more) {
+                if (more && runningStops == idleStops) {
                     java.util.LinkedHashMap<String, T> again = new java.util.LinkedHashMap<>();
                     again.put(running, runningItem);
                     again.putAll(idle);
