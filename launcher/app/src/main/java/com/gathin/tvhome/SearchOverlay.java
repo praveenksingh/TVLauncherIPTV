@@ -64,6 +64,12 @@ final class SearchOverlay {
     /** Series and studios whose name matches: {kind, Wikidata id, name, other words} (see Franchise.find). */
     private List<String[]> sets = new ArrayList<>();
     private boolean looking;
+    /**
+     * A smart list opened from its line ("Best animated films and series"): shown in the pane in place of the
+     * results until the words change or Back is pressed. Its titles are null while they are fetched.
+     */
+    private SmartSearch.Filter smartOpen;
+    private List<String[]> smartTitles;
 
     SearchOverlay(MainActivity a) {
         this.a = a;                     // made with the activity, before it has a screen: sizes are read when it opens
@@ -89,6 +95,7 @@ final class SearchOverlay {
         elsewhere = new ArrayList<>();
         sets = new ArrayList<>();
         looking = false;
+        smartOpen = null;
         d = a.getResources().getDisplayMetrics().density;
         layer = new FrameLayout(a);
         layer.setBackgroundColor(0x59050608);                 // the home screen stays in view around the pane
@@ -169,6 +176,7 @@ final class SearchOverlay {
                 // New words: the catalogue's answer to the old ones is dropped, and the pane says it is searching
                 // until the new answer comes (it said "Nothing by that name." at every pause in the typing).
                 elsewhere = new ArrayList<>();
+                smartOpen = null;
                 looking = !onlyNext;
                 main.postAtTime(() -> look(false), SearchOverlay.this, android.os.SystemClock.uptimeMillis() + 200);
                 main.postAtTime(() -> look(true), SearchOverlay.this, android.os.SystemClock.uptimeMillis() + 750);
@@ -227,7 +235,13 @@ final class SearchOverlay {
         if (a.today != null && a.today.quickOpen()) return a.today.quickKey(e);
         int k = e.getKeyCode();
         if (k == KeyEvent.KEYCODE_BACK) {
-            if (e.getAction() == KeyEvent.ACTION_UP) close();
+            if (e.getAction() == KeyEvent.ACTION_UP) {
+                if (smartOpen != null && box != null) {          // a smart list goes back to the results first
+                    smartOpen = null;
+                    draw(box.getText().toString().trim());
+                    focusFirst();
+                } else close();
+            }
             return true;
         }
         if (k == KeyEvent.KEYCODE_MENU) {
@@ -418,17 +432,98 @@ final class SearchOverlay {
         results.getChildAt(results.getChildCount() - 1).setTag(R.id.still_id, t);   // for Menu: the title itself
     }
 
+    /**
+     * The smart list the words ask for (see SmartSearch), or null: when they are a title's name, including a
+     * title the catalogue or Encore has just found by exactly those words ("Inside Out", "Old").
+     */
+    private SmartSearch.Filter smartFor(String words) {
+        SmartSearch.Filter f = SmartSearch.parse(words);
+        if (f == null) return null;
+        String want = Franchise.plain(words);
+        for (String[] t : elsewhere) if (Franchise.plain(t[0]).equals(want)) return null;
+        for (Object[] hit : inNext) if (Franchise.plain(((String[]) hit[0])[0]).equals(want)) return null;
+        return f;
+    }
+
+    /**
+     * Opens a smart list. For now it is shown here in the pane, a hundred titles at the most, each opening its
+     * page as any result does; Back returns to the results.
+     */
+    private void openSmart(final SmartSearch.Filter f) {
+        smartOpen = f;
+        smartTitles = null;
+        draw("");
+        focusFirst();
+        final int mineAsk = ++asked;
+        work.execute(() -> {
+            List<String[]> got = new ArrayList<>();
+            try {
+                got = SmartSearch.load(a.prefs(), f);
+            } catch (Exception e) {
+                Log.w(TAG, "smart list failed: " + e.getClass().getSimpleName());
+            }
+            final List<String[]> list = got;
+            main.post(() -> {
+                if (mineAsk != asked || results == null || smartOpen != f) return;
+                smartTitles = list;
+                draw("");
+                // The selector moves from the name to the first title, unless the viewer has moved it already.
+                View f0 = results.findFocus();
+                if (f0 == null || "smart:head".equals(f0.getTag())) focusFirstTitle();
+            });
+        });
+    }
+
+    private void focusFirstTitle() {
+        for (int i = 0; i < results.getChildCount(); i++) {
+            View c = results.getChildAt(i);
+            if (c.isFocusable() && c.getTag(R.id.still_id) != null) {
+                c.requestFocus();
+                return;
+            }
+        }
+        focusFirst();
+    }
+
+    private void drawSmart() {
+        // The list's name is a row of its own, so the selector has a place while the titles are fetched.
+        row("smart:head", "\u2261", SmartSearch.title(smartOpen), "", () -> {
+        });
+        String note = SmartSearch.note(smartOpen);
+        if (!note.isEmpty()) {
+            TextView n = text(note, 12, 0xB8FFFFFF);
+            n.setPadding(px(60), 0, px(16), px(6));
+            results.addView(n);
+        }
+        boolean tomato = SmartSearch.TOMATO.equals(smartOpen.sort);
+        if (smartTitles != null) for (String[] t : smartTitles) {
+            String where = tomato && !t[2].isEmpty() ? "Rotten Tomatoes " + t[2] + "%" : null;
+            title(t, t[3].startsWith("ts") ? "≡" : "▶", where);
+        }
+        hint.setText(smartTitles == null ? "Loading…" : smartTitles.isEmpty() ? "Nothing found.   Back returns."
+                : "OK opens the title's page.   Back returns to the results.");
+    }
+
     private void draw(String words) {
         if (results == null) return;
         View had = results.findFocus();
         final Object hadId = had == null ? null : had.getTag();
         results.removeAllViews();
+        if (smartOpen != null) {
+            drawSmart();
+            return;
+        }
         if (words.length() < 2) {
             hint.setText((onlyNext ? "Looks in your watchlist, likes, watched titles, what Encore is showing, and series and studios." : "Type, or hold the microphone button on the remote and say it.")
                     + "   Back closes.");
             return;
         }
         final Set<String> shown = new HashSet<>();
+        final SmartSearch.Filter smart = smartFor(words);
+        if (smart != null) {
+            // Words that read as a list ("short comedies on netflix"): one line to that list, above the titles.
+            row("smart:" + words, "≡", "Smart list: " + SmartSearch.heading(smart), "›", () -> openSmart(smart));
+        }
         if (!inNext.isEmpty()) {
             caption("IN ENCORE");
             for (Object[] hit : inNext) {
@@ -478,7 +573,7 @@ final class SearchOverlay {
                 }
             }
         }
-        boolean any = !inNext.isEmpty() || !sets.isEmpty() || (!onlyNext && !elsewhere.isEmpty());
+        boolean any = smart != null || !inNext.isEmpty() || !sets.isEmpty() || (!onlyNext && !elsewhere.isEmpty());
         hint.setText(looking ? "Searching…" : !any ? (onlyNext ? "Nothing by that name in Encore." : "Nothing by that name.")
                 : "OK opens the title's page, where you choose how to watch it.   Back closes.");
         if (hadId != null) {
