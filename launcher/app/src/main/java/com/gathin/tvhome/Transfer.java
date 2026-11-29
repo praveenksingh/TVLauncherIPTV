@@ -121,9 +121,8 @@ final class Transfer {
         return out;
     }
 
-    private static String file(String[] profile) {
-        return profile == Profiles.ALL[0] ? "tvhome" : "tvhome_" + profile[0];
-    }
+    /** Where Profiles keeps the family's list of profiles (names, pictures, child or not); "" until it was changed. */
+    private static final String GLOBAL = "tvhome_global", LIST = "profiles";
 
     /** This TV's setup as one piece of text. With `test`, an empty stand-in that carries nothing of the owner's. */
     static byte[] pack(Context c, boolean test) throws Exception {
@@ -132,11 +131,16 @@ final class Transfer {
             final java.util.List<String> account = java.util.Arrays.asList(ACCOUNT);
             all.put("iptv", values(Xtream.prefs(c).getAll(), account::contains));
             JSONObject profiles = new JSONObject();
-            for (String[] p : Profiles.ALL) {
+            for (String[] p : Profiles.all(c)) {
                 if ("guest".equals(p[0])) continue;                    // a visitor keeps nothing
-                profiles.put(file(p), values(c.getSharedPreferences(file(p), Context.MODE_PRIVATE).getAll(), k -> !left(k)));
+                String file = Profiles.file(p[0]);
+                profiles.put(file, values(c.getSharedPreferences(file, Context.MODE_PRIVATE).getAll(), k -> !left(k)));
             }
             all.put("profiles", profiles);
+            // The profiles the family added go too. Their PINs, like the Kids lock's PIN, stay on this TV: the
+            // other TV's owner sets them there.
+            String list = c.getSharedPreferences(GLOBAL, Context.MODE_PRIVATE).getString(LIST, "");
+            if (!list.isEmpty()) all.put("profile_list", list);
         }
         return all.toString().getBytes(StandardCharsets.UTF_8);
     }
@@ -178,11 +182,15 @@ final class Transfer {
         }
         JSONObject profiles = all.optJSONObject("profiles");
         int settings = 0;
+        // The sender's list of profiles first, so each profile it names finds its settings below. A setup from a
+        // TV that never changed its profiles carries no list: this TV keeps its own.
+        String list = all.optString("profile_list", "");
+        if (!list.isEmpty()) c.getSharedPreferences(GLOBAL, Context.MODE_PRIVATE).edit().putString(LIST, list).apply();
         if (profiles != null) {
-            for (String[] p : Profiles.ALL) {
-                JSONObject values = profiles.optJSONObject(file(p));
+            for (String[] p : Profiles.all(c)) {
+                JSONObject values = profiles.optJSONObject(Profiles.file(p[0]));
                 if (values == null) continue;
-                SharedPreferences.Editor e = c.getSharedPreferences(file(p), Context.MODE_PRIVATE).edit();
+                SharedPreferences.Editor e = c.getSharedPreferences(Profiles.file(p[0]), Context.MODE_PRIVATE).edit();
                 settings += put(e, values);
                 e.apply();
             }
