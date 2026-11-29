@@ -1037,7 +1037,7 @@ final class Charts {
     private static final String[] MONTHS = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 
     static void noteReleased(String id, String date) {
-        if (id != null && !id.isEmpty() && date != null && date.matches("\\d{4}-\\d{2}.*")) releasedIn.put(id, date.substring(0, 7));
+        if (id != null && !id.isEmpty() && date != null && date.length() >= 7 && date.charAt(4) == '-') releasedIn.put(id, date.substring(0, 7));
     }
 
     /**

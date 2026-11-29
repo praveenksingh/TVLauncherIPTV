@@ -134,7 +134,7 @@ final class Xtream {
         } catch (org.json.JSONException e) {
             return "That address answered, but not like an IPTV provider. Check it.";
         } catch (Exception e) {
-            Log.w(TAG, "sign-in failed: " + e);
+            Log.w(TAG, "sign-in failed: " + e.getClass().getSimpleName());   // never the message: it can hold the address, with the account in it
             return "Could not reach the provider. Check the address and the connection.";
         }
     }
@@ -231,7 +231,7 @@ final class Xtream {
                         prefs(c).edit().putLong("at" + k, System.currentTimeMillis()).apply();
                         Log.i(TAG, NAMES[k] + ": " + n);
                     } catch (Exception e) {
-                        Log.w(TAG, "refresh of " + NAMES[k] + " failed: " + e);
+                        Log.w(TAG, "refresh of " + NAMES[k] + " failed: " + e.getClass().getSimpleName());   // never the message: it can hold the address, with the account in it
                         problem = "Could not update " + NAMES[k] + ". What was saved before is still here.";
                     } finally {
                         cat.delete();          // the replies are large; only the database is kept
@@ -360,7 +360,7 @@ final class Xtream {
             }
             db.saveGuide(streamId, got);
         } catch (Exception e) {
-            Log.w(TAG, "schedule failed: " + e);
+            Log.w(TAG, "schedule failed: " + e.getClass().getSimpleName());   // never the message: it can hold the address, with the account in it
             return db.guide(streamId, 12);
         }
         return db.guide(streamId, 12);
@@ -554,7 +554,7 @@ final class Xtream {
             prefs(c).edit().putString("expires", until).putInt("connections", info.optInt("max_connections", 1)).apply();
             Log.i(TAG, "account allows " + info.optInt("max_connections", 1) + " stream(s) at once");
         } catch (Exception e) {
-            Log.w(TAG, "account check failed: " + e);
+            Log.w(TAG, "account check failed: " + e.getClass().getSimpleName());   // never the message: it can hold the address, with the account in it
         }
     }
 

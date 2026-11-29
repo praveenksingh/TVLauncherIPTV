@@ -60,13 +60,17 @@ final class Holidays {
     }
 
     /**
-     * The screen's background on a special day: the usual near-black, with the day's first colour faintly in the
-     * top left corner and its second, fainter still, in the bottom right. Text reads on it as on the plain one.
+     * What a special day lays over the screen's backdrop: the day's first colour faintly in the top left corner
+     * and its second, fainter still, in the bottom right; clear in between. Text reads on it as on the plain one.
      */
-    static Drawable wash(Day day, int base) {
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{mix(base, day.first, 0.26f), mix(base, day.first, 0.07f), base, mix(base, day.second, 0.14f)});
-        return g;
+    static Drawable wash(Day day) {
+        return new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{faint(day.first, 0.30f), faint(day.first, 0.08f), 0x00000000, faint(day.second, 0.16f)});
+    }
+
+    /** `colour` at `part` of its strength (the rest shows what is behind). */
+    static int faint(int colour, float part) {
+        return Math.round(255 * part) << 24 | (colour & 0xFFFFFF);
     }
 
     /** `base` with `part` of `tint` in it; opaque. */

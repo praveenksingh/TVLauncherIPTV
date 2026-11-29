@@ -118,10 +118,8 @@ public class IptvActivity extends Activity {
                 return next;
             }
         };
-        // A holiday (an extra): the day's two colours, faintly, behind everything; an ordinary day is plain.
-        holiday = Extras.on(Profiles.prefs(this), "x_holidays") && !Profiles.kid(this) ? Holidays.today() : null;
-        if (holiday != null) root.setBackground(Holidays.wash(holiday, 0xFF0B0B10));
-        else root.setBackgroundColor(0xFF0B0B10);
+        root.setBackgroundColor(0xFF0B0B10);
+        readHoliday();
         // Nothing is cut at its own box: a selected piece grows a little and its rim must stay whole.
         root.setClipChildren(false);
         root.setClipToPadding(false);
@@ -455,12 +453,18 @@ public class IptvActivity extends Activity {
         inFront = true;
         main.removeCallbacks(sportsWatch);
         main.postDelayed(sportsWatch, 3000);
+        // A new day since these screens were last in front: the backdrop is drawn again with or without the wash.
+        boolean hadHoliday = holiday != null;
+        if (readHoliday() && (hadHoliday || holiday != null) && current != null && root.getChildCount() > 0 && stack.isEmpty()
+                && menuView == null) rebuild();
         if (holiday != null && !greeted) {
-            greeted = true;
             final Holidays.Day day = holiday;
-            // A moment after the screen is up, and only if it still is (not when a tile went straight to the player).
+            // A moment after the screen is up, and only if it still is (a tile that went straight to the player
+            // keeps the greeting for the next time the screens show).
             main.postDelayed(() -> {
-                if (inFront && !isFinishing()) notice(day.greeting);
+                if (!inFront || isFinishing() || greeted || holiday != day) return;
+                greeted = true;
+                notice(day.greeting);
             }, 900);
         }
     }
@@ -478,6 +482,7 @@ public class IptvActivity extends Activity {
     /** Today's holiday, if it is one and the extra is on; its greeting is said once, when the screens first show. */
     private Holidays.Day holiday;
     private boolean greeted;
+    private int holidayStamp;
 
     // ---- Sport: one watcher for the whole app (never over a video: the player is a screen of its own) ----------
 
@@ -612,8 +617,8 @@ public class IptvActivity extends Activity {
     /** The lists finished while a drop-down was open: drawn again once it closes (the old rows point at deleted ones). */
     private boolean redrawDue;
     /** IptvDb.replaced as last seen by `watch`, per library. */
-    /** True once the tab in front was drawn again for a library that landed during the refresh now running. */
-    private boolean drawnForRefresh;
+    /** The tab that was drawn again for its library landing during the refresh now running; -1 for none. */
+    private int drawnForRefresh = -1;
     private final int[] seenReplaced = {IptvDb.replaced.get(0), IptvDb.replaced.get(1), IptvDb.replaced.get(2)};
     private final Runnable watch = new Runnable() {
         @Override
@@ -636,12 +641,12 @@ public class IptvActivity extends Activity {
                     if (tab == k + 1) landed = true;
                 }
             }
-            if (landed) drawnForRefresh = true;
+            if (landed) drawnForRefresh = tab;
             boolean done = wasBusy && !Xtream.busy;
             // At the end everything is drawn once more, unless this tab was already drawn with its new list (a
             // second redraw would only take the selector back to the start again). A refresh that failed is shown.
-            boolean again = landed || (done && (!drawnForRefresh || !Xtream.problem.isEmpty()));
-            if (done) drawnForRefresh = false;
+            boolean again = landed || (done && (drawnForRefresh != tab || !Xtream.problem.isEmpty()));
+            if (done) drawnForRefresh = -1;
             // Not while something is being typed (the Search tab keeps what is there) or a page is open over the
             // tabs (Back draws the tab afresh).
             if (again && stack.isEmpty() && current != null && !(root.findFocus() instanceof EditText)) redrawDue = true;
@@ -800,8 +805,27 @@ public class IptvActivity extends Activity {
         }
         root.addView(picture, new FrameLayout.LayoutParams(-1, -1));
         View shade = new View(this);
-        shade.setBackgroundColor(0x4D06060A);
+        // On a holiday (an extra) the day's two colours lie faintly over the shade, in two corners. Here, and not
+        // on the root: the picture above covers the root's own background entirely.
+        if (holiday == null) shade.setBackgroundColor(0x4D06060A);
+        else shade.setBackground(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{
+                new android.graphics.drawable.ColorDrawable(0x4D06060A), Holidays.wash(holiday)}));
         root.addView(shade, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    /**
+     * Works out whether today is a holiday. These screens stay alive for days, so it is asked again each time they
+     * come to the front. True when the day has changed since it was last asked.
+     */
+    private boolean readHoliday() {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        int stamp = c.get(java.util.Calendar.YEAR) * 1000 + c.get(java.util.Calendar.DAY_OF_YEAR);
+        Holidays.Day now = Extras.on(Profiles.prefs(this), "x_holidays") && !Profiles.kid(this) ? Holidays.on(c) : null;
+        boolean newDay = stamp != holidayStamp;
+        holidayStamp = stamp;
+        if (newDay) greeted = false;
+        holiday = now;
+        return newDay;
     }
 
     @Override
@@ -5095,7 +5119,7 @@ public class IptvActivity extends Activity {
                 try {
                     got = Xtream.episodes(this, x.id);
                 } catch (Exception e) {
-                    Log.w(TAG, "episodes failed: " + e);
+                    Log.w(TAG, "episodes failed: " + e.getClass().getSimpleName());   // never the message: it can hold the address, with the account in it
                     failed = true;
                 }
                 final List<Xtream.Episode> list = got;
@@ -5597,7 +5621,7 @@ public class IptvActivity extends Activity {
             try {
                 if (x.kind == Xtream.MOVIES) own = Xtream.movieInfo(this, x.id);
             } catch (Exception e) {
-                Log.w(TAG, "provider info failed: " + e);
+                Log.w(TAG, "provider info failed: " + e.getClass().getSimpleName());   // never the message: it can hold the address, with the account in it
             }
             try {
                 found = pick(x, x.clean, Charts.search(Profiles.prefs(this), x.clean));
@@ -5606,7 +5630,7 @@ public class IptvActivity extends Activity {
                 }
                 if (found != null) details = Charts.info(found);
             } catch (Exception e) {
-                Log.w(TAG, "lookup failed: " + e);
+                Log.w(TAG, "lookup failed: " + e.getClass().getSimpleName());   // never the message: it can hold the address, with the account in it
             }
             // The wide picture: the catalogue's own, else the provider's.
             String wideAt = found != null ? Charts.backdrop(found) : "";

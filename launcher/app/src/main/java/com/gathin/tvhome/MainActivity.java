@@ -1444,7 +1444,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        UiAudit.move(this, event, true);          // notes any odd jump of the selector in the log
+        UiAudit.move(this, event, sheet == null || !sheet.isOpen());   // no words from the sheet: its rows name the weather place and saved keywords          // notes any odd jump of the selector in the log
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && Extras.on(prefs(), "x_sounds")) {
             // Sounds (an extra): a soft system click for a move, a slightly fuller one for a press.
             int k = event.getKeyCode();

@@ -916,7 +916,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
                     preview.setVisibility(View.VISIBLE);
                 });
             } catch (Throwable t) {
-                Log.w(TAG, "no preview pictures for this title: " + t);
+                Log.w(TAG, "no preview pictures for this title: " + t.getClass().getSimpleName());
                 noPreviews = true;
             }
         });

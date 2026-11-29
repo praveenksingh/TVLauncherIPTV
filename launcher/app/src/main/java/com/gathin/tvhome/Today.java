@@ -364,6 +364,13 @@ final class Today {
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = text(mode == MOVIES ? NAME_MOVIES : NAME_NEWS, 30, 0xFFFFFFFF);
         title.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        // The page's name in its own colours, with a soft glow, so it is plain at a glance which page this is:
+        // Encore warm, like a theatre's lights (gold into rose); Prelude cool, like first light (blue into gold).
+        final int[] glam = mode == MOVIES ? new int[]{0xFFFFE9A8, 0xFFFFC06E, 0xFFFF86A6} : new int[]{0xFFA6D4FF, 0xFFC2B8FF, 0xFFFFDDA3};
+        title.setLetterSpacing(0.03f);
+        title.getPaint().setShader(new android.graphics.LinearGradient(0f, 0f, title.getPaint().measureText(title.getText().toString()) * 1.03f, 0f,
+                glam, null, android.graphics.Shader.TileMode.CLAMP));
+        title.setShadowLayer(px(9), 0f, 0f, 0x66000000 | (glam[1] & 0xFFFFFF));
         header.addView(title);
         TextView date = text(new SimpleDateFormat("EEEE d MMMM", Locale.US).format(new Date()).toUpperCase(Locale.US), 11, 0xB3FFFFFF);
         date.setLetterSpacing(0.16f);
@@ -1188,20 +1195,25 @@ final class Today {
         }
         card.addView(line);
         final boolean[] rolling = {false};
+        // A name too long for its place rolls slowly past while its picture is selected, so it can be read in
+        // full. Only then: a name that fits is left alone, and so is the page's layout. Asked again when the name
+        // is laid out: a card selected as the page is drawn has no layout yet.
+        final Runnable roll = () -> {
+            if (rolling[0] || !card.isFocused()) return;
+            android.text.Layout words = t.getLayout();
+            if (words == null || words.getLineCount() == 0 || words.getEllipsisCount(0) == 0) return;
+            rolling[0] = true;
+            t.setEllipsize(TextUtils.TruncateAt.MARQUEE);
+            t.setSelected(true);
+        };
+        t.addOnLayoutChangeListener((v, x0, y0, x1, y1, ox0, oy0, ox1, oy1) -> roll.run());
         card.setOnFocusChangeListener((v, f) -> {
             rim.setVisibility(f ? View.VISIBLE : View.INVISIBLE);
             card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).start();
             t.setTextColor(f ? 0xFFFFFFFF : quiet);
             if (mk != null) mk.setTextColor(f ? 0xFFFFFFFF : quiet);
-            // A name too long for its place rolls slowly past while its picture is selected, so it can be read in
-            // full. Only then: a name that fits is left alone, and so is the page's layout.
-            android.text.Layout words = t.getLayout();
-            boolean cut = words != null && words.getLineCount() > 0 && words.getEllipsisCount(0) > 0;
-            if (f && cut) {
-                rolling[0] = true;
-                t.setEllipsize(TextUtils.TruncateAt.MARQUEE);
-                t.setSelected(true);
-            } else if (!f && rolling[0]) {
+            if (f) roll.run();
+            else if (rolling[0]) {
                 rolling[0] = false;
                 t.setSelected(false);
                 t.setEllipsize(TextUtils.TruncateAt.END);
@@ -2013,7 +2025,7 @@ final class Today {
             plate.setColor(0x1FFFFFFF);
             logo.setBackground(plate);
             Kit.clip(logo, px(8));
-            if (press == null) logo.setAlpha(0.45f);          // as quiet as the words beside it
+            if (press == null) logo.setImageAlpha(115);       // as quiet as the words beside it (the view's own alpha is the loader's)
             IptvStore.picture(icon, logo, px(36));
             LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(px(36), px(36));
             il.setMarginEnd(px(12));
