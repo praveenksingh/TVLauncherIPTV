@@ -361,6 +361,17 @@ final class Franchise {
         return !w.isEmpty() && n.contains(" " + w + " ");
     }
 
+    /**
+     * A chain of sequels as Wikidata links it, kept to the titles with the line's base name: "followed by" is
+     * sometimes set between unrelated films (Drishyam in Hindi led to Ishqiya), which must not join the row.
+     */
+    static List<String[]> sameLine(String name, List<String[]> titles) {
+        String base = plain(baseTitle(name));
+        List<String[]> out = new ArrayList<>();
+        for (String[] t : titles) if (base.isEmpty() || plain(baseTitle(t[0])).equals(base)) out.add(t);
+        return out;
+    }
+
     /** A famous collection before an unknown one, then the famous list's order, then the bigger. */
     private static boolean better(String[] s, String[] than) {
         int a = rank(FRANCHISES, s[1]), b = rank(FRANCHISES, than[1]);
@@ -555,9 +566,9 @@ final class Franchise {
 
     /**
      * One step from a title to the titles it is linked to as a line: follows / followed by, replaces / replaced
-     * by, its derivative works (a spin-off), and the titles based on it.
+     * by. (Remakes and other derivative works are not its series.)
      */
-    private static final String NEXT = "(wdt:P155|wdt:P156|wdt:P1365|wdt:P1366|wdt:P4969|^wdt:P144)";
+    private static final String NEXT = "(wdt:P155|wdt:P156|wdt:P1365|wdt:P1366)";
 
     /** The titles of a series (every one), or of a studio (its newest released ones), with names and dates. */
     static String membersQuery(String[] c) {
@@ -566,9 +577,11 @@ final class Franchise {
         // How its titles are found: a studio's films, a chain of sequels, a character's or a work's, a series'.
         if (studio) how = " ?m wdt:P272 wd:" + id + ".";
         else if (id.startsWith("chain:")) {
-            // Its sequel line both ways, and one step to what it was made from or into (a spin-off, a remake).
+            // Its own sequel line both ways (follows / followed by, replaces / replaced by), in its own language:
+            // a remake (Drishyam in Hindi of Drishyam in Malayalam) has a line of its own and is not part of this one.
+            // Walked one way at a time (earlier, then later), so the line does not branch off into other films.
             String q = "wd:" + id.substring(6);
-            how = " { " + q + " (wdt:P155|wdt:P156|^wdt:P155|^wdt:P156)* ?m. } UNION { " + q + " " + NEXT + " ?m. }";
+            how = " { " + q + " (wdt:P155|wdt:P1365|^wdt:P156|^wdt:P1366)* ?m. } UNION { " + q + " (wdt:P156|wdt:P1366|^wdt:P155|^wdt:P1365)* ?m. }";
         }
         else if (id.startsWith("char:")) how = " ?m wdt:P674 wd:" + id.substring(5) + ".";
         else if (id.startsWith("based:")) how = " ?m wdt:P144 wd:" + id.substring(6) + ".";
@@ -739,6 +752,7 @@ final class Franchise {
             List<String[]> wanted = members(csv(ask(membersQuery(c))), STUDIO.equals(c[0]));
             if (wanted.size() > MOST) wanted = wanted.subList(0, MOST);
             List<String[]> got = Charts.byImdb(p, wanted);
+            if (c[1].startsWith("chain:")) got = sameLine(c[2], got);
             synchronized (Franchise.class) {
                 titles.put(c[1], new Object[]{got, System.currentTimeMillis()});
             }

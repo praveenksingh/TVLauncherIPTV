@@ -912,7 +912,7 @@ final class Charts {
     /** Details and Fire TV offers for one title. Network call: run it off the main thread. */
     static Info info(String[] item) throws Exception {
         String cc = item[4];
-        String q = "query { node(id: \"" + item[3] + "\") { ... on Show { totalSeasonCount totalEpisodeCount } ... on MovieOrShow { content(country: " + cc
+        String q = "query { node(id: \"" + item[3] + "\") { ... on Show { totalSeasonCount seasons { totalEpisodeCount } } ... on MovieOrShow { content(country: " + cc
                 + ", language: \"en\") { shortDescription originalReleaseDate runtime posterUrl ageCertification externalIds { imdbId tmdbId }"
                 + " genres { shortName translation(language: \"en\") }"
                 + " scoring { imdbScore imdbVotes tmdbScore jwRating } credits { role name personId } }"
@@ -927,7 +927,11 @@ final class Charts {
         out.minutes = content.optInt("runtime");
         // A series' seasons and episodes, for its page (a series opened from the search may never have been in a list).
         out.seasons = node.optInt("totalSeasonCount");
-        out.episodes = node.optInt("totalEpisodeCount");
+        JSONArray ss = node.optJSONArray("seasons");                 // the catalogue counts episodes per season
+        for (int i = 0; ss != null && i < ss.length(); i++) {
+            JSONObject one = ss.optJSONObject(i);
+            if (one != null) out.episodes += one.optInt("totalEpisodeCount");
+        }
         noteSeasons(item[3], out.seasons);
         noteMinutes(item[3], out.minutes);
         noteReleased(item[3], content.isNull("originalReleaseDate") ? "" : content.optString("originalReleaseDate"));

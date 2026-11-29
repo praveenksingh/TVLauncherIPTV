@@ -184,6 +184,15 @@ public class HuntEncoreTest {
         assertEquals("", Charts.seasonWords(0, 0));
     }
 
+    @Test
+    public void aSequelLineKeepsOnlyItsOwnTitles() {
+        List<String[]> got = Arrays.asList(new String[]{"Ishqiya", "2010", "", "tm1"}, new String[]{"Drishyam", "2015", "", "tm2"},
+                new String[]{"Drishyam 2", "2022", "", "tm3"});
+        List<String[]> line = Franchise.sameLine("Drishyam", got);
+        assertEquals(2, line.size());
+        assertEquals("tm2", line.get(0)[3]);
+    }
+
     // ---- the title's actions -------------------------------------------------------------------------------
 
     @Test

@@ -465,7 +465,11 @@ final class Today {
         View menuKey = keyHint(Glyph.KEY_MENU, "Customize");
         menuHint = (TextView) ((LinearLayout) menuKey).getChildAt(1);
         header.addView(menuKey);
-        root.getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) -> hintMenu(now));
+        // Once for the window (a listener per page opened would pile up there): the hint follows the selector.
+        if (!hintWatching) {
+            hintWatching = true;
+            a.getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) -> hintMenu(now));
+        }
         // Where the keys lead from here: filled in by every render (see wayHint()).
         way = keyHint(Glyph.KEY_DPAD, "");
         header.addView(way);
@@ -4686,9 +4690,10 @@ final class Today {
 
     /** The header's Menu hint says what Menu does on what is selected: more actions on a picture. */
     private TextView menuHint;
+    private boolean hintWatching;
 
     private void hintMenu(View now) {
-        if (menuHint == null) return;
+        if (menuHint == null || page == null) return;
         boolean picture = now != null && now.getTag() instanceof String[] && menuOn.get(now) == null;
         String want = picture ? "More actions" : "Customize";
         if (!want.contentEquals(menuHint.getText())) menuHint.setText(want);
