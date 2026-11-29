@@ -187,6 +187,40 @@ final class ProfileFile {
         return v;
     }
 
+    /**
+     * The library with texts naming a secret as a whole word blanked. Its ids are kept, and a secret inside a
+     * longer word does not count: a short user name or password ("1234") would otherwise drop titles (tm123456)
+     * and blank years and scores.
+     */
+    static Object cleanLibrary(Object v, List<String> secrets) {
+        if (v instanceof String) return namesWord((String) v, secrets) ? "" : v;
+        if (v instanceof List) {
+            List<Object> out = new ArrayList<>();
+            for (Object o : (List<?>) v) out.add(cleanLibrary(o, secrets));
+            return out;
+        }
+        if (v instanceof Map) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) out.put((String) e.getKey(), cleanLibrary(e.getValue(), secrets));
+            return out;
+        }
+        return v;
+    }
+
+    /** Whether `text` holds a secret with no letter or digit right before or after it. */
+    static boolean namesWord(String text, List<String> secrets) {
+        if (text == null) return false;
+        for (String s : secrets) {
+            for (int at = text.indexOf(s); at >= 0; at = text.indexOf(s, at + 1)) {
+                int end = at + s.length();
+                boolean before = at > 0 && Character.isLetterOrDigit(text.charAt(at - 1));
+                boolean after = end < text.length() && Character.isLetterOrDigit(text.charAt(end));
+                if (!before && !after) return true;
+            }
+        }
+        return false;
+    }
+
     // ---- the file ----------------------------------------------------------------------------------------
 
     /** What a file holds once read. */
@@ -251,7 +285,7 @@ final class ProfileFile {
     private static Object libraryOf(String library, List<String> secrets) {
         try {
             Object lib = Json.parse(library == null || library.isEmpty() ? "{}" : library);
-            if (lib instanceof Map) return clean(lib, secrets);
+            if (lib instanceof Map) return cleanLibrary(lib, secrets);
         } catch (IllegalArgumentException ignored) {
         }
         return new LinkedHashMap<String, Object>();
@@ -319,6 +353,23 @@ final class ProfileFile {
     /** The file's name: profile-<id>-<yyyyMMdd>.json, or with "latest" for the copy kept fresh. */
     static String fileName(String id, String day) {
         return "profile-" + id.replaceAll("[^A-Za-z0-9_]", "") + "-" + day + ".json";
+    }
+
+    /**
+     * Of the files `names`, profile `id`'s dated copies beyond the newest `keep`: the fresh copy is written again
+     * every day the profile changes, and each one would otherwise stay for good. The latest copy is never named.
+     */
+    static List<String> staleCopies(String id, String[] names, int keep) {
+        String head = fileName(id, "");
+        head = head.substring(0, head.length() - ".json".length());
+        List<String> dated = new ArrayList<>();
+        if (names != null) {
+            for (String n : names) {
+                if (n != null && n.startsWith(head) && n.matches(java.util.regex.Pattern.quote(head) + "\\d{8}\\.json")) dated.add(n);
+            }
+        }
+        java.util.Collections.sort(dated);
+        return new ArrayList<>(dated.subList(0, Math.max(0, dated.size() - keep)));
     }
 
     // ---- a small JSON reader and writer --------------------------------------------------------------------
