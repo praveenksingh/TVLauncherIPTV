@@ -184,6 +184,9 @@ final class ProfileMove {
 
     // ---- keeping the main profile's file fresh -----------------------------------------------------------
 
+    /** How many dated fresh copies of the main profile stay on the stick. */
+    private static final int KEEP_DAYS = 7;
+
     /** Writes the main profile's file again when it changed; with `hourly`, at most once an hour. */
     static void keepFresh(Context c, final boolean hourly) {
         final Context app = c.getApplicationContext();
@@ -201,9 +204,14 @@ final class ProfileMove {
                 // The first fresh copy kept privately: the ones an older version kept on the shared storage go.
                 if (!latest.exists()) Log.i(CMD, "old shared copies removed: " + cleanupMain(app));
                 synchronized (ProfileMove.class) {
-                    if (print.equals(lastPrint) && latest != null && latest.exists()) return;
+                    // After a restart nothing is remembered: the copy on the stick says what was written last.
+                    if (lastPrint == null && latest.exists()) lastPrint = ProfileFile.fingerprint(read(latest));
+                    if (print.equals(lastPrint) && latest.exists()) return;
                 }
                 Log.i(CMD, "kept fresh " + export(app, "main"));
+                int gone = 0;
+                for (String old : ProfileFile.staleCopies("main", dir.list(), KEEP_DAYS)) if (new File(dir, old).delete()) gone++;
+                if (gone > 0) Log.i(CMD, "old fresh copies removed: " + gone);
             } catch (Exception e) {
                 Log.w(CMD, "keep fresh: " + e.getClass().getSimpleName());
             }
@@ -295,6 +303,7 @@ final class ProfileMove {
             Library.reset();          // lists read before this are read afresh
             Charts.reset();
             Today.reset();
+            Yours.reset();
             if (active) Profiles.stale = true;
         });
         return (update ? "updated " : "imported as ") + p[1] + ": " + n + " settings and "

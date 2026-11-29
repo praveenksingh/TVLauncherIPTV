@@ -69,7 +69,7 @@ final class Profiles {
             for (String line : raw.split("\n")) {
                 String[] f = line.split("\t", -1);
                 if (f.length < 4 || f[0].isEmpty() || f[1].isEmpty() || find(out, f[0]) != null) continue;
-                out.add(new String[]{f[0], f[1], "1".equals(f[2]) ? "1" : "0", f[3], f.length > 4 && "1".equals(f[4]) ? "1" : "0"});
+                out.add(new String[]{f[0], softCaps(f[1]), "1".equals(f[2]) ? "1" : "0", f[3], f.length > 4 && "1".equals(f[4]) ? "1" : "0"});
             }
         }
         if (out.isEmpty()) for (String[] p : ALL) if (!"guest".equals(p[0])) out.add(new String[]{p[0], p[1], p[2], p[3], "0"});
@@ -203,7 +203,26 @@ final class Profiles {
         if (typed == null) return "";
         String s = typed.replaceAll("[\\p{Cntrl}\\s]+", " ").trim();
         if (s.codePointCount(0, s.length()) > NAME_MAX) s = s.substring(0, s.offsetByCodePoints(0, NAME_MAX)).trim();
-        return s;
+        return softCaps(s);
+    }
+
+    /**
+     * A name typed with the keyboard's capitals on ("PRAVEEN") as people write it ("Praveen"): the Control
+     * Center and the IPTV menu show the name as kept. Words under four letters ("AJ", "MOM") stay as typed.
+     */
+    static String softCaps(String name) {
+        if (name == null) return "";
+        StringBuilder out = new StringBuilder();
+        String[] words = name.split(" ", -1);
+        for (int k = 0; k < words.length; k++) {
+            String w = words[k];
+            if (k > 0) out.append(' ');
+            boolean shouting = w.codePointCount(0, w.length()) >= 4;
+            for (int i = 0; i < w.length() && shouting; i++) shouting = Character.isLetter(w.charAt(i)) && !Character.isLowerCase(w.charAt(i));
+            int first = w.isEmpty() ? 0 : Character.charCount(w.codePointAt(0));
+            out.append(shouting ? w.substring(0, first) + w.substring(first).toLowerCase(java.util.Locale.ROOT) : w);
+        }
+        return out.toString();
     }
 
     /** The longest name kept, in characters (cleanName cuts what is longer; the name box stops there too). */
@@ -391,6 +410,7 @@ final class Profiles {
         Library.reset();
         Charts.reset();
         Today.reset();
+        Yours.reset();                 // a new guest never sees the last guest's You page
         a.recreate();
     }
 

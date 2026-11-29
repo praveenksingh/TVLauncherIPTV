@@ -34,8 +34,8 @@ import javax.crypto.spec.SecretKeySpec;
  * a fresh key between them (elliptic-curve Diffie-Hellman, P-256) and each proves to the other that it knows
  * the code (receiver first asks, sender proves, then receiver proves back). The setup is then locked with a
  * key made from both the code and that fresh key, so a copy of what travelled cannot be opened by guessing the
- * code afterwards. A TV accepts nothing unless its receive screen is open, and gives a caller twenty tries in
- * all before it stops waiting. Nothing is sent anywhere else, and nothing is written to the log.
+ * code afterwards. A TV accepts nothing unless its receive screen is open (ten minutes at most), and gives a
+ * caller twenty tries in all before it stops waiting. Nothing is sent anywhere else, and nothing is written to the log.
  *
  * Not carried: saved lists of channels and titles (the receiving TV fetches its own), pictures, weather and
  * news, and anything about which apps were used on the sending TV.
@@ -341,10 +341,19 @@ final class Transfer {
         return all.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private static int put(SharedPreferences.Editor e, JSONObject values) throws Exception {
+    /**
+     * Whether a received setting is one a sender carries: of the account, only ACCOUNT; of a profile, anything
+     * but LEAVE. Whatever else a sender names (another app's key, say) is not written here.
+     */
+    static boolean carried(boolean account, String key) {
+        return key != null && (account ? java.util.Arrays.asList(ACCOUNT).contains(key) : !left(key));
+    }
+
+    private static int put(SharedPreferences.Editor e, JSONObject values, boolean account) throws Exception {
         int n = 0;
         for (java.util.Iterator<String> it = values.keys(); it.hasNext(); ) {
             String k = it.next();
+            if (!carried(account, k)) continue;
             JSONArray tv = values.getJSONArray(k);
             String t = tv.getString(0);
             if ("s".equals(t)) e.putString(k, tv.getString(1));
@@ -373,7 +382,7 @@ final class Transfer {
         if (account) {
             Xtream.signOut(c);                                         // the old account's lists go with it
             SharedPreferences.Editor e = Xtream.prefs(c).edit();
-            put(e, all.getJSONObject("iptv"));
+            put(e, all.getJSONObject("iptv"), true);
             e.apply();
         }
         JSONObject profiles = all.optJSONObject("profiles");
@@ -387,13 +396,14 @@ final class Transfer {
                 JSONObject values = profiles.optJSONObject(Profiles.file(p[0]));
                 if (values == null) continue;
                 SharedPreferences.Editor e = c.getSharedPreferences(Profiles.file(p[0]), Context.MODE_PRIVATE).edit();
-                settings += put(e, values);
+                settings += put(e, values, false);
                 e.apply();
             }
         }
         Library.reset();
         Charts.reset();
         Today.reset();
+        Yours.reset();
         return (account ? "the IPTV account and " : "") + settings + " settings, with the watchlist, marks and favourites";
     }
 
@@ -407,13 +417,16 @@ final class Transfer {
 
     /** How many callers a wait answers, right or wrong, before it stops: a guesser gets this many tries in all. */
     static final int TRIES = 20;
+    /** How long a wait stays open, even with its screen left behind (Home pressed): then the door shuts. */
+    static final long WAIT_MS = 10 * 60_000L;
 
     private static ServerSocket waiting;
 
     /**
      * Waits for a setup sent with `code` (all eleven digits) until stopWaiting() or one arrives. With `testOnly`,
      * only a test stand-in is accepted (for checking the wiring from a computer): a real setup is refused.
-     * `gaveUp` runs (on the waiting thread) when TRIES callers came and none delivered: the wait is over then.
+     * `gaveUp` runs (on the waiting thread) when TRIES callers came and none delivered, or WAIT_MS passed: the
+     * wait is over then.
      */
     static synchronized boolean waitFor(final String code, final boolean testOnly, final Arrived then, final Runnable gaveUp) {
         stopWaiting();
@@ -424,9 +437,20 @@ final class Transfer {
             waiting = server;
             new Thread(() -> {
                 int callers = 0;
-                boolean done = false;
+                boolean done = false, expired = false;
+                long until = System.currentTimeMillis() + WAIT_MS;
                 // Every caller counts, whatever it sent (a wrong proof, a bad length, nothing at all): twenty, then the door shuts.
                 while (!server.isClosed() && callers < TRIES) {
+                    long left = until - System.currentTimeMillis();
+                    if (left <= 0) {
+                        expired = true;
+                        break;
+                    }
+                    try {
+                        server.setSoTimeout((int) left);
+                    } catch (Exception e) {
+                        break;
+                    }
                     try (Socket s = server.accept()) {
                         callers++;
                         s.setSoTimeout(15000);
@@ -442,13 +466,16 @@ final class Transfer {
                             done = true;
                             break;
                         }
+                    } catch (java.net.SocketTimeoutException e) {
+                        // Nobody came in time (accept), or a caller went quiet (its reads): the clock above decides.
+                        if (server.isClosed()) break;
                     } catch (Exception e) {
                         if (server.isClosed()) break;
                         Log.w(TAG, "receive: " + e.getClass().getSimpleName());
                     }
                 }
                 boolean mine = stopWaiting(server);          // only this wait's door: a newer one may be open by now
-                if (!done && mine && callers >= TRIES && gaveUp != null) gaveUp.run();
+                if (!done && mine && (callers >= TRIES || expired) && gaveUp != null) gaveUp.run();
             }, "transfer-receive").start();
             return true;
         } catch (Exception e) {
@@ -489,7 +516,8 @@ final class Transfer {
         final String host = hostOf(code, mine);
         if (host == null) return "That is not a code a TV shows. Check the eleven digits.";
         if (host.equals(mine)) return "That is this TV's own code. Enter the code the other TV shows.";
-        try (Socket s = new Socket()) {
+        Socket s = new Socket();
+        try {
             s.connect(new InetSocketAddress(host, PORT), 3000);
             s.setSoTimeout(20000);
             // Buffered, so each piece leaves whole, not a byte at a time.
@@ -499,10 +527,17 @@ final class Transfer {
             return "OK".equals(said) ? null : "FAKE".equals(said) ? "Something at that address is not the other TV. Nothing was sent."
                     : "The other TV did not accept it. Check the code and try again.";
         } catch (java.net.SocketTimeoutException | java.net.ConnectException e) {
+            // Connected and then no answer: a TV is there, busy with an earlier caller (up to 15 s) or gone quiet.
+            if (s.isConnected()) return "The other TV is busy. Wait a moment and try again.";
             return "No TV is waiting at that code. Open its receive screen first, on the same Wi-Fi.";
         } catch (Exception e) {
             Log.w(TAG, "send: " + e.getClass().getSimpleName());
             return "The other TV stopped answering. Open its receive screen again and use its new code.";
+        } finally {
+            try {
+                s.close();
+            } catch (Exception ignored) {
+            }
         }
     }
 }

@@ -1570,6 +1570,9 @@ final class Sheet {
         box.setHintTextColor(0x99FFFFFF);
         box.setTextColor(0xFFFFFFFF);
         box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        // A person's name: the keyboard starts each word with a capital and goes on in small letters.
+        box.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PERSON_NAME
+                | android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         box.setSingleLine(true);
         box.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(Profiles.NAME_MAX)});
         box.setImeOptions("Next".equals(go) ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT

@@ -438,6 +438,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             Library.reset();
             Charts.reset();
             Today.reset();
+            Yours.reset();
             recreate();
             return;
         }
@@ -447,7 +448,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // Started by the IPTV player for one person's page (the home screen itself had been closed meanwhile):
         // whoever is watching is already known, so the page opens without "Who's watching?" in between.
         final Intent started = getIntent();
-        if (firstShow && started != null && started.getStringArrayExtra("open_person") != null) {
+        if (firstShow && ownStart(started) && started.getStringArrayExtra("open_person") != null) {
             firstShow = false;
             final String[] who = started.getStringArrayExtra("open_person");
             started.removeExtra("open_person");
@@ -584,6 +585,22 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      */
     static final String HOOKS = "Hooks";
 
+    /**
+     * A word known only inside this process. The IPTV player's own "open this person" starts carry it; another app
+     * can send the same extra but not the word, so it can never skip or close "Who's watching?".
+     */
+    private static final String OWN_WORD = Long.toHexString(new java.security.SecureRandom().nextLong());
+
+    /** The start the IPTV player uses to open one person's page here. */
+    static Intent personIntent(Context c, String[] who) {
+        return new Intent(c, MainActivity.class).putExtra("open_person", who).putExtra("own_word", OWN_WORD)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    private static boolean ownStart(Intent i) {
+        return i != null && OWN_WORD.equals(i.getStringExtra("own_word"));
+    }
+
     /** `am start -n com.gathin.tvhome/.Hooks --ez edit true` opens the home screen straight into edit mode (handy from a computer). */
     @Override
     protected void onNewIntent(Intent intent) {
@@ -603,8 +620,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (today != null && today.isOpen() && !backToPage) today.close();
             if (editMode) stopEdit();
         }
-        // The IPTV player asking for one person's page: an ordinary start, from this app itself.
-        if (intent != null && intent.getStringArrayExtra("open_person") != null) {
+        // The IPTV player asking for one person's page: an ordinary start, from this app itself. Without the word
+        // (another app) it still opens for whoever is already watching, but never past "Who's watching?".
+        if (intent != null && intent.getStringArrayExtra("open_person") != null && (ownStart(intent) || !picker.isOpen())) {
             final String[] who = intent.getStringArrayExtra("open_person");
             if (picker.isOpen()) picker.close();
             grid.postDelayed(() -> today.openPersonFromOutside(who), 300);
@@ -823,6 +841,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         View ca = a == null ? null : a.findViewById(R.id.card), cz = z == null ? null : z.findViewById(R.id.card);
         if (ca == null || cz == null || ca.getWidth() == 0) {
             dockTray.setAlpha(0f);
+            // The dock has scrolled away: nothing else would take the Encore hint off the app tiles.
+            hideWayHint(160);
             return;
         }
         Rect ra = new Rect(0, 0, ca.getWidth(), ca.getHeight()), rz = new Rect(0, 0, cz.getWidth(), cz.getHeight());
@@ -880,8 +900,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         android.content.SharedPreferences p = prefs();
         boolean movies = !lite(p) && Today.moviesOn(p), news = !lite(p) && !movies && Today.enabled(p);
         // Always there on the home screen, quietly, at the middle of the left edge; brighter while the first app is
-        // selected, since Left from there opens the page.
-        boolean show = (movies || news) && !editMode && !quietNow && (today == null || !today.isOpen())
+        // selected, since Left from there opens the page. Gone once the app rows scroll up, or it sits on their tiles.
+        boolean show = (movies || news) && !editMode && !quietNow && grid.computeVerticalScrollOffset() == 0
+                && (today == null || !today.isOpen())
                 && (sheet == null || !sheet.isOpen()) && (search == null || !search.isOpen());
         if (wayHint == null) {
             if (!show) return;
