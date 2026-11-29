@@ -385,6 +385,8 @@ final class Today {
         // Opened again soon after it was closed (by Back, Home or an app), by the same person, on the same page: it
         // comes back exactly where it was left: the page underneath, the walk that led there, the scroll and the
         // selected thing. Otherwise it starts at the top.
+        dropClosing();                           // opened again while the last one was still sliding away
+        mineFor = "";                            // the IPTV copies are looked up afresh: the lists may have changed
         Object[] k = kept.remove(which);
         boolean resume = k != null && System.currentTimeMillis() - (Long) k[0] < KEEP_MS && Profiles.current(a)[0].equals(k[1]);
         mode = which;
@@ -509,20 +511,38 @@ final class Today {
                 .withLayer().start();
     }
 
+    /** A page sliding away after close(), until its slide ends; it takes no keys meanwhile. */
+    private View closing;
+
     void close() {
         if (page == null) return;
         keepPlace();
         final View p = page;
+        // The page lets go at once, not when its slide ends: keys pressed while it slides away used to go to the
+        // invisible page (OK could open a title on it, a quick Left reversed it). The home screen takes them now.
+        page = null;
+        closing = p;
+        if (p instanceof ViewGroup) ((ViewGroup) p).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        a.setHomeHidden(false, 0);
         p.animate().translationX(-a.root.getWidth()).setDuration(Ui.SLIDE_OUT_MS + 40)
                 .setInterpolator(new AccelerateInterpolator(1.3f)).withLayer().withEndAction(() -> {
                     ((ViewGroup) a.findViewById(android.R.id.content)).removeView(p);
-                    page = null;
-                    a.setHomeHidden(false, 0);
+                    if (closing == p) closing = null;
                 }).start();
+    }
+
+    /** A page still sliding away is taken off at once (a page is opening, or the launcher is leaving). */
+    private void dropClosing() {
+        View p = closing;
+        closing = null;
+        if (p == null) return;
+        p.animate().cancel();
+        ((ViewGroup) a.findViewById(android.R.id.content)).removeView(p);
     }
 
     /** Removes the page at once (the launcher is leaving the screen). */
     void dismissNow() {
+        dropClosing();
         if (page == null) return;
         keepPlace();
         page.animate().cancel();
@@ -1281,6 +1301,13 @@ final class Today {
             row.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));   // a short last row keeps the same sizes
     }
 
+    /**
+     * How wide a still is decoded: about its place on the page (~340 px), so a 640 px still is read at half size.
+     * At full size each held 460 KB, the page's ~160 of them did not fit the picture memory, and every redraw
+     * (Back, an "All" card, a lists update) blanked the visible ones while they were read from disk again.
+     */
+    private static final int STILL_DP = 160;
+
     /** One medium picture: the title's wide still (its name on graphite until the still arrives), the name under it. */
     private View still(final String[] item, final TextView about) {
         final LinearLayout card = new LinearLayout(a);
@@ -1386,7 +1413,7 @@ final class Today {
         final String id = item[3];
         String known = Charts.knownBackdrop(id);
         if (known != null) {
-            if (!known.isEmpty()) IptvStore.picture(known.replace("s1440", "s640"), pic, px(200));
+            if (!known.isEmpty()) IptvStore.picture(known.replace("s1440", "s640"), pic, px(STILL_DP));
         } else {
             pic.setTag(R.id.still_id, id);
             final int gen = renderGen;
@@ -1396,7 +1423,7 @@ final class Today {
                 if (wide.isEmpty()) return;
                 final String small = wide.replace("s1440", "s640");
                 a.runOnUiThread(() -> {
-                    if (id.equals(pic.getTag(R.id.still_id))) IptvStore.picture(small, pic, px(200));
+                    if (id.equals(pic.getTag(R.id.still_id))) IptvStore.picture(small, pic, px(STILL_DP));
                 });
             });
         }
@@ -1803,6 +1830,7 @@ final class Today {
             into.setImageBitmap(have);
             return;
         }
+        if (stillBad(badPictures, address, System.currentTimeMillis())) return;
         // Already on its way (the page was drawn again meanwhile): the picture goes to every view that asked for it
         // when it comes, instead of being fetched a second time.
         List<java.lang.ref.WeakReference<ImageView>> waiting = loading.get(address);
@@ -1823,7 +1851,10 @@ final class Today {
             final Bitmap got = b;
             a.runOnUiThread(() -> {
                 List<java.lang.ref.WeakReference<ImageView>> to = loading.remove(address);
-                if (got == null) return;
+                if (got == null) {
+                    badPictures.put(address, System.currentTimeMillis() + BAD_PICTURE_MS);
+                    return;
+                }
                 posters.put(address, got);
                 if (to != null) for (java.lang.ref.WeakReference<ImageView> r : to) {
                     ImageView v = r.get();
@@ -1831,6 +1862,22 @@ final class Today {
                 }
             });
         });
+    }
+
+    /**
+     * Addresses that gave no picture lately, and until when they are not asked again (main thread only). Each
+     * redraw of the Daily Brief asked every dead one again, each holding a shared worker up to 18 s.
+     */
+    private static final Map<String, Long> badPictures = new HashMap<>();
+    private static final long BAD_PICTURE_MS = 2 * 60_000L;
+
+    /** True while `address` is among `bad` and its time is not up; a time that is up is forgotten. */
+    static boolean stillBad(Map<String, Long> bad, String address, long now) {
+        Long until = bad.get(address);
+        if (until == null) return false;
+        if (now < until) return true;
+        bad.remove(address);
+        return false;
     }
 
     /** Pictures being fetched now, by address, with the views waiting for each (main thread only). */
@@ -2027,6 +2074,8 @@ final class Today {
         }
         rowHeading("Where to Watch");
         LinearLayout offers = sideways();
+        // The selected card grows 5% (about 3 dp a side): room on the left so its rim is not shaved off.
+        offers.setPadding(px(6), offers.getPaddingTop(), offers.getPaddingRight(), offers.getPaddingBottom());
         if (ordered.isEmpty()) {
             TextView none = text("Not on any service here yet.", 13, 0x99FFFFFF);
             none.setPadding(0, px(4), 0, px(8));
@@ -2052,14 +2101,10 @@ final class Today {
         // What it belongs to (its series, its studios), asked of Wikidata once; shown when it comes, nothing if not.
         final Franchise.Links sets = setsOf(item);
         final String[] setRow = sets == null ? null : sets.row();
-        final List<String[]> inSeries = setRow == null ? null : Franchise.forViewer(Franchise.knownTitles(setRow[1]), Charts.kid);
-        final boolean seriesShown = inSeries != null && hasOther(inSeries, item[3]);
-        List<String[]> entries = new ArrayList<>();
-        if (sets != null) for (String[] c : sets.all()) {
-            // A child's profile: only a series whose titles for children are shown, and the studios for children.
-            if (Charts.kid && (Franchise.SERIES.equals(c[0]) ? c != setRow || !seriesShown : !familyStudio(c[1]))) continue;
-            entries.add(c);
-        }
+        final List<String[]> inSeries = seriesRow(sets, item);
+        final boolean seriesShown = inSeries != null;
+        List<String[]> entries = setEntries(sets, item);
+        setsDrawn = setsKey(sets, item);
 
         // The people in it, as round faces; their portraits come in one request. Then its series and studios.
         boolean people = !Charts.kid && !info.people.isEmpty();
@@ -2153,7 +2198,9 @@ final class Today {
             if (r != null) Franchise.titlesOf(p, r);
             a.runOnUiThread(() -> {
                 if (page == null || open == null || !open[3].equals(item[3])) return;
-                if (got == null || got.all().isEmpty()) return;       // nothing to add: no redraw
+                // Nothing new to show (nothing found, or only what a child's profile leaves out): no redraw, which
+                // would rebuild the whole page and fetch its pictures again for nothing.
+                if (got == null || got.all().isEmpty() || setsKey(got, item).equals(setsDrawn)) return;
                 render();
                 // The redraw leaves the picture behind the page undimmed; dim it again for where the page is now.
                 scroll.post(() -> {
@@ -2162,6 +2209,39 @@ final class Today {
             });
         });
         return have;
+    }
+
+    /** What of its series and studios the title's page showed when last drawn (see setsKey). */
+    private String setsDrawn = "";
+
+    /** The titles of the title's own series that its page shows, or null when that row is not shown. */
+    private static List<String[]> seriesRow(Franchise.Links sets, String[] item) {
+        String[] row = sets == null ? null : sets.row();
+        List<String[]> in = row == null ? null : Franchise.forViewer(Franchise.knownTitles(row[1]), Charts.kid);
+        return in != null && hasOther(in, item[3]) ? in : null;
+    }
+
+    /** The series and studios shown as round entries beside the cast. */
+    private static List<String[]> setEntries(Franchise.Links sets, String[] item) {
+        List<String[]> entries = new ArrayList<>();
+        if (sets == null) return entries;
+        String[] row = sets.row();
+        boolean seriesShown = seriesRow(sets, item) != null;
+        for (String[] c : sets.all()) {
+            // A child's profile: only a series whose titles for children are shown, and the studios for children.
+            if (Charts.kid && (Franchise.SERIES.equals(c[0]) ? c != row || !seriesShown : !familyStudio(c[1]))) continue;
+            entries.add(c);
+        }
+        return entries;
+    }
+
+    /** Everything of the series and studios the page would show, in a few words: equal means no redraw is needed. */
+    private static String setsKey(Franchise.Links sets, String[] item) {
+        StringBuilder k = new StringBuilder();
+        for (String[] c : setEntries(sets, item)) k.append(c[1]).append(',');
+        List<String[]> in = seriesRow(sets, item);
+        if (in != null) for (String[] t : in) k.append('|').append(t[3]);
+        return k.toString();
     }
 
     /** True when `titles` has one other than `id`. */
@@ -3495,11 +3575,16 @@ final class Today {
     private void playVideo(final String words, String what) {
         if (status != null) status.setText("Finding " + what + "\u2026");
         final int asked = ++videoAsk;
+        final String[] onTitle = open;
+        final int[] onList = detail;
         Ui.work(() -> {
             final String address = Charts.youtube(words);
             a.runOnUiThread(() -> {
                 showStatus();
                 if (page == null || asked != videoAsk) return;
+                // Not over something started meanwhile ("Play on IPTV", an app) or another page: YouTube used to
+                // open on top of the IPTV film just started, which then stopped.
+                if (!MainActivity.resumed || open != onTitle || detail != onList) return;
                 stayOpen = true;                     // come back to this list after the trailer
                 if (!Charts.openYouTube(a, address)) {
                     stayOpen = false;

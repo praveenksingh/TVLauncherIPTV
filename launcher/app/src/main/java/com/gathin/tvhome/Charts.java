@@ -468,14 +468,17 @@ final class Charts {
         final int gen = generation, picksWere = picksGen;
         Ui.work(() -> {
             final Map<String, List<String[]>> got = new HashMap<>();
+            int ok = 0;
             for (int c = 0; c < COUNTRIES.length; c++) {
                 if (!countryOn(p, c)) continue;
                 try {
                     fetch(a, p, c, got);
+                    ok++;
                 } catch (Exception e) {
-                    Log.w(TAG, "charts failed for " + COUNTRY_IDS[c] + ": " + e);
+                    Log.w(TAG, "charts failed for " + COUNTRY_IDS[c] + ": " + e.getClass().getSimpleName());
                 }
             }
+            final int fetchOk = ok;
             try {
                 if (!kid && Extras.on(p, "x_people")) fromPeople(p, got);
             } catch (Exception e) {
@@ -499,11 +502,14 @@ final class Charts {
                 // anything marked meanwhile.
                 if (picksGen != picksWere) got.remove(PICKS);
                 else if (got.containsKey(PICKS)) got.put(PICKS, unmarked(p, got.get(PICKS)));
-                if (!got.isEmpty()) {
-                    cache.putAll(got);
+                if (!got.isEmpty()) cache.putAll(got);
+                // Only a refresh that brought a country's lists counts as one. The picks and people lists are made
+                // without the catalogue, so they used to stamp a failed refresh as done, and the charts said
+                // "Loading…" for an hour after the network came back. A failed one is tried again in 5 minutes.
+                if (fetchOk > 0) {
                     fetchedAt = System.currentTimeMillis();
                     save(p);
-                }
+                } else fetchedAt = System.currentTimeMillis() - MAX_AGE_MS + 5 * 60_000L;
                 if (a.today != null) a.today.render();
             });
         });

@@ -54,7 +54,8 @@ final class SearchOverlay {
     private EditText box;
     private LinearLayout results;
     private TextView hint;
-    private int asked;
+    /** Counts searches; read by the worker too, so a search overtaken by newer words is skipped. */
+    private volatile int asked;
     /** True while the pane was opened from Watch Next's own search box. */
     private boolean onlyNext;
     /** What matches inside Watch Next: {the title, where it sits there}. Then the rest of the catalogue. */
@@ -133,7 +134,9 @@ final class SearchOverlay {
         results = new LinearLayout(a);
         results.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(results);
-        pane.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+        // The results take only the room left after the box and the help line: with plain wrap-content they took
+        // it all once there were a few, and the help line ("Searching…", what OK does) was squeezed to nothing.
+        pane.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         hint = text("", 12, 0xB3FFFFFF);
         hint.setPadding(px(16), px(6), px(16), px(4));
         pane.addView(hint);
@@ -163,6 +166,10 @@ final class SearchOverlay {
             public void afterTextChanged(Editable s) {
                 // While the words are still coming only Watch Next is asked (it is on the stick); the catalogue waits for a pause.
                 main.removeCallbacksAndMessages(SearchOverlay.this);
+                // New words: the catalogue's answer to the old ones is dropped, and the pane says it is searching
+                // until the new answer comes (it said "Nothing by that name." at every pause in the typing).
+                elsewhere = new ArrayList<>();
+                looking = !onlyNext;
                 main.postAtTime(() -> look(false), SearchOverlay.this, android.os.SystemClock.uptimeMillis() + 200);
                 main.postAtTime(() -> look(true), SearchOverlay.this, android.os.SystemClock.uptimeMillis() + 750);
             }
@@ -266,8 +273,11 @@ final class SearchOverlay {
             return;
         }
         final boolean wide = catalogue && !onlyNext;
-        looking = wide;
+        if (catalogue) looking = wide;           // a quick look at Watch Next alone leaves the catalogue search going
         work.execute(() -> {
+            // Overtaken by newer words while waiting: every pause in D-pad typing queued a search, and each one
+            // waited behind all the older ones (up to 25 s each on a slow network).
+            if (mineAsk != asked) return;
             // Watch Next first: the viewer's own lists, then what its page is showing. All of it is on the stick.
             final List<Object[]> found = new ArrayList<>();
             // Series and studios by name (Dune, Star Wars, Pixar), from the stick: famous ones, followed, opened before.
@@ -307,7 +317,7 @@ final class SearchOverlay {
                 sets = setsFound;
                 draw(words);
             });
-            if (!wide) return;
+            if (!wide || mineAsk != asked) return;
             List<String[]> got = new ArrayList<>();
             try {
                 got = Charts.search(a.prefs(), words);
