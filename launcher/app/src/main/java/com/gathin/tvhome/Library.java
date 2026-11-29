@@ -19,29 +19,50 @@ final class Library {
     static final int WATCHLIST = 1, LIKED = 2, WATCHED = 4, DISLIKED = 8;
 
     /**
+     * The lists read so far, by the settings file they were read from (the one that holds them: see store):
      * id -> {title, year, Tomatometer, id, country, genre codes (comma separated), flags, when watched (ms, 0 if
      * not), when first marked (ms), leading people (names joined by "|"), minutes, IMDb score}. Newest last.
+     * Each profile has its own file, so a caller with another profile's settings (a refresh begun before a
+     * profile switch) gets, and saves to, that profile's lists. Two are kept, the most recently used: an old
+     * background worker reading the profile that was left no longer makes the active one be read again.
      */
-    private static JSONObject all;
+    private static final Map<SharedPreferences, JSONObject> cache = new java.util.LinkedHashMap<SharedPreferences, JSONObject>(4, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<SharedPreferences, JSONObject> eldest) {
+            return size() > 2;
+        }
+    };
     /**
-     * The settings file `all` was read from. Each profile has its own file (one object per file in the app), so a
-     * caller with another profile's settings (a refresh begun before a profile switch) reads that profile's lists
-     * afresh instead of getting, or saving over, the ones in memory.
+     * Profiles that share the main profile's lists: their own settings -> the main profile's settings. Set by
+     * Profiles.prefs, so every caller (whatever settings it was handed) reads and writes the shared lists, while
+     * settings such as "Hide what I've watched" stay the profile's own.
      */
-    private static SharedPreferences allOf;
+    private static final Map<SharedPreferences, SharedPreferences> sharedWith = new java.util.IdentityHashMap<>();
 
     private Library() {
     }
 
     /** Another profile is now active: its lists are read afresh. */
     static synchronized void reset() {
-        all = null;
-        allOf = null;
+        cache.clear();
     }
 
-    private static synchronized JSONObject load(SharedPreferences p) {
-        if (all == null || allOf != p) {
-            allOf = p;
+    /** `own` uses the lists kept in `lists` from now on; null (or the same settings) gives it its own again. */
+    static synchronized void share(SharedPreferences own, SharedPreferences lists) {
+        if (lists == null || lists == own) sharedWith.remove(own);
+        else sharedWith.put(own, lists);
+    }
+
+    /** The settings file that holds the lists for a profile with these settings. */
+    static synchronized SharedPreferences store(SharedPreferences p) {
+        SharedPreferences s = sharedWith.get(p);
+        return s == null ? p : s;
+    }
+
+    private static synchronized JSONObject load(SharedPreferences own) {
+        SharedPreferences p = store(own);
+        JSONObject all = cache.get(p);
+        if (all == null) {
             try {
                 all = new JSONObject(p.getString("library", "{}"));
             } catch (Exception e) {
@@ -60,11 +81,12 @@ final class Library {
                 }
             }
             if (changed) p.edit().putString("library", all.toString()).apply();
+            cache.put(p, all);
         }
         return all;
     }
 
-    /** Every entry as stored: see `all` for the fields. */
+    /** Every entry as stored: see `cache` for the fields. */
     static List<JSONArray> raw(SharedPreferences p) {
         List<JSONArray> out = new ArrayList<>();
         JSONObject lib = load(p);
@@ -97,10 +119,7 @@ final class Library {
         try {
             JSONObject lib = load(p);
             JSONArray was = lib.optJSONArray(item[3]);
-            int before = was == null ? 0 : was.optInt(6), now = before ^ flag;
-            // Liked and disliked cannot both be set: the newer one wins.
-            if (flag == LIKED && (now & LIKED) != 0) now &= ~DISLIKED;
-            if (flag == DISLIKED && (now & DISLIKED) != 0) now &= ~LIKED;
+            int before = was == null ? 0 : was.optInt(6), now = marked(before, flag);
             long at = System.currentTimeMillis();
             long watchedAt = (now & WATCHED) == 0 ? 0 : (before & WATCHED) != 0 && was.optLong(7) > 0 ? was.optLong(7) : at;
             long addedAt = was != null && was.optLong(8) > 0 ? was.optLong(8) : at;
@@ -113,9 +132,20 @@ final class Library {
                 lib.put(item[3], new JSONArray().put(item[0]).put(item[1]).put(item[2]).put(item[3]).put(item[4])
                         .put(genres).put(now).put(watchedAt).put(addedAt).put(people).put(minutes).put(imdb));
             }
-            p.edit().putString("library", lib.toString()).apply();
+            store(p).edit().putString("library", lib.toString()).apply();
         } catch (Exception ignored) {
         }
+    }
+
+    /**
+     * The flags after switching `flag` on or off. Liked and disliked cannot both be set: the newer one wins. A
+     * title liked or disliked has been seen, so it is marked watched too; taking the like away keeps it watched.
+     */
+    static int marked(int before, int flag) {
+        int now = before ^ flag;
+        if (flag == LIKED && (now & LIKED) != 0) now = (now & ~DISLIKED) | WATCHED;
+        if (flag == DISLIKED && (now & DISLIKED) != 0) now = (now & ~LIKED) | WATCHED;
+        return now;
     }
 
     /** Whether "Hide what I've watched" is on: watched titles leave the recommendation and chart grids. */
