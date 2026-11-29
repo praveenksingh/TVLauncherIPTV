@@ -870,7 +870,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     /**
-     * A small glass capsule above the dock's left end, "‹ Encore" in the page's own colours, while the first app is
+     * A small glass capsule halfway down the left edge, "‹ Encore" in the page's own colours, while the first app is
      * selected: Left goes there from that app. It fades in with one gentle nudge to the left, once per visit.
      */
     private TextView wayHint;
@@ -879,7 +879,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private void placeWayHint(boolean onFirst, Rect first, int padX) {
         android.content.SharedPreferences p = prefs();
         boolean movies = !lite(p) && Today.moviesOn(p), news = !lite(p) && !movies && Today.enabled(p);
-        boolean show = onFirst && (movies || news) && !editMode && !quietNow && (today == null || !today.isOpen());
+        // Always there on the home screen, quietly, at the middle of the left edge; brighter while the first app is
+        // selected, since Left from there opens the page.
+        boolean show = (movies || news) && !editMode && !quietNow && (today == null || !today.isOpen())
+                && (sheet == null || !sheet.isOpen()) && (search == null || !search.isOpen());
         if (wayHint == null) {
             if (!show) return;
             wayHint = new TextView(this);
@@ -897,7 +900,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             wayHint.setFocusable(false);
             root.addView(wayHint, new FrameLayout.LayoutParams(-2, -2));
         }
-        if (!show) wayNudged = false;
+        if (!show || !onFirst) wayNudged = false;
         if (show) {
             String name = movies ? Today.NAME_MOVIES : Today.NAME_NEWS;
             // White words that read on any wallpaper; the chevron alone in the page's colour (Encore warm, Prelude cool).
@@ -906,10 +909,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             wayHint.setText(words);
             wayHint.setTextColor(0xF2FFFFFF);
             wayHint.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-            // Just above the left end of the dock's glass, lined up with its edge. Placed by margins: its own
-            // translation is kept for the nudge, which would otherwise undo the placing.
-            int x = (int) Math.max(24 * density, first.left - padX + grid.getTranslationX());
-            int y = (int) (first.top - 13 * density - 10 * density - wayHint.getMeasuredHeight());
+            // Halfway down the left edge, inside the TV's safe margin. Placed by margins: its own translation is kept
+            // for the nudge, which would otherwise undo the placing.
+            int x = (int) (32 * density);
+            int y = (root.getHeight() - wayHint.getMeasuredHeight()) / 2;
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) wayHint.getLayoutParams();
             if (lp.leftMargin != x || lp.topMargin != y || lp.gravity != (android.view.Gravity.TOP | android.view.Gravity.START)) {
                 lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
@@ -918,15 +921,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 wayHint.setLayoutParams(lp);
             }
         }
-        float to = show ? 1f : 0f;
+        float to = !show ? 0f : onFirst ? 1f : 0.8f;
         if (wayHint.getAlpha() == to) return;
         wayHint.animate().cancel();
-        if (show && !wayNudged) {
+        if (show && onFirst && !wayNudged) {
             wayNudged = true;
             wayHint.setTranslationX(6 * density);
-            wayHint.animate().alpha(1f).translationX(0f).setDuration(420)
+            wayHint.animate().alpha(to).translationX(0f).setDuration(420)
                     .setInterpolator(new DecelerateInterpolator(2f)).withEndAction(() -> {
-                        if (wayHint == null || wayHint.getAlpha() < 1f) return;
+                        if (wayHint == null) return;
                         // One soft nudge towards the page: the way to go, said without words.
                         wayHint.animate().translationX(-5 * density).setDuration(260).setInterpolator(new DecelerateInterpolator())
                                 .withEndAction(() -> wayHint.animate().translationX(0f).setDuration(320).start()).start();
