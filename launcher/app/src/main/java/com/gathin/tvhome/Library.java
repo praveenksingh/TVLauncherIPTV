@@ -21,7 +21,8 @@ final class Library {
     /**
      * The lists read so far, by the settings file they were read from (the one that holds them: see store):
      * id -> {title, year, Tomatometer, id, country, genre codes (comma separated), flags, when watched (ms, 0 if
-     * not), when first marked (ms), leading people (names joined by "|"), minutes, IMDb score}. Newest last.
+     * not), when first marked (ms), leading people (names joined by "|"), minutes, IMDb score, when each list
+     * mark was put on (by flag: see markTimes)}. Newest last.
      * Each profile has its own file, so a caller with another profile's settings (a refresh begun before a
      * profile switch) gets, and saves to, that profile's lists. Two are kept, the most recently used: an old
      * background worker reading the profile that was left no longer makes the active one be read again.
@@ -115,8 +116,8 @@ final class Library {
     /**
      * As above, also keeping what the year in review draws on: the title's leading people (names joined by
      * "|") and its length in minutes, when known. What an earlier mark recorded is kept if this one knows less.
-     * A title already in the lists keeps its place (the Watchlist is in the order titles were added, and a mark
-     * on the 5th title no longer moves it to the front). A mark that knows no genres (Menu on a picture, IPTV)
+     * Each list is in the order of its own marks (see list): a title liked months after it was watched is first
+     * in Liked and stays where it was in Watched. A mark that knows no genres (Menu on a picture, IPTV)
      * takes them from the title's details when they are known, else looks them up in the background (fill).
      */
     static synchronized void toggle(SharedPreferences p, String[] item, String genres, int flag, String people, int minutes) {
@@ -128,7 +129,7 @@ final class Library {
             if (was == null) {
                 // Taken off every list a moment ago and marked again (an undo): it comes back as it was.
                 Object[] d = dropped.remove(key);
-                if (d != null) {
+                if (d != null && at(d) > System.currentTimeMillis() - UNDO_MS) {
                     was = (JSONArray) d[0];
                     place = (Integer) d[1];
                 }
@@ -150,13 +151,14 @@ final class Library {
             }
             String imdb = item.length > 5 && item[5] != null && !item[5].isEmpty() ? item[5] : was == null ? "" : was.optString(11);
             if (now == 0) {
-                if (lib.has(item[3])) dropped.put(key, new Object[]{was, keys(lib).indexOf(item[3])});
+                if (lib.has(item[3])) dropped.put(key, new Object[]{was, keys(lib).indexOf(item[3]), System.currentTimeMillis()});
                 lib.remove(item[3]);
             } else {
                 JSONArray entry = new JSONArray().put(item[0]).put(item[1]).put(item[2]).put(item[3]).put(item[4])
-                        .put(genres).put(now).put(watchedAt).put(addedAt).put(people).put(minutes).put(imdb);
+                        .put(genres).put(now).put(watchedAt).put(addedAt).put(people).put(minutes).put(imdb)
+                        .put(markTimes(was, now, at));
                 if (place >= 0) putAt(lib, item[3], entry, place);
-                else lib.put(item[3], entry);    // an entry already there keeps its place; a new one goes last
+                else lib.put(item[3], entry);    // stored where it was (a new one last); each list sorts by its mark
             }
             store(p).edit().putString("library", lib.toString()).apply();
             if (now != 0 && genres.isEmpty()) lookUp(p, item);
@@ -164,9 +166,44 @@ final class Library {
         }
     }
 
+    /** The four list marks, each with its own time in an entry (see markTimes). */
+    private static final int[] MARKS = {WATCHLIST, LIKED, WATCHED, DISLIKED};
+
     /**
-     * Entries taken off every list lately (all their marks off), by settings file and id: {entry, its place}. A few
-     * only, for the run: an undo on the dimmed card puts the title back with its genres, people and dates.
+     * When each mark in `now` was put on: kept from `was` for a mark it already had (0 there means "before marks
+     * were timed": such a title keeps the old order, see list), the time `at` for a mark new now.
+     */
+    private static JSONObject markTimes(JSONArray was, int now, long at) throws Exception {
+        int had = was == null ? 0 : was.optInt(6);
+        JSONObject old = was == null ? null : was.optJSONObject(12), out = new JSONObject();
+        for (int f : MARKS) {
+            if ((now & f) == 0) continue;
+            out.put(String.valueOf(f), (had & f) == 0 ? at : old == null ? 0L : old.optLong(String.valueOf(f)));
+        }
+        return out;
+    }
+
+    /** The latest time any of `flag`'s marks was put on in entry `t`, or 0 when none was timed. */
+    private static long markedAt(JSONArray t, int flag) {
+        JSONObject times = t.optJSONObject(12);
+        long out = 0;
+        if (times != null) for (int f : MARKS) if ((flag & f) != 0 && (t.optInt(6) & f) != 0) out = Math.max(out, times.optLong(String.valueOf(f)));
+        return out;
+    }
+
+    /**
+     * How long a title taken off every list can come back as it was (an undo on its dimmed card): a title
+     * removed on purpose and marked again later is a fresh mark, first in its list with today's date.
+     */
+    static final long UNDO_MS = 60_000L;
+
+    private static long at(Object[] d) {
+        return d.length > 2 ? (Long) d[2] : 0L;
+    }
+
+    /**
+     * Entries taken off every list lately (all their marks off), by settings file and id: {entry, its place, when}.
+     * A few only, for UNDO_MS: an undo on the dimmed card puts the title back with its genres, people and dates.
      */
     private static final Map<String, Object[]> dropped = new java.util.LinkedHashMap<String, Object[]>(16, 0.75f, true) {
         @Override
@@ -275,15 +312,33 @@ final class Library {
         return out;
     }
 
-    /** Titles carrying a flag, newest first, as list items {title, year, Tomatometer, id, country}. */
+    /**
+     * Titles carrying a flag, the one most lately put on this list first (see newestFirst), as list items
+     * {title, year, Tomatometer, id, country}.
+     */
     static List<String[]> list(SharedPreferences p, int flag) {
-        List<String[]> out = new ArrayList<>();
+        List<String[]> stored = new ArrayList<>();
+        List<Long> times = new ArrayList<>();
         JSONObject lib = load(p);
         for (java.util.Iterator<String> it = lib.keys(); it.hasNext(); ) {
             JSONArray t = lib.optJSONArray(it.next());
             if (t == null || (t.optInt(6) & flag) == 0) continue;
-            out.add(0, new String[]{t.optString(0), t.optString(1), t.optString(2), t.optString(3), t.optString(4)});
+            stored.add(new String[]{t.optString(0), t.optString(1), t.optString(2), t.optString(3), t.optString(4)});
+            times.add(markedAt(t, flag));
         }
+        List<String[]> out = new ArrayList<>();
+        for (int i : newestFirst(times)) out.add(stored.get(i));
+        return out;
+    }
+
+    /**
+     * The order a list is shown in, as indexes into its entries as stored (oldest first): by when each was put on
+     * this list, newest first; entries marked before marks were timed (time 0) after them, newest stored first.
+     */
+    static List<Integer> newestFirst(List<Long> markedAt) {
+        List<Integer> out = new ArrayList<>();
+        for (int i = markedAt.size() - 1; i >= 0; i--) out.add(i);
+        java.util.Collections.sort(out, (x, y) -> Long.compare(markedAt.get(y), markedAt.get(x)));   // stable
         return out;
     }
 

@@ -651,6 +651,9 @@ final class Today {
     private String placeKey;
 
     private void keepPlace() {
+        // Encore is being left: recommendations kept back while it was open go in now (see Charts.release). Its
+        // own dimmed cards still hold their places if it is opened again soon (markedHere).
+        if (mode == MOVIES) Charts.release(a.prefs());
         View f = page.findFocus();
         kept.put(mode, new Object[]{System.currentTimeMillis(), Profiles.current(a)[0], items.indexOf(f), keyOf(f), scroll.getScrollY(), saveState()});
     }
