@@ -73,12 +73,19 @@ final class UiAudit {
         selectable = 0;
         pictures.clear();
         buttons.clear();
+        long t0 = System.nanoTime();
+        // It runs on the main thread, so it must stay short on any page: past the limit the walk stops and says so.
+        // (It used to compare every text with every text, each time climbing both up to the window: on Prelude's
+        // news page that froze the screen and never finished.)
+        deadline = t0 + LIMIT_NS;
         walk(root, root, 1f, found, texts, sp);
+        if (System.nanoTime() > deadline) found.add("CHECK STOPPED EARLY  (the page is too big to look over in time)");
         overPictures(root, found);
         overlaps(texts, found);
         // A screen with things to select and the selector on none of them: the remote would seem dead.
         if (selectable > 0 && root.hasWindowFocus() && root.findFocus() == null) found.add("NOTHING IS SELECTED  (" + selectable + " things could be)");
-        Log.i(TAG, "== " + where + ": " + found.size() + " finding" + (found.size() == 1 ? "" : "s"));
+        Log.i(TAG, "== " + where + ": " + found.size() + " finding" + (found.size() == 1 ? "" : "s")
+                + "  (" + (System.nanoTime() - t0) / 1_000_000 + " ms)");
         int n = 0;
         for (String f : found) {
             if (n++ >= 60) break;
@@ -88,6 +95,9 @@ final class UiAudit {
     }
 
     private static int selectable;
+    /** How long the walk over the views may take, and when it must stop. */
+    private static final long LIMIT_NS = 600_000_000L;
+    private static long deadline;
     private static final List<View> pictures = new ArrayList<>(), buttons = new ArrayList<>();
 
     /**
@@ -155,20 +165,30 @@ final class UiAudit {
     /** A selectable thing lying over a picture it is no part of (a row that slid under a poster, say). */
     private static void overPictures(View root, Set<String> found) {
         long screen = (long) root.getWidth() * root.getHeight();
-        Rect a = new Rect(), b = new Rect();
+        // Each box and pane is read once; the costly checks (climbing the views) only for boxes that overlap.
+        List<Rect> pics = new ArrayList<>();
+        List<String> picPane = new ArrayList<>();
+        for (View p : pictures) {
+            Rect b = new Rect();
+            boolean on = p.getGlobalVisibleRect(b) && (long) b.width() * b.height() <= screen * 0.4;   // a wallpaper lies under everything
+            pics.add(on ? b : null);
+            picPane.add(on ? pane(p) : "");
+        }
+        Rect a = new Rect();
         for (View f : buttons) {
             if (!f.getGlobalVisibleRect(a)) continue;
             String fp = pane(f);
-            for (View p : pictures) {
-                if (!fp.isEmpty() && !fp.equals(pane(p))) continue;      // a pane over the home screen: the picture is behind it
-                if (p == f || inside(p, f) || inside(f, p) || !p.getGlobalVisibleRect(b) || covered(f, p)) continue;
-                if ((long) b.width() * b.height() > screen * 0.4) continue;            // a wallpaper lies under everything
-                if (f.getParent() == p.getParent() && f.getParent() instanceof android.widget.FrameLayout) continue;   // stacked on purpose
+            for (int i = 0; i < pictures.size(); i++) {
+                Rect b = pics.get(i);
+                if (b == null) continue;
                 int w = Math.min(a.right, b.right) - Math.max(a.left, b.left), h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-                if (w > 6 && h > 6 && (long) w * h > (long) a.width() * a.height() * 0.15) {
-                    found.add("BUTTON OVER A PICTURE  " + name(f));
-                    break;
-                }
+                if (w <= 6 || h <= 6 || (long) w * h <= (long) a.width() * a.height() * 0.15) continue;
+                View p = pictures.get(i);
+                if (!fp.isEmpty() && !fp.equals(picPane.get(i))) continue;      // a pane over the home screen: the picture is behind it
+                if (p == f || inside(p, f) || inside(f, p) || covered(f, p)) continue;
+                if (f.getParent() == p.getParent() && f.getParent() instanceof android.widget.FrameLayout) continue;   // stacked on purpose
+                found.add("BUTTON OVER A PICTURE  " + name(f));
+                break;
             }
         }
     }
@@ -195,7 +215,7 @@ final class UiAudit {
     }
 
     private static void walk(View root, View v, float alpha, Set<String> found, List<TextView> texts, float sp) {
-        if (v.getVisibility() != View.VISIBLE) return;
+        if (v.getVisibility() != View.VISIBLE || System.nanoTime() > deadline) return;
         alpha *= v.getAlpha();
         if (alpha < 0.1f || v.getWidth() == 0 || v.getHeight() == 0) return;
         Rect seen = new Rect();
@@ -345,48 +365,63 @@ final class UiAudit {
 
     /** Two pieces of text lying on each other. Text stacked on purpose inside one frame is left alone. */
     private static void overlaps(List<TextView> texts, Set<String> found) {
-        List<Rect> where = new ArrayList<>();
-        for (TextView t : texts) {
-            Rect r = new Rect();
-            t.getGlobalVisibleRect(r);
-            r.left += t.getTotalPaddingLeft();
-            r.right -= t.getTotalPaddingRight();
-            r.top += t.getTotalPaddingTop();
-            r.bottom -= t.getTotalPaddingBottom();
-            // The words may be narrower than their box: only the part they cover counts.
-            Layout l = t.getLayout();
-            float widest = 0;
-            for (int i = 0; i < l.getLineCount(); i++) widest = Math.max(widest, l.getLineWidth(i));
-            if (widest < r.width()) {
-                int g = t.getGravity() & android.view.Gravity.HORIZONTAL_GRAVITY_MASK;
-                if (g == android.view.Gravity.CENTER_HORIZONTAL) {
-                    int mid = r.centerX();
-                    r.left = mid - (int) (widest / 2);
-                    r.right = mid + (int) (widest / 2);
-                } else if (g == android.view.Gravity.RIGHT || (t.getGravity() & android.view.Gravity.END) == android.view.Gravity.END) {
-                    r.left = r.right - (int) widest;
-                } else {
-                    r.right = r.left + (int) widest;
-                }
-            }
-            where.add(r);
-        }
-        int n = 0;
-        for (int i = 0; i < texts.size() && n < 12; i++) {
-            for (int k = i + 1; k < texts.size() && n < 12; k++) {
-                if (texts.get(i).getParent() == texts.get(k).getParent() && texts.get(i).getParent() instanceof android.widget.FrameLayout) continue;
-                if (covered(texts.get(i), texts.get(k))) continue;
-                Rect a = where.get(i), b = where.get(k);
+        final int n = texts.size();
+        final Rect[] where = new Rect[n];
+        for (int i = 0; i < n; i++) where[i] = inkBox(texts.get(i));
+        // Sorted by their tops: a text can only share a line with the ones that start above its bottom, so each is
+        // compared with its few neighbours, not with every other text on the page.
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        java.util.Arrays.sort(order, (x, y) -> Integer.compare(where[x].top, where[y].top));
+        int hits = 0;
+        for (int oi = 0; oi < n && hits < 12; oi++) {
+            Rect a = where[order[oi]];
+            if (a.isEmpty()) continue;
+            for (int ok = oi + 1; ok < n && hits < 12; ok++) {
+                Rect b = where[order[ok]];
+                if (b.top >= a.bottom) break;                 // this one and all after it start below a's last line
+                if (b.isEmpty()) continue;
                 int w = Math.min(a.right, b.right) - Math.max(a.left, b.left), h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-                if (w > 8 && h > 8) {
-                    found.add("TEXT OVER TEXT  " + name(texts.get(i)) + "  and  " + name(texts.get(k)));
-                    n++;
-                } else if (w <= 0 && w > -5 && h > 0.6f * Math.min(a.height(), b.height())) {
-                    // On one line with no air between them: they read as one word.
-                    found.add("TEXT TOUCHING TEXT  " + name(texts.get(i)) + "  and  " + name(texts.get(k)));
-                    n++;
-                }
+                boolean over = w > 8 && h > 8;
+                // On one line with no air between them: they read as one word.
+                boolean touching = !over && w <= 0 && w > -5 && h > 0.6f * Math.min(a.height(), b.height());
+                if (!over && !touching) continue;
+                int i = Math.min(order[oi], order[ok]), k = Math.max(order[oi], order[ok]);
+                TextView ti = texts.get(i), tk = texts.get(k);
+                if (ti.getParent() == tk.getParent() && ti.getParent() instanceof android.widget.FrameLayout) continue;
+                if (covered(ti, tk)) continue;
+                found.add((over ? "TEXT OVER TEXT  " : "TEXT TOUCHING TEXT  ") + name(ti) + "  and  " + name(tk));
+                hits++;
             }
         }
+    }
+
+    /**
+     * Where a text's words are actually drawn, in window coordinates and inside what is visible of it: from its
+     * first letter (spaces in front are air, not words: "Obsession" and "  ✓ ♥" do not touch) to the end of its
+     * longest line, its lines' height. Empty when nothing of it shows.
+     */
+    private static Rect inkBox(TextView t) {
+        Rect seen = new Rect();
+        if (!t.getGlobalVisibleRect(seen)) return new Rect();
+        Layout l = t.getLayout();
+        CharSequence s = t.getText();
+        int[] at = new int[2];
+        t.getLocationInWindow(at);
+        int x0 = at[0] + t.getTotalPaddingLeft(), y0 = at[1] + t.getTotalPaddingTop();
+        int room = t.getWidth() - t.getTotalPaddingLeft() - t.getTotalPaddingRight();
+        int lines = l.getLineCount();
+        float left = Float.MAX_VALUE, right = 0;
+        for (int i = 0; i < lines; i++) {
+            int j = l.getLineStart(i), end = l.getLineEnd(i);
+            while (j < end && j < s.length() && Character.isWhitespace(s.charAt(j))) j++;
+            if (j >= end || j >= s.length()) continue;                 // a line of spaces only
+            left = Math.min(left, l.getPrimaryHorizontal(j));
+            right = Math.max(right, Math.min(l.getLineRight(i), room));
+        }
+        if (left >= right) return new Rect();
+        int bottom = Math.min(l.getLineBottom(lines - 1), t.getHeight() - t.getTotalPaddingTop() - t.getTotalPaddingBottom());
+        Rect r = new Rect(x0 + (int) left, y0 + l.getLineTop(0), x0 + (int) Math.ceil(right), y0 + bottom);
+        return r.intersect(seen) ? r : new Rect();
     }
 }

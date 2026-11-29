@@ -221,8 +221,14 @@ final class Ui {
     /**
      * Background jobs (lookups, pictures, lists) run on a small set of reused, low-priority threads instead of a
      * new thread each time: fewer threads alive at once on this stick, and none competing with the screen.
+     * At most WORKERS at once (the pool had no limit: a news page started two dozen picture jobs together on a
+     * 4-core stick with 1.5 GB); the rest wait their turn in order. Eight, not four: a few jobs run long (the
+     * IPTV score filler, a schedule download), and the pictures must not wait behind them. Idle threads end
+     * after half a minute.
      */
-    private static final java.util.concurrent.ExecutorService WORK = java.util.concurrent.Executors.newCachedThreadPool(r -> {
+    static final int WORKERS = 8;
+    private static final java.util.concurrent.ThreadPoolExecutor WORK = new java.util.concurrent.ThreadPoolExecutor(
+            WORKERS, WORKERS, 30, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<Runnable>(), r -> {
         Thread t = new Thread(() -> {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
             r.run();
@@ -230,6 +236,10 @@ final class Ui {
         t.setDaemon(true);
         return t;
     });
+
+    static {
+        WORK.allowCoreThreadTimeOut(true);
+    }
 
     static void work(Runnable job) {
         WORK.execute(job);
