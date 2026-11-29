@@ -1476,7 +1476,9 @@ final class Today {
         for (int i = 0; i < w.length; i++) {
             String x = w[i];
             if (i > 0) out.append(' ');
-            if (keep.contains(x.toUpperCase(Locale.US)) && x.equals(x.toUpperCase(Locale.US))) out.append(x.equals("IMDB") ? "IMDb" : x);
+            // "IMDb" is written mixed-case in the list names: match the kept words whatever their case
+            if (x.equalsIgnoreCase("IMDb")) out.append("IMDb");
+            else if (keep.contains(x.toUpperCase(Locale.US)) && x.equals(x.toUpperCase(Locale.US))) out.append(x);
             else if (x.isEmpty()) continue;
             else if (i > 0 && small.contains(x.toLowerCase(Locale.US))) out.append(x.toLowerCase(Locale.US));
             else out.append(Character.toUpperCase(x.charAt(0))).append(x.substring(1).toLowerCase(Locale.US));
