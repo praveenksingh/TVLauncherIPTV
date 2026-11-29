@@ -457,13 +457,17 @@ final class Sheet {
 
         LinearLayout profiles = card(body, "PROFILES");
         if (!Profiles.kid(a)) profileRows(profiles, this::extrasPage);     // a child's profile cannot change profiles
+        // The pad comes back to this page when done, and Back on it does too (it used to drop to the home screen).
         setting(profiles, "Kids lock", "A PIN to leave a child's profile", Profiles.pin(a).isEmpty() ? "Off" : "On", row -> {
-            dismissNow();
-            if (Profiles.pin(a).isEmpty()) a.picker.choosePin(() -> a.notice("Kids lock is on"));
-            else a.picker.askPin(() -> {
+            if (Profiles.pin(a).isEmpty()) viaPad((done, back) -> a.picker.choosePin(() -> {
+                a.notice("Kids lock is on");
+                done.run();
+            }, back), this::extrasPage);
+            else viaPad((done, back) -> a.picker.askPin(() -> {
                 Profiles.setPin(a, "");
                 a.notice("Kids lock is off");
-            });
+                done.run();
+            }, back), this::extrasPage);
         });
         switches(profiles, p, "profiles");
 
@@ -550,13 +554,15 @@ final class Sheet {
         final LinearLayout body = scrollBody();
         LinearLayout card = card(body, "PROFILE");
         View first = setting(card, "Name", "Shown on Who's watching? and the home screen", p[1],
-                row -> askText("Rename " + p[1], "A new name", here, name -> {
+                row -> askName("Rename " + p[1], p[1], id, "Save", here, name -> {
                     Profiles.rename(a, id, name);
+                    if (Profiles.still(a, id)) a.showWho();       // the top bar's face and greeting say the new name
                     here.run();
                 }));
         setting(card, "Picture", "A photo, or the first letter on a colour", Profiles.pictureName(p[3]),
-                row -> picturePage("Picture for " + p[1], p[1], p[3], here, pic -> {
+                row -> picturePage("Picture for " + p[1], p[1], p[3], p[3], here, pic -> {
                     Profiles.setPicture(a, id, pic);
+                    if (Profiles.still(a, id)) a.showWho();
                     here.run();
                 }));
         boolean locked = !Profiles.pinOf(a, id).isEmpty();
@@ -634,21 +640,26 @@ final class Sheet {
         focus(no);
     }
 
-    /** A new profile: its name first, then its picture, then whether it is a child's. */
+    /**
+     * A new profile: its name first, then its picture, then whether it is a child's. Back on the name page drops
+     * the whole add and returns to `from`; Back on a later step goes one step back, keeping what was chosen.
+     */
     void addProfile(final Runnable from) {
+        addProfile(from, "");
+    }
+
+    private void addProfile(final Runnable from, String typed) {
         if (Profiles.kid(a) || !Profiles.canAdd(Profiles.all(a))) {
+            if (!Profiles.kid(a)) a.notice("There are already " + Profiles.MAX + " profiles, the most there can be");
             from.run();
             return;
         }
-        askText("Add profile", "Their name", from, typed -> {
-            final String name = Profiles.cleanName(typed);
-            if (name.isEmpty()) return;
-            addPicture(name, from);
-        });
+        askName("Add profile", typed, null, "Next", from, name -> addPicture(name, from));
     }
 
     private void addPicture(final String name, final Runnable from) {
-        picturePage("Picture for " + name, name, "", () -> addProfile(from), pic -> addKind(name, pic, from));
+        picturePage("Picture for " + name, name, "", Profiles.freeColour(Profiles.all(a)), () -> addProfile(from, name),
+                pic -> addKind(name, pic, from));
     }
 
     private void addKind(final String name, final String pic, final Runnable from) {
@@ -663,11 +674,15 @@ final class Sheet {
 
     private void made(String name, String pic, boolean child, Runnable from) {
         if (Profiles.add(a, name, pic, child) != null) a.notice(name + " added");
+        else a.notice(name + " was not added: the name is taken, or there are " + Profiles.MAX + " profiles");
         from.run();
     }
 
-    /** The pictures a profile can have: the photos, then coloured initials. The current one is ticked. */
-    private void picturePage(String heading, String name, String current, Runnable from,
+    /**
+     * The pictures a profile can have: the photos, then coloured initials. The current one is ticked and
+     * selected; with none (a new profile) `suggest` is selected.
+     */
+    private void picturePage(String heading, String name, String current, String suggest, Runnable from,
                              final java.util.function.Consumer<String> pick) {
         start(from);
         title(heading);
@@ -679,7 +694,7 @@ final class Sheet {
             View face = Profiles.face(a, new String[]{"", name, "0", pic}, 13);
             face.setLayoutParams(new LinearLayout.LayoutParams(px(28), px(28)));
             View o = iconOption(body, face, Profiles.pictureName(pic), pic.equals(current), Ui.GREEN, () -> pick.accept(pic));
-            if (f == null || pic.equals(current)) f = o;
+            if (f == null || pic.equals(suggest)) f = o;
         }
         focus(f);
     }
@@ -1531,6 +1546,99 @@ final class Sheet {
                     (android.view.inputmethod.InputMethodManager) a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.showSoftInput(box, 0);
         }, 450);
+    }
+
+    /**
+     * A page for typing a profile's name: the box (holding `current`, the cursor after it), then `go` ("Save" or
+     * "Next") and Cancel below it. Back closes the keyboard first, then leaves for `from` with nothing changed,
+     * as Cancel does. A blank name is never kept: renaming (`current` not empty) then keeps the old name, adding
+     * says to type one and stays. A name another profile has (other than `id`'s own) is refused the same way.
+     */
+    void askName(String heading, final String current, final String id, String go, final Runnable from,
+                 final java.util.function.Consumer<String> done) {
+        start(from);
+        title(heading);
+        final int gen = pageGen;
+        final EditText box = new EditText(a);
+        box.setHint("Their name");
+        box.setHintTextColor(0x99FFFFFF);
+        box.setTextColor(0xFFFFFFFF);
+        box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.setSingleLine(true);
+        box.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(Profiles.NAME_MAX)});
+        box.setImeOptions("Next".equals(go) ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+                : android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        box.setText(current);
+        box.setSelection(box.length());               // typing goes on after the name, not before it
+        box.setPadding(px(18), 0, px(16), 0);
+        box.setBackground(Frost.glass(box, -1, false, Ui.CYAN));
+        box.setOnFocusChangeListener((v, f) -> {
+            box.setBackground(Frost.glass(box, -1, f, Ui.CYAN));
+            box.setTextColor(f ? 0xFF16161C : 0xFFFFFFFF);
+            box.setHintTextColor(f ? 0x8C16161C : 0x99FFFFFF);
+        });
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, px(42));
+        sl.topMargin = px(10);
+        rows.addView(box, sl);
+        final TextView note = blurb("Type, or hold the microphone button on the remote and say it. Back puts the "
+                + "keyboard away; then Down reaches " + go + " and Cancel.");
+        final Runnable leave = () -> {
+            hideKeyboard(box);
+            leaving = true;                           // as Back does: this page is forgotten, not remembered
+            try {
+                from.run();
+            } finally {
+                leaving = false;
+            }
+        };
+        final Runnable submit = () -> {
+            if (pageGen != gen) return;               // the keyboard can report its button twice: once is enough
+            String typed = box.getText().toString();
+            String problem = Profiles.nameProblem(Profiles.all(a), typed, id);
+            if (problem != null && Profiles.cleanName(typed).isEmpty() && !current.isEmpty()) {
+                leave.run();                          // renaming to nothing: the old name stays
+            } else if (problem != null) {
+                note.setText(problem);                // stays on this page, the box still selected
+                box.requestFocus();
+            } else if (Profiles.cleanName(typed).equals(current)) {
+                leave.run();                          // nothing changed
+            } else {
+                hideKeyboard(box);
+                done.accept(Profiles.cleanName(typed));
+            }
+        };
+        box.setOnEditorActionListener((v, action, e) -> {
+            if (e == null || e.getAction() == KeyEvent.ACTION_DOWN) submit.run();
+            return true;
+        });
+        // With the keyboard down the box takes Back itself, so it always leaves (and never waits on the keyboard).
+        box.setOnKeyListener((v, key, e) -> {
+            if (key != KeyEvent.KEYCODE_BACK) return false;
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) leave.run();
+            return true;
+        });
+        option(rows, go, false, Ui.GREEN, submit);
+        option(rows, "Cancel", false, Ui.GREEN, leave);
+        places.remove(pageKey());                     // always opens on the box, even after leaving from a button
+        focus(box);
+        // The keyboard comes up by itself, so the remote's microphone button can dictate straight away. Not when
+        // the page has gone, or the selector has already been moved down to the buttons.
+        box.postDelayed(() -> {
+            if (panel == null || !box.isAttachedToWindow() || pageGen != gen) return;
+            View f = rows.findFocus();
+            if (f != null && f != box) return;
+            box.requestFocus();
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(box, 0);
+        }, 450);
+    }
+
+    /** Puts the on-screen keyboard away, so it does not stay up over the page that comes next. */
+    private void hideKeyboard(View box) {
+        android.view.inputmethod.InputMethodManager imm =
+                (android.view.inputmethod.InputMethodManager) a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(box.getWindowToken(), 0);
     }
 
     private void locationPage(Runnable from, List<Weather.Place> results) {
