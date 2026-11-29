@@ -92,6 +92,14 @@ final class IptvStore {
         return "Play";
     }
 
+    /**
+     * Whether mark `flag` is already on in `flags`. The quick menu offered to add it (the title was not known as
+     * marked there), so finding it on means saying so rather than switching it off.
+     */
+    static boolean alreadyOn(int flags, int flag) {
+        return (flags & flag) != 0;
+    }
+
     /** A mark's notice (Today.markNotice), plus when marking it watched also took it out of Continue Watching. */
     static String markNotice(int flag, int before, int after, boolean leftContinue) {
         return Today.markNotice(flag, before, after) + (leftContinue ? "  ·  removed from Continue Watching" : "");
