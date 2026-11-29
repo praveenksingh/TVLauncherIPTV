@@ -363,23 +363,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         int ring = (int) (3 * density);
         who.setPadding(ring, ring, ring, ring);
         String[] me = Profiles.current(this);
-        int pic = me[3].isEmpty() ? 0 : getResources().getIdentifier(me[3], "drawable", getPackageName());
-        View face;
-        if (pic != 0) {
-            ImageView img = new ImageView(this);
-            img.setImageResource(pic);
-            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            face = img;
-        } else {
-            TextView letter = new TextView(this);
-            letter.setText(me[1].substring(0, 1));
-            letter.setTextColor(0xFFFFFFFF);
-            letter.setGravity(Gravity.CENTER);
-            letter.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16);
-            letter.setBackgroundColor(0xFF5E5CE6);
-            face = letter;
-        }
-        Kit.oval(face);
+        View face = Profiles.face(this, me, 16);          // the same photo or coloured initials as on "Who's watching?"
         FrameLayout.LayoutParams faceAt = new FrameLayout.LayoutParams(-1, -1);
         int inset = (int) (3.5f * density);          // inside the ring, so the ring is never drawn over
         faceAt.setMargins(inset, inset, inset, inset);
