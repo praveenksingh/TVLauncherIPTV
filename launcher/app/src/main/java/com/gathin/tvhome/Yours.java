@@ -42,8 +42,8 @@ final class Yours {
 
     private static final String TAG = "Yours";
 
-    /** The page codes Today's openDetail takes ({code, part}). -7, -8 and -9 are the old ones, kept for the hooks. */
-    static final int YOU = -10, TASTE = -7, YEAR = -8, SHARE = -9;
+    /** The page codes Today's openDetail takes ({code, part}): the codes these pages always had, kept for the hooks. */
+    static final int YOU = -12, TASTE = -7, YEAR = -8, SHARE = -9;
     /** TASTE's part that opens the badges instead. */
     static final int BADGES_PART = 1;
 
@@ -62,6 +62,9 @@ final class Yours {
 
         /** Today's small capsule (selectable already); the tag is an int[] page code or a Runnable. */
         View pill(String label, Object tag);
+
+        /** Today's larger tile: a name and a quiet second line (selectable already). */
+        View tile(String name, String sub, Object tag);
 
         /** Today's larger capsule button (selectable already). */
         View button(String label, boolean on, Runnable press);
@@ -384,13 +387,14 @@ final class Yours {
         // The lists, one press each.
         LinearLayout lists = new LinearLayout(a);
         lists.setPadding(px(a, 2), px(a, 14), 0, 0);
+        lists.setClipChildren(false);
         int[] flags = {Library.WATCHLIST, Library.LIKED, Library.WATCHED, Library.DISLIKED};
         int[] counts = {d.watchlist, d.liked, d.watched, d.disliked};
         String[] names = {"Watchlist", "Liked", "Watched", "Disliked"};
         View first = null;
         for (int i = 0; i < 4; i++) {
             if (d.kid && flags[i] == Library.DISLIKED) continue;
-            View p = h.pill(names[i] + "  " + counts[i], new int[]{-1, flags[i]});
+            View p = h.tile(names[i], counts[i] + (counts[i] == 1 ? " title" : " titles"), new int[]{-1, flags[i]});
             if (first == null) first = p;
             lists.addView(p);
         }
@@ -588,14 +592,14 @@ final class Yours {
         sl.setMarginEnd(px(a, 12));
         body.addView(stage, sl);
 
-        LinearLayout chapters = new LinearLayout(a);
-        chapters.setGravity(Gravity.CENTER_VERTICAL);
-        chapters.setPadding(px(a, 2), px(a, 14), 0, 0);
+        // The chapters, in a row that scrolls sideways when ten of them are wider than the page.
+        LinearLayout chapters = strip(body);
+        chapters.setPadding(px(a, 2), px(a, 14), px(a, 20), px(a, 6));
         final List<View> pills = new ArrayList<>();
         final boolean[] first = {true};
         for (int i = 0; i < cards.size(); i++) {
             final int at = i;
-            final View p = h.pill((i + 1) + "  " + cards.get(i).chapter, (Runnable) () -> {
+            final View p = h.pill(cards.get(i).chapter, (Runnable) () -> {
                 if (at + 1 < pills.size()) pills.get(at + 1).requestFocus();
             });
             final View.OnFocusChangeListener was = p.getOnFocusChangeListener();
@@ -607,7 +611,6 @@ final class Yours {
             pills.add(p);
             chapters.addView(p);
         }
-        body.addView(chapters);
         showCard(stage, cards.get(0), 0, cards.size(), false);
 
         LinearLayout more = new LinearLayout(a);

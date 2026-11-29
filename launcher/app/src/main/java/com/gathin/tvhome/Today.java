@@ -211,6 +211,8 @@ final class Today {
     private boolean fresh;
     /** The film and series rows, in page order: the things that can take focus. */
     private final List<View> items = new ArrayList<>();
+    /** What a page just drawn wants selected when nothing is to be found again (set by the YOURS pages), or null. */
+    private View firstFocus;
 
     Today(MainActivity activity) {
         a = activity;
@@ -862,6 +864,7 @@ final class Today {
             placeKey = null;
         }
         boolean sheetUp = a.sheet != null && a.sheet.isOpen();     // a redraw under the sheet must not take its focus
+        firstFocus = null;
         items.clear();
         remarks.clear();
         barPills.clear();
@@ -899,6 +902,8 @@ final class Today {
             int at = Kit.restoreAt(oldKeys, focusAt, wantKey, nowKeys);
             moved = at >= 0 && at != focusAt && focusAt >= 0;
             same = at >= 0 && wantKey != null && wantKey.equals(nowKeys.get(at));
+            // A page that names where it starts (the You page and its pages: at their top, not on a title far down).
+            if (at < 0 && firstFocus != null) at = items.indexOf(firstFocus);
             for (int i = 0; at < 0 && i < items.size(); i++) if (items.get(i).getTag() instanceof String[]) at = i;
             items.get(Math.max(0, at)).requestFocus();
         }
@@ -1177,7 +1182,8 @@ final class Today {
         find.setMinWidth(px(250));
         find.setPadding(px(16), px(7), px(16), px(7));
         top.addView(find);
-        TextView you = (TextView) pill("You  ›", (Runnable) this::openYou);
+        // "You", with the badges earned once there are any; worked out in the background (Yours.get).
+        TextView you = (TextView) pill(Yours.buttonWords(Extras.on(a.prefs(), "x_badges") ? Yours.get(a, null) : null), (Runnable) this::openYou);
         you.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         you.setPadding(px(16), px(7), px(16), px(7));
         top.addView(you);
@@ -1260,8 +1266,8 @@ final class Today {
         return c;
     }
 
-    /** "You" from the top line: the viewer's own lists and pages, one press each. */
-    private static final int YOU = -12;
+    /** "You" from the top line: the viewer's own lists and pages, one press each (Yours draws it). */
+    private static final int YOU = Yours.YOU;
 
     private void openYou() {
         push();
@@ -1272,43 +1278,106 @@ final class Today {
     }
 
     /**
-     * The viewer's page: Watchlist, Liked, Watched and Disliked with their counts, then the viewer's own pages
-     * (Taste profile, the year in review, Badges, Share watchlist) when switched on. Each opens the page it always
-     * did (renderDetail), so those pages can change without this one.
+     * The viewer's own pages, drawn by Yours: You (lists, taste, the doors), Taste profile (-7), Badges (-7, part
+     * 1), the year in review (-8, part = years back) and Share watchlist (-9). Their numbers are kept and worked
+     * out again in the background when the marks change; the page is drawn again once, if they did.
      */
-    private void renderYou() {
-        SharedPreferences p = a.prefs();
-        LinearLayout head = new LinearLayout(a);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(px(2), px(8), 0, px(10));
-        TextView k = text("YOU", 15, 0xFFFFFFFF);
-        k.setLetterSpacing(0.18f);
-        head.addView(k);
-        head.addView(text("  ·  " + Profiles.current(a)[1] + "'s lists and pages", 13, 0xA6FFFFFF), new LinearLayout.LayoutParams(0, -2, 1f));
-        head.addView(text("Back returns", 11, 0x99FFFFFF));
-        body.addView(head);
-        body.addView(rule(0x59FFFFFF, 0));
-        rowHeading("Your lists");
-        LinearLayout lists = sideways();
-        for (int flag : new int[]{Library.WATCHLIST, Library.LIKED, Library.WATCHED, Library.DISLIKED}) {
-            int n = Library.list(p, flag).size();
-            lists.addView(tile(listName(flag), n + (n == 1 ? " title" : " titles"), new int[]{-1, flag}));
-        }
-        boolean taste = Extras.on(p, "x_taste"), year = Extras.on(p, "x_year"), badges = Extras.on(p, "x_badges"),
-                share = Extras.on(p, "x_share");
-        if (!(taste || year || badges || share) || Charts.kid) return;
-        rowHeading("Your pages");
-        LinearLayout yours = sideways();
-        if (taste) yours.addView(tile("Taste profile", "What your marks add up to", new int[]{-7, 0}));
-        if (year) yours.addView(tile(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) + " in review", "Your year in numbers", new int[]{-8, 0}));
-        if (badges) {
-            int got = 0;
-            List<String[]> all = Taste.badges(p);
-            for (String[] b : all) if (b[3].equals(b[4])) got++;
-            yours.addView(tile("Badges", got + " of " + all.size(), new int[]{-7, 1}));
-        }
-        if (share) yours.addView(tile("Share watchlist", "A code a phone reads", new int[]{-9, 0}));
+    private void renderYours() {
+        YoursData.Data d = Yours.get(a, yoursHost::redraw);
+        if (detail[0] == Yours.YOU) firstFocus = Yours.you(body, yoursHost, d);
+        else if (detail[0] == Yours.YEAR) firstFocus = Yours.year(body, yoursHost, d, detail[1]);
+        else if (detail[0] == Yours.SHARE) firstFocus = Yours.share(body, yoursHost);
+        else if (detail[1] == Yours.BADGES_PART) firstFocus = Yours.badges(body, yoursHost, d);
+        else firstFocus = Yours.taste(body, yoursHost, d);
     }
+
+    /** What the YOURS pages borrow from this page: its own pieces, so they look and move like the rest of Encore. */
+    private final Yours.Host yoursHost = new Yours.Host() {
+        @Override
+        public MainActivity activity() {
+            return a;
+        }
+
+        @Override
+        public void item(View v) {
+            items.add(v);
+        }
+
+        @Override
+        public void head(String kind, String note) {
+            pageHead(kind, note, "Back returns");
+        }
+
+        @Override
+        public View pill(String label, Object tag) {
+            return Today.this.pill(label, tag);
+        }
+
+        @Override
+        public View tile(String name, String sub, Object tag) {
+            return Today.this.tile(name, sub, tag);
+        }
+
+        @Override
+        public View button(String label, boolean on, Runnable press) {
+            return Today.this.button(label, on, press);
+        }
+
+        @Override
+        public View face(String who, String line, Runnable press) {
+            return Today.this.face(who, line, press);
+        }
+
+        @Override
+        public void titles(List<String[]> titles, int columns) {
+            plain = true;
+            wide(titles, columns);
+            plain = false;
+        }
+
+        @Override
+        public void picture(String url, ImageView into, int widthPx) {
+            loadImage(url, into, widthPx);
+        }
+
+        @Override
+        public void openPerson(String[] who) {
+            Today.this.openPerson(who);
+        }
+
+        @Override
+        public void openConnection(Connections.Connection c) {
+            Today.this.openConnection(c);
+        }
+
+        @Override
+        public void surprise() {
+            openFetched(-6, "Outside your usual", "five well-rated titles from genres you rarely pick", null, null);
+        }
+
+        @Override
+        public void importWatchlist() {
+            a.sheet.show(() -> a.sheet.askText("Import a watchlist", "The code, starting WN1", a.sheet::close, code -> {
+                a.sheet.dismissNow();
+                importCode(code);
+            }), null);
+        }
+
+        @Override
+        public int gen() {
+            return renderGen;
+        }
+
+        @Override
+        public boolean still(int gen) {
+            return page != null && gen == renderGen;
+        }
+
+        @Override
+        public void redraw() {
+            if (page != null && open == null && newsOpen == null && Yours.pageName(detail) != null) render();
+        }
+    };
 
     /** One section-bar name per heading (a second country's "Genres" is not offered twice). */
     private static void addJump(List<String[]> jumps, String words, String head) {
@@ -1993,6 +2062,7 @@ final class Today {
         if (s[4] != null) {                                                    // a person, or a list
             int[] d = (int[]) s[4];
             String person = (String) s[9], list = (String) s[7];
+            if (Yours.pageName(d) != null) return Yours.pageName(d);
             if ((d[0] == -5 || d[0] == COLLECTION) && person != null && !person.isEmpty()) return person;
             if (list != null && !list.isEmpty()) return list;
             return "the list";
@@ -2117,10 +2187,7 @@ final class Today {
         if (flag == Library.WATCHED && open != null && open.length > 3 && (Library.flags(a.prefs(), open[3]) & Library.WATCHED) != 0)
             for (Xtream.Item x : new ArrayList<>(mineList)) IptvStore.forgetTitle(a, x.key());
         Charts.refreshPicks(a);          // drops the title from the recommendations now, then fetches a fresh list
-        if (Extras.on(a.prefs(), "x_badges") && !Charts.kid) {
-            String earned = Taste.newBadges(a.prefs());
-            if (earned != null) a.notice("Badge earned   \u00B7   " + earned);
-        }
+        if (Extras.on(a.prefs(), "x_badges")) Yours.tellNewBadges(a);      // a moment later, worked out off the main thread
         markButtons();
     }
 
@@ -3548,361 +3615,6 @@ final class Today {
         return g;
     }
 
-    /** One number with what it counts under it. */
-    private View stat(String number, String what, int color) {
-        LinearLayout c = new LinearLayout(a);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(px(18), px(12), px(18), px(14));
-        c.setBackground(card());
-        TextView n = text(number, 34, color);
-        n.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-        c.addView(n);
-        c.addView(caption(what));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
-        lp.setMarginEnd(px(12));
-        c.setLayoutParams(lp);
-        return c;
-    }
-
-    /** Genres as bars, longest first: name, a bar in the genre's colour, the count. */
-    private View genreBars(final Map<String, Integer> counts, int most) {
-        LinearLayout col = new LinearLayout(a);
-        col.setOrientation(LinearLayout.VERTICAL);
-        List<String> top = new ArrayList<>();
-        for (String g : Taste.top(counts, 99)) if (!Taste.genreName(g).isEmpty() && top.size() < most) top.add(g);
-        int max = top.isEmpty() ? 1 : Math.max(1, counts.get(top.get(0)));
-        for (String g : top) {
-            LinearLayout row = new LinearLayout(a);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, px(5), 0, px(5));
-            TextView name = text(Taste.genreName(g), 12, 0xE6FFFFFF);
-            row.addView(name, new LinearLayout.LayoutParams(px(96), -2));
-            LinearLayout track = new LinearLayout(a);
-            track.setWeightSum(max);
-            View fill = new View(a);
-            android.graphics.drawable.GradientDrawable bar = new android.graphics.drawable.GradientDrawable(
-                    android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
-                    new int[]{(Taste.genreColor(g) & 0x00FFFFFF) | 0x80000000, Taste.genreColor(g)});
-            bar.setCornerRadius(px(5));
-            fill.setBackground(bar);
-            track.addView(fill, new LinearLayout.LayoutParams(0, px(10), counts.get(g)));
-            row.addView(track, new LinearLayout.LayoutParams(0, -2, 1f));
-            TextView n = text(String.valueOf(counts.get(g)), 12, 0xCCFFFFFF);
-            n.setGravity(Gravity.END);
-            row.addView(n, new LinearLayout.LayoutParams(px(34), -2));
-            col.addView(row);
-        }
-        return col;
-    }
-
-    /**
-     * The taste profile: a wheel of the genres the viewer favours, a sentence saying the same in words, how
-     * their watching splits, a way out of the habit ("Surprise me"), and the badges earned so far.
-     */
-    private void renderTaste() {
-        final SharedPreferences p = a.prefs();
-        final boolean badgesFirst = detail[1] == 1 && Extras.on(p, "x_badges");
-        pageHead(badgesFirst ? "BADGES" : "TASTE PROFILE", Profiles.current(a)[1], "Back returns");
-        Taste.Stats s = Taste.stats(p, 0);
-        final Map<String, Integer> tastes = Library.tastes(p);
-        List<String> fav = new ArrayList<>(), avoid = new ArrayList<>();
-        for (String g : Taste.top(tastes, 99)) {
-            if (Taste.genreName(g).isEmpty()) continue;
-            if (tastes.get(g) > 0 && fav.size() < 8) fav.add(g);
-            else if (tastes.get(g) < 0) avoid.add(Taste.genreName(g));
-        }
-        if (badgesFirst) renderBadges(p);
-        if (fav.isEmpty()) {
-            TextView none = text("Mark a few titles as liked or watched and your taste takes shape here.", 14, 0xD9FFFFFF);
-            none.setPadding(px(2), px(24), 0, 0);
-            body.addView(none);
-        } else {
-            LinearLayout row = new LinearLayout(a);
-            row.setPadding(0, px(14), 0, 0);
-            String[] names = new String[fav.size()];
-            float[] values = new float[fav.size()];
-            int[] colors = new int[fav.size()];
-            for (int i = 0; i < fav.size(); i++) {
-                names[i] = Taste.genreName(fav.get(i));
-                values[i] = tastes.get(fav.get(i)) / (float) tastes.get(fav.get(0));
-                colors[i] = Taste.genreColor(fav.get(i));
-            }
-            LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(px(430), px(318));
-            wl.setMarginEnd(px(26));
-            row.addView(new Taste.Wheel(a, names, values, colors, fresh), wl);
-            LinearLayout col = new LinearLayout(a);
-            col.setOrientation(LinearLayout.VERTICAL);
-            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
-            body.addView(row);
-
-            // The same in words.
-            List<String> lead = new ArrayList<>(Arrays.asList(names).subList(0, Math.min(2, names.length)));
-            String words = "Mostly " + Taste.join(lead) + (names.length > 2 ? ", with a streak of " + names[2] : "") + ".";
-            TextView say = text(words, 24, 0xFFFFFFFF);
-            say.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-            say.setPadding(0, px(8), px(20), 0);
-            col.addView(say);
-            String more = "From " + s.marked + (s.marked == 1 ? " title" : " titles") + " you marked"
-                    + (avoid.isEmpty() ? "" : "   ·   steers clear of " + Taste.join(avoid.subList(0, Math.min(2, avoid.size()))))
-                    + (s.scored > 0 ? "   ·   your likes average " + s.scoreSum / s.scored + "% with critics" : "");
-            TextView sub = text(more, 12, 0xB3FFFFFF);
-            sub.setPadding(0, px(6), px(20), 0);
-            col.addView(sub);
-
-            if (s.watched > 0) {
-                // Films against series, as one bar in two colours.
-                TextView cap = caption("FILMS  " + s.films + "      SERIES  " + s.series);
-                cap.setPadding(0, px(20), 0, px(6));
-                col.addView(cap);
-                LinearLayout split = new LinearLayout(a);
-                for (int i = 0; i < 2; i++) {
-                    int n = i == 0 ? s.films : s.series;
-                    if (n == 0) continue;
-                    View part = new View(a);
-                    android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
-                    g.setCornerRadius(px(5));
-                    g.setColor(i == 0 ? Ui.FOCUS : Ui.MINT);
-                    part.setBackground(g);
-                    LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(0, px(10), n);
-                    pl.setMarginEnd(px(4));
-                    split.addView(part, pl);
-                }
-                col.addView(split, new LinearLayout.LayoutParams(px(380), -2));
-            }
-            if (s.decades.size() > 0) {
-                TextView cap = caption("WHEN THEY WERE MADE");
-                cap.setPadding(0, px(18), 0, 0);
-                col.addView(cap);
-                int[] counts = new int[s.decades.size()];
-                String[] labels = new String[counts.length];
-                int i = 0;
-                for (Map.Entry<Integer, Integer> e : s.decades.entrySet()) {
-                    counts[i] = e.getValue();
-                    labels[i++] = e.getKey() + "s";
-                }
-                col.addView(new Taste.Columns(a, counts, labels, Ui.FOCUS), new LinearLayout.LayoutParams(px(Math.min(400, 64 * counts.length)), px(104)));
-            }
-            LinearLayout acts = new LinearLayout(a);
-            acts.setGravity(Gravity.CENTER_VERTICAL);
-            acts.setPadding(0, px(16), 0, 0);
-            acts.addView(button("Surprise me", false, () -> openFetched(-6, "Outside your usual",
-                    "five well-rated titles from genres you rarely pick", null, null)));
-            acts.addView(text("Five good titles from outside your usual genres", 11, 0x99FFFFFF));
-            col.addView(acts);
-        }
-        if (!badgesFirst && Extras.on(p, "x_badges")) renderBadges(p);
-    }
-
-    /** The badges, eight to a row: earned ones lit, the rest showing how far along they are. OK says what it takes. */
-    private void renderBadges(SharedPreferences p) {
-        List<String[]> all = Taste.badges(p);
-        int got = 0;
-        for (String[] b : all) if (b[3].equals(b[4])) got++;
-        if (detail[1] != 1) heading("BADGES", got + " of " + all.size() + " earned", null);
-        int[] tints = {Ui.YELLOW, Ui.ORANGE, Ui.PINK, Ui.PURPLE, Ui.INDIGO, Ui.BLUE, Ui.TEAL, Ui.GREEN};
-        LinearLayout row = null;
-        for (int i = 0; i < all.size(); i++) {
-            final String[] b = all.get(i);
-            if (i % 8 == 0) {
-                row = new LinearLayout(a);
-                row.setPadding(0, px(i == 0 ? 14 : 6), 0, 0);
-                body.addView(row);
-            }
-            final boolean earned = b[3].equals(b[4]);
-            final LinearLayout cell = new LinearLayout(a);
-            cell.setOrientation(LinearLayout.VERTICAL);
-            cell.setGravity(Gravity.CENTER_HORIZONTAL);
-            cell.setPadding(px(4), px(10), px(4), px(10));
-            cell.addView(new Taste.Medal(a, b[2], Integer.parseInt(b[3]) / (float) Integer.parseInt(b[4]), tints[i % tints.length]),
-                    new LinearLayout.LayoutParams(px(62), px(62)));
-            TextView name = text(b[0], 11, earned ? 0xFFFFFFFF : 0xB3FFFFFF);
-            name.setPadding(0, px(7), 0, 0);
-            name.setSingleLine(true);
-            name.setGravity(Gravity.CENTER_HORIZONTAL);
-            cell.addView(name);
-            TextView far = text(earned ? "Earned" : b[3] + " of " + b[4], 10, earned ? 0xCCFFFFFF : 0x80FFFFFF);
-            far.setGravity(Gravity.CENTER_HORIZONTAL);
-            cell.addView(far);
-            cell.setFocusable(true);
-            cell.setTag((Runnable) () -> a.notice(b[1] + (earned ? "   ·   earned" : "   ·   " + b[3] + " of " + b[4])));
-            cell.setBackground(clear());
-            cell.setOnFocusChangeListener((v, f) -> cell.setBackground(f ? lit(cell, px(14), Ui.FOCUS) : clear()));
-            items.add(cell);
-            row.addView(cell, new LinearLayout.LayoutParams(0, -2, 1f));
-        }
-        TextView hint = text("Press OK on a badge to see what it takes.", 11, 0x80FFFFFF);
-        hint.setPadding(px(2), px(10), 0, 0);
-        body.addView(hint);
-    }
-
-    /**
-     * The year in review: what was watched this year in numbers, month by month, by genre, with whom, and the
-     * best of it. `detail[1]` is how many years back (0 this year).
-     */
-    private void renderYear() {
-        final SharedPreferences p = a.prefs();
-        java.util.Calendar now = java.util.Calendar.getInstance();
-        final int thisYear = now.get(java.util.Calendar.YEAR), year = thisYear - detail[1];
-        if (p.getLong("marks_since", 0) == 0) p.edit().putLong("marks_since", System.currentTimeMillis()).apply();
-        pageHead(year + " IN REVIEW", Profiles.current(a)[1], "Back returns");
-        Taste.Stats s = Taste.stats(p, year);
-
-        LinearLayout hero = new LinearLayout(a);
-        hero.setGravity(Gravity.BOTTOM);
-        hero.setPadding(px(2), px(6), 0, 0);
-        TextView big = text(String.valueOf(year), 64, 0xFFFFFFFF);
-        big.setTypeface(Typeface.create("sans-serif-thin", Typeface.NORMAL));
-        hero.addView(big);
-        String line = s.watched == 0 ? "Nothing marked as watched " + (detail[1] == 0 ? "yet" : "that year")
-                : (detail[1] == 0 && now.get(java.util.Calendar.MONTH) < java.util.Calendar.DECEMBER ? "so far:  " : "")
-                + s.watched + (s.watched == 1 ? " title" : " titles") + " watched";
-        TextView say = text(line, 18, 0xD9FFFFFF);
-        say.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-        say.setPadding(px(18), 0, 0, px(15));
-        hero.addView(say, new LinearLayout.LayoutParams(0, -2, 1f));
-        LinearLayout acts = new LinearLayout(a);
-        acts.setPadding(0, 0, 0, px(12));
-        acts.addView(button(detail[1] == 0 ? "See " + (thisYear - 1) : "See " + thisYear, false, () -> {
-            detail = new int[]{-8, detail[1] == 0 ? 1 : 0};
-            place = new int[]{0, 0};
-            render();
-        }));
-        hero.addView(acts);
-        body.addView(hero);
-        if (s.watched == 0) {
-            TextView none = text("Mark titles as watched and this page fills in: numbers, months, genres, the people in them.", 14, 0xB3FFFFFF);
-            none.setPadding(px(2), px(10), 0, 0);
-            body.addView(none);
-            return;
-        }
-
-        LinearLayout tiles = new LinearLayout(a);
-        tiles.setPadding(0, px(4), 0, 0);
-        tiles.addView(stat(String.valueOf(s.films), s.films == 1 ? "FILM" : "FILMS", 0xFFFFFFFF));
-        tiles.addView(stat(String.valueOf(s.series), "SERIES", 0xFFFFFFFF));
-        if (s.minutes >= 60) tiles.addView(stat(String.valueOf(Math.round(s.minutes / 60f)), "HOURS OF FILM", 0xFFFFFFFF));
-        tiles.addView(stat(String.valueOf(s.liked), "LIKED", Ui.GREEN));
-        tiles.addView(stat(String.valueOf(s.genres.size()), s.genres.size() == 1 ? "GENRE" : "GENRES", 0xFFFFFFFF));
-        body.addView(tiles);
-
-        LinearLayout charts = new LinearLayout(a);
-        charts.setPadding(0, px(14), px(12), 0);
-        LinearLayout left = new LinearLayout(a), right = new LinearLayout(a);
-        for (LinearLayout side : new LinearLayout[]{left, right}) {
-            side.setOrientation(LinearLayout.VERTICAL);
-            side.setPadding(px(18), px(14), px(18), px(12));
-            side.setBackground(card());
-        }
-        left.addView(caption("MONTH BY MONTH"));
-        left.addView(new Taste.Columns(a, s.months, new String[]{"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"}, Ui.FOCUS),
-                new LinearLayout.LayoutParams(-1, px(128)));
-        right.addView(caption("TOP GENRES"));
-        View bars = genreBars(s.genres, 5);
-        bars.setPadding(0, px(8), 0, 0);
-        right.addView(bars);
-        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(0, -1, 1.15f);
-        ll.setMarginEnd(px(12));
-        charts.addView(left, ll);
-        charts.addView(right, new LinearLayout.LayoutParams(0, -1, 1f));
-        body.addView(charts);
-
-        final List<String> who = Taste.top(s.people, 6);
-        if (!who.isEmpty() || !s.first.isEmpty()) {
-            LinearLayout facts = new LinearLayout(a);
-            facts.setOrientation(LinearLayout.VERTICAL);
-            facts.setPadding(px(18), px(14), px(18), px(14));
-            facts.setBackground(card());
-            if (!who.isEmpty()) {
-                facts.addView(caption("THE PEOPLE IN WHAT YOU WATCHED"));
-                StringBuilder names = new StringBuilder();
-                for (String w : who) names.append(names.length() == 0 ? "" : "      ").append(w).append(s.people.get(w) > 1 ? "  ×" + s.people.get(w) : "");
-                TextView people = text(names.toString(), 14, 0xF2FFFFFF);
-                people.setPadding(0, px(6), 0, s.first.isEmpty() ? 0 : px(12));
-                facts.addView(people);
-            }
-            if (!s.first.isEmpty()) {
-                facts.addView(caption("FIRST OF THE YEAR"));
-                TextView first = text(s.first, 14, 0xF2FFFFFF);
-                first.setPadding(0, px(6), 0, 0);
-                facts.addView(first);
-            }
-            LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(-1, -2);
-            fl.topMargin = px(12);
-            fl.setMarginEnd(px(12));
-            body.addView(facts, fl);
-        }
-        heading("THE BEST YOU WATCHED", "by IMDb score", null);
-        plain = true;
-        wide(s.best.size() > 8 ? s.best.subList(0, 8) : s.best, 4);
-        plain = false;
-        TextView since = text("Marks are dated from " + new SimpleDateFormat("d MMMM yyyy", Locale.US).format(new Date(p.getLong("marks_since", 0)))
-                + ". Anything marked before then counts from that day. People and film length are recorded when you mark a title from its own page.", 9, 0x80FFFFFF);
-        since.setPadding(px(2), px(16), px(40), 0);
-        body.addView(since);
-    }
-
-    /** The share page's code, kept while the watchlist is unchanged. */
-    private String shareText = "";
-    private Qr shareQr;
-
-    /**
-     * Share watchlist: a code on screen that a phone's camera reads as plain text (the titles, then a short
-     * code), and a way to bring another TV's list in by entering its code.
-     */
-    private void renderShare() {
-        final SharedPreferences p = a.prefs();
-        final List<String[]> mine = Library.list(p, Library.WATCHLIST);
-        pageHead("SHARE WATCHLIST", mine.size() + (mine.size() == 1 ? " title" : " titles"), "Back returns");
-        final View importer = button("Import a code", false, () -> a.sheet.show(() -> a.sheet.askText("Import a watchlist",
-                "The code, starting WN1", a.sheet::close, code -> {
-                    a.sheet.dismissNow();
-                    importCode(code);
-                }), null));
-        LinearLayout row = new LinearLayout(a);
-        row.setPadding(px(2), px(18), 0, 0);
-        LinearLayout col = new LinearLayout(a);
-        col.setOrientation(LinearLayout.VERTICAL);
-        if (!mine.isEmpty()) {
-            String textNow = Taste.shareText(Profiles.current(a)[1], mine);
-            if (!textNow.equals(shareText)) {
-                shareText = textNow;
-                shareQr = Qr.encode(textNow.getBytes(java.nio.charset.StandardCharsets.UTF_8), -1);
-            }
-            LinearLayout.LayoutParams ql = new LinearLayout.LayoutParams(px(300), px(300));
-            ql.setMarginEnd(px(34));
-            row.addView(new Taste.Code(a, shareQr), ql);
-        }
-        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
-        body.addView(row);
-        TextView say = text(mine.isEmpty() ? "Your watchlist is empty" : "Point a phone's camera at the code", 24, 0xFFFFFFFF);
-        say.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-        col.addView(say);
-        TextView how = text(mine.isEmpty() ? "Save a few titles and a code appears here for a phone to read. You can still bring in someone else's list: choose Import and enter their code."
-                : "The phone shows your watchlist as plain text, ready to send to anyone. Its last line is a short code: on another TV with this home screen, choose Import and enter it to add the same titles.", 13, 0xD9FFFFFF);
-        how.setLineSpacing(0f, 1.3f);
-        how.setPadding(0, px(10), px(60), 0);
-        col.addView(how);
-        if (!mine.isEmpty()) {
-            TextView cap = caption("THE CODE" + (mine.size() > 40 ? "   ·   YOUR NEWEST 40" : ""));
-            cap.setPadding(0, px(18), 0, px(6));
-            col.addView(cap);
-            TextView code = text(Taste.code(mine, 40), 12, 0xF2FFFFFF);
-            code.setTypeface(Typeface.MONOSPACE);
-            code.setPadding(px(14), px(10), px(14), px(10));
-            code.setBackground(card());
-            LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, -2);
-            cl.setMarginEnd(px(60));
-            col.addView(code, cl);
-        }
-        LinearLayout acts = new LinearLayout(a);
-        acts.setPadding(0, px(18), 0, 0);
-        acts.addView(importer);
-        col.addView(acts);
-        TextView note = text("Nothing leaves this TV until a phone reads the screen. To enter a long code, the Fire TV phone app's keyboard lets you paste it.", 11, 0x80FFFFFF);
-        note.setPadding(0, px(12), px(60), 0);
-        col.addView(note);
-    }
-
     /** Adds the titles in a watchlist code to this watchlist, leaving out any already watched or saved. */
     private void importCode(String code) {
         final List<String> ids = Taste.decode(code);
@@ -4392,24 +4104,12 @@ final class Today {
             renderManage();
             return;
         }
-        if (detail[0] == YOU) {
-            renderYou();
+        if (Yours.pageName(detail) != null) {
+            renderYours();
             return;
         }
         if (detail[0] == COLLECTION) {
             renderCollection();
-            return;
-        }
-        if (detail[0] == -7) {
-            renderTaste();
-            return;
-        }
-        if (detail[0] == -8) {
-            renderYear();
-            return;
-        }
-        if (detail[0] == -9) {
-            renderShare();
             return;
         }
         if (detail[0] == -6) {
