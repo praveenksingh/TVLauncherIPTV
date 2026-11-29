@@ -133,7 +133,12 @@ final class Sheet {
         Frost.setSheetClear(false);
         a.endWallpaperPreview();
         a.setHomeHidden(false, 0);
-        if (themeChanged) {                  // the colour of focus light is set when the home screen is built
+        if (handingOver) {                   // stepping aside for the PIN pad or "Who's watching?": nothing rebuilt yet
+            handingOver = false;
+        } else if (Profiles.stale) {         // the active profile's lists changed: its home screen is built afresh
+            themeChanged = false;
+            Profiles.reload(a);
+        } else if (themeChanged) {           // the colour of focus light is set when the home screen is built
             themeChanged = false;
             a.recreate();
         }
@@ -271,7 +276,7 @@ final class Sheet {
         toggleChip(who, "Profile", false, () -> Profiles.current(a)[1], () -> false, Ui.CYAN,
                 "Who is watching. OK switches profile.", () -> {
                     dismissNow();
-                    a.picker.show();
+                    a.picker.show(true);
                 }, null);
         toggleChip(who, "More settings", false, () -> "", () -> false, Ui.CYAN,
                 "Kids lock, world clocks, Lite mode, theme, sounds and the extras.", this::extrasPage, null);
@@ -451,6 +456,7 @@ final class Sheet {
                 row -> homePage());
 
         LinearLayout profiles = card(body, "PROFILES");
+        if (!Profiles.kid(a)) profileRows(profiles, this::extrasPage);     // a child's profile cannot change profiles
         setting(profiles, "Kids lock", "A PIN to leave a child's profile", Profiles.pin(a).isEmpty() ? "Off" : "On", row -> {
             dismissNow();
             if (Profiles.pin(a).isEmpty()) a.picker.choosePin(() -> a.notice("Kids lock is on"));
@@ -475,6 +481,207 @@ final class Sheet {
         switches(card(body, "ENCORE"), p, "watch");
         switches(card(body, "YOUR PAGES"), p, "yours");
         focus(first);
+    }
+
+    // =============================== profiles ===============================
+
+    /** True while the sheet steps aside for the PIN pad or "Who's watching?" and comes back (or hands over) after. */
+    private boolean handingOver;
+
+    /** Back to "Who's watching?", where these profile pages were opened from (hold OK on a card). */
+    void toPicker() {
+        if (panel != null) {
+            handingOver = true;
+            dismissNow();
+        }
+        a.picker.show();
+    }
+
+    /** The way back to "Who's watching?" for pages opened from it (one object, so it can be told apart). */
+    final Runnable backToPicker = this::toPicker;
+
+    /** Shows `page` in a fresh sheet after the PIN pad, or "Who's watching?" when that is where it leads. */
+    private void reopen(Runnable page) {
+        if (page == backToPicker) toPicker();
+        else show(page, null);
+    }
+
+    /**
+     * Runs one step on the PIN pad (which is drawn by "Who's watching?"), then shows `page` again in the sheet.
+     * Back on the pad also comes back to `page`. `step` gets what to run when done and what to run on Back.
+     */
+    private void viaPad(java.util.function.BiConsumer<Runnable, Runnable> step, final Runnable page) {
+        handingOver = true;
+        dismissNow();
+        Runnable back = () -> reopen(page);
+        step.accept(back, back);
+    }
+
+    /** One row per profile (the guest is an extra below), then Add profile. */
+    private void profileRows(LinearLayout card, final Runnable from) {
+        final List<String[]> all = Profiles.all(a);
+        for (final String[] p : all) {
+            if (Profiles.isGuest(p)) continue;
+            setting(card, p[1], profileWords(p), null, row -> profilePage(p[0], from));
+        }
+        if (Profiles.canAdd(all)) setting(card, "Add profile", "Someone new: a name, a picture, and whether it is a child's",
+                null, row -> addProfile(from));
+    }
+
+    /** What a profile is, in a few words: whose, locked, and whose lists it uses. */
+    private String profileWords(String[] p) {
+        String main = Profiles.all(a).get(0)[1];
+        return (Profiles.isMain(p) ? "Main profile" : "1".equals(p[2]) ? "Child's profile" : "Grown-up's profile")
+                + (Profiles.pinOf(a, p[0]).isEmpty() ? "" : " \u00B7 PIN")
+                + (Profiles.shares(p) ? " \u00B7 lists shared with " + main : "");
+    }
+
+    /** One profile's page: name, picture, PIN, sharing the main profile's lists, and removing it. */
+    void profilePage(final String id, final Runnable from) {
+        final String[] p = Profiles.find(a, id);
+        if (p == null || Profiles.kid(a)) {
+            from.run();
+            return;
+        }
+        final Runnable here = () -> profilePage(id, from);
+        start(from);
+        wide(true);
+        title(p[1]);
+        final LinearLayout body = scrollBody();
+        LinearLayout card = card(body, "PROFILE");
+        View first = setting(card, "Name", "Shown on Who's watching? and the home screen", p[1],
+                row -> askText("Rename " + p[1], "A new name", here, name -> {
+                    Profiles.rename(a, id, name);
+                    here.run();
+                }));
+        setting(card, "Picture", "A photo, or the first letter on a colour", Profiles.pictureName(p[3]),
+                row -> picturePage("Picture for " + p[1], p[1], p[3], here, pic -> {
+                    Profiles.setPicture(a, id, pic);
+                    here.run();
+                }));
+        boolean locked = !Profiles.pinOf(a, id).isEmpty();
+        setting(card, "PIN", "Four digits asked when switching to " + p[1], locked ? "On" : "Off", row -> {
+            if (Profiles.pinOf(a, id).isEmpty()) {
+                viaPad((done, back) -> a.picker.choosePinFor(p, () -> {
+                    a.notice("PIN set for " + p[1]);
+                    done.run();
+                }, back), here);
+            } else {
+                pinPage(id, here);
+            }
+        });
+        if (Profiles.canShare(p)) {
+            final String main = Profiles.all(a).get(0)[1];
+            setting(card, "Share lists with " + main, "Uses " + main + "'s watchlist, likes and watched titles, and "
+                    + "recommendations follow them. Off: " + p[1] + " keeps their own.", Profiles.shares(p), row -> {
+                boolean on = !Profiles.shares(Profiles.find(a, id));
+                Profiles.setShare(a, id, on);
+                row.on(on);
+            });
+        }
+        if (!Profiles.isMain(p)) {
+            setting(card, "Remove profile", "Deletes " + p[1] + "'s settings, dock and lists from this stick", null, row -> {
+                if (Profiles.still(a, id)) a.notice("Switch to another profile first, then remove this one");
+                else removePage(id, here, from);
+            });
+        }
+        focus(first);
+    }
+
+    /** Change or remove a profile's PIN: the PIN itself is asked first. */
+    private void pinPage(final String id, final Runnable from) {
+        final String[] p = Profiles.find(a, id);
+        start(from);
+        title("PIN for " + p[1]);
+        blurb("Asked when anyone switches to " + p[1] + " on Who's watching?.");
+        View change = option(rows, "Change PIN", false, Ui.GREEN, () -> viaPad((done, back) ->
+                a.picker.askPinFor(p, () -> a.picker.choosePinFor(p, () -> {
+                    a.notice("PIN changed for " + p[1]);
+                    done.run();
+                }, back), back), from));
+        option(rows, "Remove PIN", false, Ui.GREEN, () -> viaPad((done, back) -> a.picker.askPinFor(p, () -> {
+            Profiles.setPinOf(a, id, "");
+            a.notice("PIN removed for " + p[1]);
+            done.run();
+        }, back), from));
+        focus(change);
+    }
+
+    /** Asks before removing a profile: its settings go for good. Its own PIN is asked first when it has one. */
+    private void removePage(final String id, final Runnable from, final Runnable after) {
+        final String[] p = Profiles.find(a, id);
+        start(from);
+        title("Remove " + p[1] + "?");
+        blurb("This deletes " + p[1] + "'s settings, dock, wallpaper and PIN from this stick"
+                + (Profiles.shares(p) ? ". The lists shared with " + Profiles.all(a).get(0)[1] + " are kept." : ", with their watchlist and likes.")
+                + " It cannot be undone.");
+        View no = option(rows, "Cancel", false, Ui.GREEN, from);
+        option(rows, "Remove " + p[1], false, Ui.GREEN, () -> {
+            final String name = p[1];
+            Runnable gone = () -> {
+                if (Profiles.remove(a, id)) a.notice(name + " removed");
+            };
+            if (Profiles.pinOf(a, id).isEmpty()) {
+                gone.run();
+                after.run();
+            } else {
+                viaPad((done, back) -> a.picker.askPinFor(p, () -> {
+                    gone.run();
+                    reopen(after);
+                }, back), from);
+            }
+        });
+        focus(no);
+    }
+
+    /** A new profile: its name first, then its picture, then whether it is a child's. */
+    void addProfile(final Runnable from) {
+        if (Profiles.kid(a) || !Profiles.canAdd(Profiles.all(a))) {
+            from.run();
+            return;
+        }
+        askText("Add profile", "Their name", from, typed -> {
+            final String name = Profiles.cleanName(typed);
+            if (name.isEmpty()) return;
+            addPicture(name, from);
+        });
+    }
+
+    private void addPicture(final String name, final Runnable from) {
+        picturePage("Picture for " + name, name, "", () -> addProfile(from), pic -> addKind(name, pic, from));
+    }
+
+    private void addKind(final String name, final String pic, final Runnable from) {
+        start(() -> addPicture(name, from));
+        title("Is " + name + " a child?");
+        blurb("A child's profile shows only the apps chosen for it and children's titles, and the Kids lock PIN "
+                + "(More settings) is needed to leave it.");
+        View grown = option(rows, "No, a grown-up's profile", false, Ui.GREEN, () -> made(name, pic, false, from));
+        option(rows, "Yes, a child's profile", false, Ui.GREEN, () -> made(name, pic, true, from));
+        focus(grown);
+    }
+
+    private void made(String name, String pic, boolean child, Runnable from) {
+        if (Profiles.add(a, name, pic, child) != null) a.notice(name + " added");
+        from.run();
+    }
+
+    /** The pictures a profile can have: the photos, then coloured initials. The current one is ticked. */
+    private void picturePage(String heading, String name, String current, Runnable from,
+                             final java.util.function.Consumer<String> pick) {
+        start(from);
+        title(heading);
+        final LinearLayout body = scrollBody();
+        List<String> choices = new java.util.ArrayList<>(java.util.Arrays.asList(Profiles.PICTURES));
+        for (int i = 0; i < Profiles.COLOURS.length; i++) choices.add("c" + i);
+        View f = null;
+        for (final String pic : choices) {
+            View face = Profiles.face(a, new String[]{"", name, "0", pic}, 13);
+            face.setLayoutParams(new LinearLayout.LayoutParams(px(28), px(28)));
+            View o = iconOption(body, face, Profiles.pictureName(pic), pic.equals(current), Ui.GREEN, () -> pick.accept(pic));
+            if (f == null || pic.equals(current)) f = o;
+        }
+        focus(f);
     }
 
     /** The on/off extras of one group, as rows in its card. Each switches in place. */

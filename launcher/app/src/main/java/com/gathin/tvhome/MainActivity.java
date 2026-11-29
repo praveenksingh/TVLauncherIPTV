@@ -138,7 +138,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private static final int[] WIFI_ICONS = {R.drawable.ic_wifi_1, R.drawable.ic_wifi_2, R.drawable.ic_wifi};
     // Refresh the Wi-Fi pill as soon as the connection changes, not on the next minute tick.
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
-        @Override public void onAvailable(@NonNull Network n) { handler.post(MainActivity.this::updateWifiLabel); }
+        @Override public void onAvailable(@NonNull Network n) {
+            handler.post(() -> {
+                updateWifiLabel();
+                if (resumed) weather.refresh(false);    // a stick that booted before the Wi-Fi gets its weather now
+            });
+        }
         @Override public void onLost(@NonNull Network n) { handler.post(MainActivity.this::updateWifiLabel); }
         @Override public void onCapabilitiesChanged(@NonNull Network n, @NonNull NetworkCapabilities c) {
             handler.post(MainActivity.this::updateWifiLabel);
@@ -155,6 +160,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             updateWifiLabel();
             updateNightVeil();
             Today.update(MainActivity.this, false);     // refreshes the headlines when they are over an hour old
+            weather.refresh(false);                      // likewise the weather after 30 minutes, on a home screen left up
             if (glance != null) showGlance(true);         // the idle board turns to its next headline
             handler.postDelayed(this, MINUTE_MS);
         }
@@ -363,23 +369,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         int ring = (int) (3 * density);
         who.setPadding(ring, ring, ring, ring);
         String[] me = Profiles.current(this);
-        int pic = me[3].isEmpty() ? 0 : getResources().getIdentifier(me[3], "drawable", getPackageName());
-        View face;
-        if (pic != 0) {
-            ImageView img = new ImageView(this);
-            img.setImageResource(pic);
-            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            face = img;
-        } else {
-            TextView letter = new TextView(this);
-            letter.setText(me[1].substring(0, 1));
-            letter.setTextColor(0xFFFFFFFF);
-            letter.setGravity(Gravity.CENTER);
-            letter.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16);
-            letter.setBackgroundColor(0xFF5E5CE6);
-            face = letter;
-        }
-        Kit.oval(face);
+        View face = Profiles.face(this, me, 16);          // the same photo or coloured initials as on "Who's watching?"
         FrameLayout.LayoutParams faceAt = new FrameLayout.LayoutParams(-1, -1);
         int inset = (int) (3.5f * density);          // inside the ring, so the ring is never drawn over
         faceAt.setMargins(inset, inset, inset, inset);
@@ -398,7 +388,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         };
         who.setOnFocusChangeListener((v, f) -> paintWho.run());
         paintWho.run();
-        who.setOnClickListener(v -> picker.show());
+        who.setOnClickListener(v -> picker.show(true));
         who.setOnKeyListener(pillKeys);
         who.setNextFocusDownId(R.id.grid);
         LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams((int) (42 * density), (int) (42 * density));
@@ -475,7 +465,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (slept || firstShow) {            // just started, or back from sleep: who is watching?
             slept = false;
             firstShow = false;
-            if (!picker.isOpen()) picker.show();
+            if (!picker.isOpen()) picker.show(false);
         }
         resumed = true;
         if (Profiles.entering) {             // a profile was just chosen: arrive, do not just appear
@@ -1118,10 +1108,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                         notice("A channel has no app info. Play/Pause takes it off the home screen");
                         return true;
                     }
-                    if (!pkg.startsWith("tvhome.folder")) {
-                        stopEdit();
-                        open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)));
+                    if (pkg.startsWith("tvhome.folder")) {   // nor for a folder: say so, as Play/Pause on it does
+                        notice("A folder has no app info. Open the folder to manage its apps");
+                        return true;
                     }
+                    stopEdit();
+                    open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)));
                     return true;
                 }
                 removeApp(position, pkg);
@@ -1470,8 +1462,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** Quiet: only the clock and the wallpaper stay. Any key brings the home screen back. */
     private void setQuiet(boolean quiet) {
         // Not under Search either: its keys never reach armQuiet (they go to the pane first), so the screen went quiet
-        // while someone typed, and the first key after closing it only woke the screen.
-        if (quiet && (!resumed || editMode || sheet.isOpen() || today.isOpen() || picker.isOpen() || search.isOpen())) {
+        // while someone typed, and the first key after closing it only woke the screen. The VPN question is the same.
+        if (quiet && (!resumed || editMode || sheet.isOpen() || today.isOpen() || picker.isOpen() || search.isOpen()
+                || vpnAsk != null)) {
             armQuiet();
             return;
         }
