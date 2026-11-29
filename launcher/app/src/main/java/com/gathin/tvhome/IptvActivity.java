@@ -482,6 +482,8 @@ public class IptvActivity extends Activity {
             return;
         }
         if (profileChanged()) returning = false;                                      // drawn afresh for the new profile
+        else if (receiveLeft && current != null && root.getChildCount() > 0) rebuild();   // the Receive screen waits again, with a new code
+        receiveLeft = false;
         if (current != null && root.getChildCount() > 0 && returning) redrawAfterPlayer();       // back from the player: progress has moved
         returning = false;
         fillScores();
@@ -551,6 +553,23 @@ public class IptvActivity extends Activity {
         main.removeCallbacks(sportsWatch);
         stopPreview();
         super.onPause();
+    }
+
+    /** The Receive screen is showing and waiting for a setup (see receiveSetup). */
+    private boolean receiving;
+    /** It was left by Home or another app: its wait was stopped, and a new code is made on return. */
+    private boolean receiveLeft;
+
+    @Override
+    protected void onStop() {
+        // A TV accepts nothing unless its receive screen is in front: a send that came later would replace the
+        // account behind whatever is playing.
+        if (receiving) {
+            Transfer.stopWaiting();
+            receiving = false;
+            receiveLeft = true;
+        }
+        super.onStop();
     }
 
     private boolean returning;
@@ -861,6 +880,7 @@ public class IptvActivity extends Activity {
         stopPreview();
         previewFrame = null;
         Transfer.stopWaiting();
+        receiving = false;
         sectionBack = null;
         openSort = openFilter = openCategory = openVersion = null;
         titleFill = null;
@@ -3358,7 +3378,11 @@ public class IptvActivity extends Activity {
                             shelfAt = h.getBindingAdapterPosition();
                             activate(x, null);
                         });
-                        quickOnMenu(h.itemView, x, null, () -> notifyItemChanged(h.getBindingAdapterPosition()));
+                        // Menu keeps the place as OK does, so Back from what its Play started comes back to it.
+                        h.itemView.setOnKeyListener((v, code, e) -> {
+                            if (code == KeyEvent.KEYCODE_MENU) shelfAt = h.getBindingAdapterPosition();
+                            return quickKey(code, e, x, null, null, () -> notifyItemChanged(h.getBindingAdapterPosition()), null, null);
+                        });
                     }
 
                     @Override
@@ -3834,7 +3858,9 @@ public class IptvActivity extends Activity {
                         if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) toSide.run();
                         return true;
                     }
-                    // Menu: the quick menu. Its Play on a channel is OK's, with the channels around it.
+                    // Menu: the quick menu. Its Play on a channel is OK's, with the channels around it. On a poster
+                    // its place is kept as OK keeps it, so Back from the player (or its page) comes back to it.
+                    if (posters && code == KeyEvent.KEYCODE_MENU) leftPos[kind] = h.getBindingAdapterPosition();
                     return quickKey(code, e, x, null, posters ? null : h.itemView::performClick, () -> notifyItemChanged(h.getBindingAdapterPosition()), null, null);
                 });
                 tip(h.itemView, () -> "Options");
@@ -4626,12 +4652,13 @@ public class IptvActivity extends Activity {
      */
     private void quickMark(final Xtream.Item x, String[] known, final int flag) {
         if (known != null) {
-            markTitle(x, known, flag);
+            markTitle(x, known, flag, Charts.knownInfo(known[3]));
             return;
         }
         final int mine = gen;
         Ui.work(() -> {
             String[] found = null;
+            Charts.Info details = null;
             boolean failed = false;
             try {
                 found = catalogueEntry(x);
@@ -4639,21 +4666,41 @@ public class IptvActivity extends Activity {
                 Log.w(TAG, "lookup failed: " + e.getClass().getSimpleName());
                 failed = true;
             }
+            // Its genres, people and length, so the mark counts for recommendations and badges as a title
+            // page's does. Without them the mark is still made.
+            try {
+                if (found != null) details = Charts.infoKept(found);
+            } catch (Exception e) {
+                Log.w(TAG, "details failed: " + e.getClass().getSimpleName());
+            }
             final String[] m = found;
+            final Charts.Info i = details;
             final boolean offline = failed;
             main.post(() -> {
                 if (mine != gen) return;                   // the viewer has gone to another screen meanwhile
                 if (m == null) notice(offline ? "Could not reach Encore's catalogue. Try again in a moment." : "This title was not found in Encore's catalogue");
-                else markTitle(x, m, flag);
+                else if (IptvStore.alreadyOn(Library.flags(Profiles.prefs(this), m[3]), flag))
+                    notice(IptvStore.markNotice(flag, 0, Library.flags(Profiles.prefs(this), m[3]), false));   // the menu offered to add it: never take it away
+                else markTitle(x, m, flag, i);
             });
         });
     }
 
-    /** Switches mark `flag` on Watch Next's entry `m` for `x` and says what it did; watched leaves Continue Watching. */
-    private void markTitle(Xtream.Item x, String[] m, int flag) {
+    /** Charts.Info's leading people as Library keeps them: names joined by "|"; "" when unknown. */
+    static String peopleOf(Charts.Info details) {
+        StringBuilder s = new StringBuilder();
+        if (details != null) for (String[] who : details.people) s.append(s.length() == 0 ? "" : "|").append(who[0]);
+        return s.toString();
+    }
+
+    /**
+     * Switches mark `flag` on Watch Next's entry `m` for `x` and says what it did; watched leaves Continue Watching.
+     * `details` (null when not known) are kept with the mark, as a title page keeps them.
+     */
+    private void markTitle(Xtream.Item x, String[] m, int flag, Charts.Info details) {
         SharedPreferences p = Profiles.prefs(this);
         int before = Library.flags(p, m[3]);
-        Library.toggle(p, m, "", flag);
+        Library.toggle(p, m, details == null ? "" : details.genreCodes, flag, peopleOf(details), details == null ? 0 : details.minutes);
         int after = Library.flags(p, m[3]);
         boolean left = flag == Library.WATCHED && (after & Library.WATCHED) != 0 && IptvStore.forgetTitle(this, x.key());
         notice(IptvStore.markNotice(flag, before, after, left));
@@ -5335,6 +5382,7 @@ public class IptvActivity extends Activity {
             notice("Too many tries with a wrong code. Open Receive again for a new code.");
         }));
         if (!listening) state.setText("This TV could not start waiting. Close and open this screen again.");
+        receiving = listening;
     }
 
     /** A setup has arrived and is in place: start again from the top with it. */
@@ -5661,10 +5709,8 @@ public class IptvActivity extends Activity {
                 return;
             }
             final Charts.Info details = match != null ? matchInfo : null;
-            String people = "";
-            if (details != null) for (String[] who : details.people) people += (people.isEmpty() ? "" : "|") + who[0];
             int before = Library.flags(p, m[3]);
-            Library.toggle(p, m, details == null ? "" : details.genreCodes, flag, people, details == null ? 0 : details.minutes);
+            Library.toggle(p, m, details == null ? "" : details.genreCodes, flag, peopleOf(details), details == null ? 0 : details.minutes);
             int after = Library.flags(p, m[3]);
             boolean gone = flag == Library.WATCHED && (after & Library.WATCHED) != 0 && IptvStore.forgetTitle(this, x.key());
             notice(IptvStore.markNotice(flag, before, after, gone));
@@ -6022,10 +6068,21 @@ public class IptvActivity extends Activity {
         for (org.json.JSONArray t : Library.raw(Profiles.prefs(this))) {
             mine.add(new String[]{t.optString(0), t.optString(1), t.optString(2), t.optString(3), t.optString(4), t.optString(11)});
         }
+        return ownEntry(x, mine);
+    }
+
+    /**
+     * Which of the viewer's own entries `mine` is `x`: the same name and the very same year only. The viewer's
+     * small library often holds just one of two shows with one name (The Office, US and UK), so a single near
+     * hit there, as pick allows for the catalogue, would put the mark on the wrong one.
+     */
+    static String[] ownEntry(Xtream.Item x, List<String[]> mine) {
+        if (x.year.isEmpty()) return null;
         try {
             String[] h = pick(x, x.clean, mine);
             String shorter = withoutLanguage(x.clean);
-            return h == null && shorter != null ? pick(x, shorter, mine) : h;
+            if (h == null && shorter != null) h = pick(x, shorter, mine);
+            return h != null && x.year.equals(h[1]) ? h : null;
         } catch (RuntimeException e) {               // a year that is not a number: no match, rather than a crash
             return null;
         }
