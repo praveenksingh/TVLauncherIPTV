@@ -694,4 +694,95 @@ public class LogicTest {
         assertEquals("en", OpenSubs.code("en"));
         assertEquals("hi", OpenSubs.code("hi"));
     }
+
+    private static java.util.List<String[]> titles(int films, int series) {
+        java.util.List<String[]> out = new java.util.ArrayList<>();
+        // Series first and in a run, as a popularity list gives them.
+        for (int i = 0; i < series; i++) out.add(new String[]{"S" + i, "2020", "", "ts" + i, "US", ""});
+        for (int i = 0; i < films; i++) out.add(new String[]{"F" + i, "2020", "", "tm" + i, "US", ""});
+        return out;
+    }
+
+    private static int seriesIn(java.util.List<String[]> l) {
+        int n = 0;
+        for (String[] t : l) if (Charts.isSeries(t)) n++;
+        return n;
+    }
+
+    @Test
+    public void seeAllIsHalfFilmsHalfSeries() {
+        java.util.List<String[]> half = Charts.balanced(titles(40, 80), 20);
+        assertEquals(20, half.size());
+        assertEquals(10, seriesIn(half));
+        assertEquals("S0", half.get(0)[0]);              // the best of each kind first, in turn
+        assertEquals("F0", half.get(1)[0]);
+        // Too few films: series fill the rest.
+        java.util.List<String[]> few = Charts.balanced(titles(3, 80), 20);
+        assertEquals(20, few.size());
+        assertEquals(17, seriesIn(few));
+        // One kind only: its first twenty, in order.
+        java.util.List<String[]> films = Charts.balanced(titles(30, 0), 20);
+        assertEquals(20, films.size());
+        assertEquals("F19", films.get(19)[0]);
+        // Fewer than asked for: all of them, none twice.
+        assertEquals(7, Charts.balanced(titles(3, 4), 20).size());
+    }
+
+    @Test
+    public void tomatoListsAreInTomatometerOrder() {
+        java.util.List<String[]> l = new java.util.ArrayList<>();
+        l.add(new String[]{"A", "", "95", "tm1", "US", "9.0"});
+        l.add(new String[]{"B", "", "100", "tm2", "US", "8.5"});
+        l.add(new String[]{"C", "", "100", "tm3", "US", "8.1"});
+        java.util.List<String[]> sorted = Charts.byTomato("rt_m", l);
+        assertEquals("B", sorted.get(0)[0]);             // equals keep their IMDb order
+        assertEquals("C", sorted.get(1)[0]);
+        assertEquals("A", sorted.get(2)[0]);
+        assertEquals("A", Charts.byTomato("imdb_m", l).get(0)[0]);
+    }
+
+    @Test
+    public void aNewsChannelIsNotALocalStation() {
+        assertTrue("wnyw new york".matches(Sports.CALL_SIGN));
+        assertTrue("kabc".matches(Sports.CALL_SIGN));
+        assertFalse("news channel".matches(Sports.CALL_SIGN));
+        assertFalse("news now".matches(Sports.CALL_SIGN));
+        assertFalse("kids".matches(Sports.CALL_SIGN));
+        assertFalse("soul tv".matches(Sports.CALL_SIGN));
+    }
+
+    @Test
+    public void releaseShowsItsMonthWhenKnown() {
+        assertEquals("Apr 2022", Charts.releasedWords("2022-04", "2022"));
+        assertEquals("Dec 1999", Charts.releasedWords("1999-12", ""));
+        assertEquals("2022", Charts.releasedWords(null, "2022"));
+        assertEquals("2021", Charts.releasedWords("2022-04", "2021"));     // the two disagree: the plain year stands
+        assertEquals("2022", Charts.releasedWords("2022-13", "2022"));
+        assertEquals("", Charts.releasedWords(null, null));
+    }
+
+    private static String holiday(int year, int month, int day) {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        c.clear();
+        c.set(year, month - 1, day, 12, 0);
+        Holidays.Day d = Holidays.on(c);
+        return d == null ? null : d.greeting;
+    }
+
+    @Test
+    public void daysOffAreKnown() {
+        assertEquals("Happy Labor Day", holiday(2026, 9, 7));
+        assertNull(holiday(2026, 9, 14));
+        assertEquals("Happy Thanksgiving", holiday(2026, 11, 26));
+        assertEquals("Enjoy the long weekend", holiday(2026, 11, 27));
+        assertNull(holiday(2026, 11, 28));
+        assertEquals("Happy Thanksgiving", holiday(2029, 11, 22));         // a November that starts on a Thursday
+        assertEquals("Enjoy the long weekend", holiday(2029, 11, 23));
+        assertEquals("Memorial Day", holiday(2026, 5, 25));
+        assertNull(holiday(2026, 5, 18));
+        assertEquals("Martin Luther King Jr. Day", holiday(2027, 1, 18));
+        assertEquals("Merry Christmas", holiday(2026, 12, 25));
+        assertEquals("Happy New Year", holiday(2027, 1, 1));
+        assertNull(holiday(2026, 3, 10));
+    }
 }

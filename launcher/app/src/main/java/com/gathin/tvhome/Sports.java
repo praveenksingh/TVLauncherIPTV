@@ -379,7 +379,9 @@ final class Sports {
         long now = System.currentTimeMillis(), today = startOfToday(), endTomorrow = today + 2 * 86_400_000L;
         List<String[]> asks = new ArrayList<>();
         for (String[] l : BIG)
-            for (int d = 0; d < 2; d++) asks.add(new String[]{l[0], l[1], BASE + l[0] + "/scoreboard?dates=" + day.format(new Date(now + d * 86_400_000L))});
+            // Yesterday's board too: a late kick-off (10:30 PM Eastern) is filed under the day it began, and is
+            // still being played, or just over, after midnight Eastern.
+            for (int d = -1; d < 2; d++) asks.add(new String[]{l[0], l[1], BASE + l[0] + "/scoreboard?dates=" + day.format(new Date(now + d * 86_400_000L))});
         asks.add(new String[]{F1, "Formula 1", BASE + F1 + "/scoreboard"});
         List<java.util.concurrent.Future<List<Game>>> jobs = new ArrayList<>();
         for (final String[] a : asks) jobs.add(NET.submit(() -> board(p, a[0], a[1], a[2])));
@@ -840,6 +842,13 @@ final class Sports {
     }
 
     /** How well a channel's name matches a broadcaster: the name itself best, an affiliate ("ABC 7 New York") next; -1 if not it. */
+    /**
+     * A local station's call sign after its network's name ("FOX WNYW New York", "NBC KNBC"): four letters starting
+     * with W or K. Any four letters used to pass, so "FOX News Channel" and "NBC News NOW" counted as local FOX and
+     * NBC stations and a game could open the news.
+     */
+    static final String CALL_SIGN = "(?!kids\\b)[wk][a-z]{3}\\b.*";
+
     private static int score(Xtream.Item x, String alias) {
         String b = bare(x.name);
         String raw = x.name.toLowerCase(Locale.US);
@@ -847,7 +856,7 @@ final class Sports {
         boolean elsewhere = raw.matches("(?s).*\\b(uk|ca|mx|au|nz|ar|br|es|latino|latam|deportes|español|espanol|africa|india|in|caribbean|asia)\\b.*");
         int s;
         if (b.equals(alias)) s = 100;
-        else if (b.startsWith(alias + " ") && b.substring(alias.length() + 1).matches("\\d+.*|\\(.*|[a-z]{4} .*|(new york|los angeles|chicago|nashville|boston|philadelphia|washington|atlanta|dallas|miami).*"))
+        else if (b.startsWith(alias + " ") && b.substring(alias.length() + 1).matches("\\d+.*|\\(.*|" + CALL_SIGN + "|(new york|los angeles|chicago|nashville|boston|philadelphia|washington|atlanta|dallas|miami).*"))
             s = 70;                                            // a network's local station
         else return -1;
         if (us) s += 10;

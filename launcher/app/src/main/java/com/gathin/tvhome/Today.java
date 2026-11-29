@@ -168,6 +168,10 @@ final class Today {
     private List<Xtream.Item> mineList = new ArrayList<>();
     private ScrollView scroll;
     private LinearLayout body;
+    /** Between the top bar and the scrolling pictures: a See all page's heading, kind buttons and details line. */
+    private LinearLayout pinned;
+    /** Where the next grid's details line goes; null = in the page, just above its pictures. */
+    private LinearLayout aboutHome;
     /** Set when a trailer is opened, so the page is still here on the way back. Cleared when it is seen again. */
     boolean stayOpen;
     private TextView status;
@@ -206,10 +210,16 @@ final class Today {
         return page != null;
     }
 
+    /** While the sheet is up over this page, none of its cards can take the selector. */
+    void setFocusBlocked(boolean blocked) {
+        if (page instanceof ViewGroup) ((ViewGroup) page).setDescendantFocusability(
+                blocked ? ViewGroup.FOCUS_BLOCK_DESCENDANTS : ViewGroup.FOCUS_AFTER_DESCENDANTS);
+    }
+
     /** The two pages this class shows, side by side to the left of the apps: home, then Movies, then News. */
     static final int MOVIES = 0, NEWS = 1;
     /** What the two pages are called, on the pages themselves and in the Control Center. */
-    static final String NAME_MOVIES = "Watch Next", NAME_NEWS = "Daily Brief";
+    static final String NAME_MOVIES = "Encore", NAME_NEWS = "Prelude";
     private int mode = MOVIES;
 
     /** Lite mode: forgets every saved headline, logo and poster, in memory and on disk. */
@@ -372,6 +382,10 @@ final class Today {
         header.addView(way);
         column.addView(header);
         topBar = header;
+
+        pinned = new LinearLayout(a);
+        pinned.setOrientation(LinearLayout.VERTICAL);
+        column.addView(pinned, new LinearLayout.LayoutParams(-1, -2));
 
         scroll = new ScrollView(a);
         scroll.setVerticalScrollBarEnabled(false);
@@ -577,7 +591,7 @@ final class Today {
                     break;
                 }
                 if (e.getRepeatCount() == 0) {
-                    final Runnable open = () -> a.sheet.show(() -> a.sheet.settingsPage(a.sheet::close, mode == NEWS ? "News" : "Watch Next"), this::reload);
+                    final Runnable open = () -> a.sheet.show(() -> a.sheet.settingsPage(a.sheet::close, mode == NEWS ? "News" : "Encore"), this::reload);
                     if (Profiles.kid(a)) a.picker.askPin(open);          // a child's profile: the grown-up's PIN first
                     else open.run();
                 }
@@ -595,6 +609,11 @@ final class Today {
         if (page == null) return;
         int y = scroll.getScrollY(), focusAt = items.indexOf(page.findFocus());
         String wantKey = keyOf(page.findFocus());
+        // An "All" card just pressed is gone from the new page: the selector stays where it was, on the title that
+        // took the card's place. Looked for by its words, it was found on another row's "All 20" card, and the
+        // page jumped there.
+        if (stayInPlace) wantKey = null;
+        stayInPlace = false;
         if (place != null) {
             focusAt = place[0];
             y = place[1];
@@ -604,6 +623,7 @@ final class Today {
         }
         items.clear();
         body.removeAllViews();
+        pinned.removeAllViews();
         renderGen++;
         fresh = focusAt < 0 && y == 0;
         if (stage != null) {
@@ -682,7 +702,7 @@ final class Today {
                 // Search first, then the viewer's own lists, each one press away.
                 LinearLayout top = new LinearLayout(a);
                 top.setPadding(px(2), px(4), 0, 0);
-                TextView find = (TextView) pill("\u2315   Search Watch Next", (Runnable) () -> a.search.show(null, true));
+                TextView find = (TextView) pill("\u2315   Search Encore", (Runnable) () -> a.search.show(null, true));
                 find.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                 find.setMinWidth(px(250));
                 find.setPadding(px(16), px(7), px(16), px(7));
@@ -1010,15 +1030,16 @@ final class Today {
      */
     private List<String[]> pick(List<String[]> all, java.util.Set<String> seen, int n) {
         if (all == null) return null;
-        List<String[]> out = new ArrayList<>();
+        List<String[]> can = new ArrayList<>();
         SharedPreferences p = a.prefs();
         for (String[] t : all) {
-            if (out.size() >= n) break;
             int fl = Library.flags(p, t[3]);
-            if (seen.contains(t[3]) || (fl & Library.DISLIKED) != 0 || ((fl & Library.WATCHED) != 0 && Library.hidesWatched(p))) continue;
-            seen.add(t[3]);
-            out.add(t);
+            if (seen.contains(t[3]) || (fl & Library.DISLIKED) != 0 || Library.hidden(p, fl)) continue;
+            can.add(t);
         }
+        // Half films, half series where the list has both; a list of one kind is its first `n` as before.
+        List<String[]> out = Charts.balanced(can, n);
+        for (String[] t : out) seen.add(t[3]);
         return out;
     }
 
@@ -1061,6 +1082,7 @@ final class Today {
         }
         stills(titles, expanded.contains(key) ? titles.size() : first, () -> {
             expanded.add(key);
+            stayInPlace = true;
             render();
         });
     }
@@ -1077,7 +1099,7 @@ final class Today {
         about.setSingleLine(true);
         about.setEllipsize(TextUtils.TruncateAt.END);
         about.setPadding(px(8), px(10), 0, 0);
-        body.addView(about);
+        (aboutHome != null ? aboutHome : body).addView(about);
         int n = Math.min(shown, titles.size());
         boolean cut = n < titles.size();
         if (cut) n = Math.max(0, n - 1);                       // the last place says "All"
@@ -1143,22 +1165,56 @@ final class Today {
         int flags = Library.flags(a.prefs(), item[3]) & ~omitMark;
         String marks = ((flags & Library.WATCHED) != 0 ? "  \u2713" : "") + ((flags & Library.LIKED) != 0 ? "  \u2665\uFE0E" : "")
                 + ((flags & Library.WATCHLIST) != 0 ? "  +" : "");
-        final TextView t = text(item[0] + marks, 12, (flags & Library.WATCHED) != 0 ? 0x99FFFFFF : 0xE6FFFFFF);
+        final int quiet = (flags & Library.WATCHED) != 0 ? 0x99FFFFFF : 0xE6FFFFFF;
+        final TextView t = text(item[0], 12, quiet);
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
-        t.setPadding(px(2), px(6), px(2), 0);
-        card.addView(t);
+        t.setMarqueeRepeatLimit(-1);
+        // The name and its marks (watched, liked, on the watchlist) side by side: a long name is cut short, never
+        // the marks, which used to be the first thing lost ("Drishyam: The Conclusion..." hid that it was liked).
+        final LinearLayout line = new LinearLayout(a);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.setPadding(px(2), px(6), px(2), 0);
+        line.addView(t, new LinearLayout.LayoutParams(-2, -2));
+        final TextView mk = marks.isEmpty() ? null : text(marks, 12, quiet);
+        if (mk != null) {
+            mk.setSingleLine(true);
+            line.addView(mk, new LinearLayout.LayoutParams(-2, -2));
+            final int need = (int) Math.ceil(mk.getPaint().measureText(marks));
+            line.addOnLayoutChangeListener((v, x0, y0, x1, y1, ox0, oy0, ox1, oy1) -> {
+                final int room = (x1 - x0) - v.getPaddingLeft() - v.getPaddingRight() - need;
+                if (room > 0 && t.getMaxWidth() != room) t.post(() -> t.setMaxWidth(room));
+            });
+        }
+        card.addView(line);
+        final boolean[] rolling = {false};
         card.setOnFocusChangeListener((v, f) -> {
             rim.setVisibility(f ? View.VISIBLE : View.INVISIBLE);
             card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).start();
-            t.setTextColor(f ? 0xFFFFFFFF : (flags & Library.WATCHED) != 0 ? 0x99FFFFFF : 0xE6FFFFFF);
+            t.setTextColor(f ? 0xFFFFFFFF : quiet);
+            if (mk != null) mk.setTextColor(f ? 0xFFFFFFFF : quiet);
+            // A name too long for its place rolls slowly past while its picture is selected, so it can be read in
+            // full. Only then: a name that fits is left alone, and so is the page's layout.
+            android.text.Layout words = t.getLayout();
+            boolean cut = words != null && words.getLineCount() > 0 && words.getEllipsisCount(0) > 0;
+            if (f && cut) {
+                rolling[0] = true;
+                t.setEllipsize(TextUtils.TruncateAt.MARQUEE);
+                t.setSelected(true);
+            } else if (!f && rolling[0]) {
+                rolling[0] = false;
+                t.setSelected(false);
+                t.setEllipsize(TextUtils.TruncateAt.END);
+            }
             if (f) keepInView(card, about);
             aboutFollows(card, about, f);
             if (f) {
                 about.setTextColor(0xE6FFFFFF);
                 StringBuilder sb = new StringBuilder(item[0]);
-                if (item[1] != null && !item[1].isEmpty()) sb.append("   \u00B7   ").append(item[1]);
-                String runtime = Charts.runtime(item[3]);
+                String when = Charts.released(item[3], item[1]);
+                if (!when.isEmpty()) sb.append("   \u00B7   ").append(when);
+                String seasons = Charts.seasons(item[3]), runtime = Charts.runtime(item[3]);
+                if (!seasons.isEmpty()) sb.append("   \u00B7   ").append(seasons);
                 if (!runtime.isEmpty()) sb.append("   \u00B7   ").append(runtime);
                 if (item.length > 5 && !item[5].isEmpty()) sb.append("   \u00B7   IMDb ").append(item[5]);
                 if (!item[2].isEmpty()) sb.append("   \u00B7   Rotten Tomatoes ").append(item[2]).append('%');
@@ -1199,7 +1255,8 @@ final class Today {
             card.getLocationOnScreen(lc);
             about.getLocationOnScreen(la);
             int above = lc[1] - la[1];
-            int top = above > 0 && above < px(300) ? above + px(6) : px(14);
+            // A details line fixed above the list needs no room kept for it.
+            int top = about.getParent() != pinned && above > 0 && above < px(300) ? above + px(6) : px(14);
             card.requestRectangleOnScreen(new android.graphics.Rect(0, -top, card.getWidth(), card.getHeight() + px(22)), false);
         });
     }
@@ -1681,7 +1738,7 @@ final class Today {
         LinearLayout line2 = new LinearLayout(a);
         line2.setGravity(Gravity.CENTER_VERTICAL);
         line2.setPadding(0, px(10), 0, 0);
-        TextView facts = text(item[1] + (info != null && info.minutes > 0 ? "   ·   " + info.minutes + " min" : ""), 13, 0xD9FFFFFF);
+        TextView facts = text(Charts.released(item[3], item[1]) + (info != null && info.minutes > 0 ? "   ·   " + info.minutes + " min" : ""), 13, 0xD9FFFFFF);
         facts.setSingleLine(true);
         line2.addView(facts);
         String imdb = info != null && !info.imdb.isEmpty() ? info.imdb : item.length > 5 ? item[5] : "";
@@ -1786,7 +1843,7 @@ final class Today {
         }
         for (final String[] offer : ordered) {
             final android.content.Intent i = offer[2].isEmpty() ? null : offerIntent(offer[2]);
-            offers.addView(offerCard(offer[0], "STREAM".equals(offer[1]) ? "Included" : "RENT".equals(offer[1]) ? "Rent" : "Buy",
+            offers.addView(offerCard(offer[0], offer.length > 3 ? offer[3] : "", "STREAM".equals(offer[1]) ? "Included" : "RENT".equals(offer[1]) ? "Rent" : "Buy",
                     opens(i) ? () -> {
                         stayOpen = true;
                         Charts.started(a.prefs(), item);
@@ -1837,7 +1894,7 @@ final class Today {
         List<String> plain = new ArrayList<>();
         if (!info.age.isEmpty()) plain.add("Rated " + info.age);
         if (info.minutes > 0) plain.add(info.minutes + " minutes");
-        if (!item[1].isEmpty()) plain.add("Released " + item[1]);
+        if (!item[1].isEmpty()) plain.add("Released " + Charts.released(item[3], item[1]));
         if (!info.imdbVotes.isEmpty()) plain.add("IMDb " + imdb + " from " + info.imdbVotes + " votes");
         if (!info.tmdb.isEmpty()) plain.add("TMDB " + info.tmdb);
         if (!info.justWatch.isEmpty()) plain.add("JustWatch " + info.justWatch);
@@ -1939,20 +1996,40 @@ final class Today {
         return col;
     }
 
-    /** A service under Where to Watch: its name and how (included, rent, buy). Quiet and not selectable when its app is missing. */
-    private View offerCard(String name, String how, final Runnable press) {
+    /**
+     * A service under Where to Watch: its logo as a small rounded square, then its name and how (included, rent,
+     * buy). Quiet and not selectable when its app is missing. A service with no logo is the two lines alone.
+     */
+    private View offerCard(String name, String icon, String how, final Runnable press) {
         final LinearLayout c = new LinearLayout(a);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(px(18), px(12), px(18), px(12));
+        c.setGravity(Gravity.CENTER_VERTICAL);
+        c.setPadding(px(icon.isEmpty() ? 18 : 12), px(10), px(18), px(10));
         c.setBackground(rest(px(14)));
+        if (!icon.isEmpty()) {
+            ImageView logo = new ImageView(a);
+            logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            // A faint plate until the logo arrives (and if it never does), so the card keeps its shape.
+            android.graphics.drawable.GradientDrawable plate = new android.graphics.drawable.GradientDrawable();
+            plate.setColor(0x1FFFFFFF);
+            logo.setBackground(plate);
+            Kit.clip(logo, px(8));
+            if (press == null) logo.setAlpha(0.45f);          // as quiet as the words beside it
+            IptvStore.picture(icon, logo, px(36));
+            LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(px(36), px(36));
+            il.setMarginEnd(px(12));
+            c.addView(logo, il);
+        }
+        LinearLayout words = new LinearLayout(a);
+        words.setOrientation(LinearLayout.VERTICAL);
         TextView n = text(name, 14, press != null ? 0xFFFFFFFF : 0x80FFFFFF);
         n.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         n.setSingleLine(true);
-        c.addView(n);
+        words.addView(n);
         TextView h = text(press != null ? how : how + "   ·   app not on this TV", 12, press != null ? 0xA6FFFFFF : 0x73FFFFFF);
         h.setSingleLine(true);
         h.setPadding(0, px(2), 0, 0);
-        c.addView(h);
+        words.addView(h);
+        c.addView(words);
         if (press != null) {
             c.setFocusable(true);
             c.setTag(press);
@@ -2723,7 +2800,7 @@ final class Today {
             name.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
             name.setPadding(px(2), px(26), 0, 0);
             body.addView(name);
-            String facts = t[1] + (t.length > 5 && !t[5].isEmpty() ? "   \u00B7   IMDb " + t[5] : "")
+            String facts = Charts.released(t[3], t[1]) + (t.length > 5 && !t[5].isEmpty() ? "   \u00B7   IMDb " + t[5] : "")
                     + (t[2].isEmpty() ? "" : "   \u00B7   Rotten Tomatoes " + t[2] + "%") + "   \u00B7   " + (t[3].startsWith("ts") ? "Series" : "Film");
             TextView meta = text(facts, 14, 0xCCFFFFFF);
             meta.setPadding(px(2), px(6), 0, 0);
@@ -2884,9 +2961,8 @@ final class Today {
                 body.addView(wait);
                 return;
             }
-            plain = true;
-            wide(detailList, 1);
-            plain = false;
+            // The five as pictures, like every other list (they were a bare column of names and scores).
+            allPictures(detailList);
             return;
         }
         if (detail[0] == -2) {
@@ -2955,8 +3031,9 @@ final class Today {
             body.addView(wait);
             return;
         }
-        rankPictures = "top".equals(cat[2]);       // a chart's See all keeps its places, 1 to 60
-        allPictures(kindChoice(pick(detailList, new java.util.HashSet<String>(), Charts.SEE_ALL)));
+        rankPictures = "top".equals(cat[2]);       // a chart's See all is numbered, 1 to 100
+        // Everything not watched or disliked, then a hundred of it: half films, half series where there are both.
+        allPictures(kindChoice(pick(detailList, new java.util.HashSet<String>(), Integer.MAX_VALUE), Charts.SEE_ALL));
         rankPictures = false;
     }
 
@@ -2966,20 +3043,33 @@ final class Today {
 
     /** Which kind a See all page shows: 0 both, 1 films, 2 series. Chosen on the page; a new page starts with both. */
     private int detailKind;
+    /** Set by an "All" card for the redraw it asks for: keep the selector at its place (see render). */
+    private boolean stayInPlace;
 
     /**
      * Over a list with both films and series: "All · Films · Series", one press each, the choice ticked. Returns
      * the titles of the chosen kind.
      */
     private List<String[]> kindChoice(List<String[]> all) {
-        int films = 0, series = 0;
-        for (String[] t : all) if (Charts.isSeries(t)) series++;
-        else films++;
-        if (films == 0 || series == 0) return all;
+        return kindChoice(all, Integer.MAX_VALUE);
+    }
+
+    /**
+     * As above, showing `most` titles at the most: "All" is then half films and half series as far as both go, and
+     * "Films" or "Series" the first `most` of that kind.
+     */
+    private List<String[]> kindChoice(List<String[]> all, int most) {
+        List<String[]> filmList = new ArrayList<>(), seriesList = new ArrayList<>();
+        for (String[] t : all) (Charts.isSeries(t) ? seriesList : filmList).add(t);
+        boolean capped = most < Integer.MAX_VALUE;
+        List<String[]> both = capped ? Charts.balanced(all, most) : all;
+        if (filmList.isEmpty() || seriesList.isEmpty()) return both;
+        if (filmList.size() > most) filmList = filmList.subList(0, most);
+        if (seriesList.size() > most) seriesList = seriesList.subList(0, most);
         LinearLayout row = new LinearLayout(a);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(px(2), px(12), 0, px(2));
-        String[] names = {"All  " + all.size(), "Films  " + films, "Series  " + series};
+        String[] names = {"All  " + both.size(), "Films  " + filmList.size(), "Series  " + seriesList.size()};
         for (int k = 0; k < 3; k++) {
             final int kind = k;
             row.addView(pill((detailKind == k ? "\u2713  " : "") + names[k], (Runnable) () -> {
@@ -2988,15 +3078,21 @@ final class Today {
             }));
         }
         body.addView(row);
-        if (detailKind == 0) return all;
-        List<String[]> out = new ArrayList<>();
-        for (String[] t : all) if (Charts.isSeries(t) == (detailKind == 2)) out.add(t);
-        return out;
+        return detailKind == 0 ? both : detailKind == 2 ? seriesList : filmList;
     }
 
     /** Every title of a list as pictures, as on the main page (no "All" card: this is the whole list). */
     private void allPictures(List<String[]> titles) {
+        // A long list scrolls under its own heading: what was drawn so far (the heading, the All / Films / Series
+        // buttons) and the details line stay put above the pictures.
+        while (body.getChildCount() > 0) {
+            View v = body.getChildAt(0);
+            body.removeViewAt(0);
+            pinned.addView(v);
+        }
+        aboutHome = pinned;
         stills(titles, titles.size(), null);
+        aboutHome = null;
     }
 
     /** Finds the focused title's trailer and plays it in the YouTube app. */

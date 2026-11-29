@@ -110,10 +110,18 @@ public class IptvActivity extends Activity {
                     }
                     return next == null || next == sideList || within(next, sideList) ? focused : next;
                 }
+                // And the other way: Down from the last category stays on it. The nearest thing below was a poster
+                // or a channel further down the list beside it, so the selector left the categories by itself (and
+                // on Live TV a preview started). The list is entered with Right. Up still reaches the tabs.
+                if (direction == View.FOCUS_DOWN && next != null && focused != null && sideList != null
+                        && sideList.isAttachedToWindow() && within(focused, sideList) && !within(next, sideList)) return focused;
                 return next;
             }
         };
-        root.setBackgroundColor(0xFF0B0B10);
+        // A holiday (an extra): the day's two colours, faintly, behind everything; an ordinary day is plain.
+        holiday = Extras.on(Profiles.prefs(this), "x_holidays") && !Profiles.kid(this) ? Holidays.today() : null;
+        if (holiday != null) root.setBackground(Holidays.wash(holiday, 0xFF0B0B10));
+        else root.setBackgroundColor(0xFF0B0B10);
         // Nothing is cut at its own box: a selected piece grows a little and its rim must stay whole.
         root.setClipChildren(false);
         root.setClipToPadding(false);
@@ -447,6 +455,14 @@ public class IptvActivity extends Activity {
         inFront = true;
         main.removeCallbacks(sportsWatch);
         main.postDelayed(sportsWatch, 3000);
+        if (holiday != null && !greeted) {
+            greeted = true;
+            final Holidays.Day day = holiday;
+            // A moment after the screen is up, and only if it still is (not when a tile went straight to the player).
+            main.postDelayed(() -> {
+                if (inFront && !isFinishing()) notice(day.greeting);
+            }, 900);
+        }
     }
 
     @Override
@@ -459,6 +475,9 @@ public class IptvActivity extends Activity {
     }
 
     private boolean returning;
+    /** Today's holiday, if it is one and the extra is on; its greeting is said once, when the screens first show. */
+    private Holidays.Day holiday;
+    private boolean greeted;
 
     // ---- Sport: one watcher for the whole app (never over a video: the player is a screen of its own) ----------
 
@@ -592,6 +611,10 @@ public class IptvActivity extends Activity {
     private boolean wasBusy;
     /** The lists finished while a drop-down was open: drawn again once it closes (the old rows point at deleted ones). */
     private boolean redrawDue;
+    /** IptvDb.replaced as last seen by `watch`, per library. */
+    /** True once the tab in front was drawn again for a library that landed during the refresh now running. */
+    private boolean drawnForRefresh;
+    private final int[] seenReplaced = {IptvDb.replaced.get(0), IptvDb.replaced.get(1), IptvDb.replaced.get(2)};
     private final Runnable watch = new Runnable() {
         @Override
         public void run() {
@@ -602,18 +625,32 @@ public class IptvActivity extends Activity {
                 fl.weight = Math.max(0.02f, Math.min(1f, Xtream.progress));
                 statusBar.getChildAt(0).setLayoutParams(fl);
             }
-            if (wasBusy && !Xtream.busy) {
-                notice(Xtream.problem.isEmpty() ? "Your lists are up to date" : Xtream.problem);
-                // Drawn again with the new lists, unless a drop-down is open or something is being typed.
-                // A drop-down only puts it off until it closes; typing (the Search tab) keeps what is there.
-                View f = root.findFocus();
-                if (stack.isEmpty() && current != null && !(f instanceof EditText)) {
-                    if (menuView == null) rebuild();
-                    else redrawDue = true;
+            // A library that has just been replaced: the list on its own tab holds row numbers that no longer exist
+            // (blank places, a channel that plays alone), so that tab is drawn again as soon as its library lands,
+            // not only when all three are done. Home holds no such list: it waits for the end, as before.
+            boolean landed = false;
+            for (int k = 0; k < 3; k++) {
+                int n = IptvDb.replaced.get(k);
+                if (n != seenReplaced[k]) {
+                    seenReplaced[k] = n;
+                    if (tab == k + 1) landed = true;
                 }
-            } else if (redrawDue && stack.isEmpty() && current != null && menuView == null && !(root.findFocus() instanceof EditText)) {
+            }
+            if (landed) drawnForRefresh = true;
+            boolean done = wasBusy && !Xtream.busy;
+            // At the end everything is drawn once more, unless this tab was already drawn with its new list (a
+            // second redraw would only take the selector back to the start again). A refresh that failed is shown.
+            boolean again = landed || (done && (!drawnForRefresh || !Xtream.problem.isEmpty()));
+            if (done) drawnForRefresh = false;
+            // Not while something is being typed (the Search tab keeps what is there) or a page is open over the
+            // tabs (Back draws the tab afresh).
+            if (again && stack.isEmpty() && current != null && !(root.findFocus() instanceof EditText)) redrawDue = true;
+            // A drop-down only puts it off until it closes. Behind the player nothing is drawn: coming back does it.
+            if (redrawDue && inFront && stack.isEmpty() && current != null && menuView == null && !(root.findFocus() instanceof EditText)) {
                 rebuild();
             }
+            // Said after the redraw, which clears the screen (said before it, the line was wiped at once).
+            if (done) notice(Xtream.problem.isEmpty() ? "Your lists are up to date" : Xtream.problem);
             wasBusy = Xtream.busy;
             main.postDelayed(this, 500);
         }
@@ -1456,6 +1493,7 @@ public class IptvActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        UiAudit.move(this, e, tab != SETTINGS && tab != SEARCH);   // notes any odd jump of the selector in the log (never words from Settings)
         if (navView != null && menuView == null) {
             int k = e.getKeyCode();
             if (k == KeyEvent.KEYCODE_BACK) {
@@ -5217,7 +5255,7 @@ public class IptvActivity extends Activity {
         final java.util.function.IntConsumer markIt = flag -> {
             final String[] m = match;
             if (m == null) {
-                notice(matchTried ? "This title was not found in Watch Next's catalogue" : "Still looking this title up");
+                notice(matchTried ? "This title was not found in Encore's catalogue" : "Still looking this title up");
                 return;
             }
             final Charts.Info details = matchInfo;

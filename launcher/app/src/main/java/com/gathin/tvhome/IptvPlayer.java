@@ -1453,11 +1453,38 @@ public class IptvPlayer extends Activity implements Player.Listener {
 
     // ---- coming and going ------------------------------------------------------------------------------
 
+    /** The player on screen right now, for the sleep timer. Main thread only. */
+    private static IptvPlayer front;
+    /** True when leaving paused a picture that was playing: coming straight back starts it again. */
+    private boolean pausedByLeaving;
+
+    /** The sleep timer has run out: stop the picture if this player is the one showing. */
+    static void pauseForSleep() {
+        IptvPlayer p = front;
+        if (p == null || p.player == null) return;
+        p.pausedByLeaving = false;
+        p.remember();
+        p.player.pause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        front = this;
+        // Back from something that only covered the player (the voice overlay, a system box): carry on.
+        if (pausedByLeaving && player != null) player.play();
+        pausedByLeaving = false;
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
+        if (front == this) front = null;
         remember();
-        if (player != null) player.pause();
+        if (player != null) {
+            pausedByLeaving = player.getPlayWhenReady();
+            player.pause();
+        }
     }
 
     @Override

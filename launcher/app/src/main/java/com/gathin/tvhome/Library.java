@@ -112,14 +112,22 @@ final class Library {
 
     /** Whether "Hide what I've watched" is on: watched titles leave the recommendation and chart grids. */
     static boolean hidesWatched(SharedPreferences p) {
-        return p.getBoolean("hide_watched", false);
+        return p.getBoolean("hide_watched", true);
     }
 
-    /** The titles not marked Watched, when "Hide what I've watched" is on; else the list as it is. */
+    /**
+     * True for a title that is left out of the lists because it has been watched. One that is also liked stays:
+     * it is worth watching again. Nothing is left out when "Hide what I've watched" is off.
+     */
+    static boolean hidden(SharedPreferences p, int flags) {
+        return (flags & WATCHED) != 0 && (flags & LIKED) == 0 && hidesWatched(p);
+    }
+
+    /** The list without the watched titles that are left out (see hidden). */
     static List<String[]> unwatched(SharedPreferences p, List<String[]> titles) {
         if (titles == null || !hidesWatched(p)) return titles;
         List<String[]> out = new ArrayList<>();
-        for (String[] t : titles) if (t == null || t.length < 4 || (flags(p, t[3]) & WATCHED) == 0) out.add(t);
+        for (String[] t : titles) if (t == null || t.length < 4 || !hidden(p, flags(p, t[3]))) out.add(t);
         return out;
     }
 

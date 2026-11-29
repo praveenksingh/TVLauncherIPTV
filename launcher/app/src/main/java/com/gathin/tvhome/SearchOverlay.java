@@ -102,7 +102,7 @@ final class SearchOverlay {
         top.setPadding(px(16), 0, px(12), 0);
         top.addView(text("⌕", 24, 0xD9FFFFFF));
         box = new EditText(a);
-        box.setHint(onlyNext ? "Search Watch Next" : "Search films and series");
+        box.setHint(onlyNext ? "Search Encore" : "Search films and series");
         box.setHintTextColor(0x99FFFFFF);
         box.setTextColor(0xFFFFFFFF);
         box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
@@ -261,7 +261,7 @@ final class SearchOverlay {
                     }
                 }
             } catch (Exception e) {
-                Log.w(TAG, "Watch Next search failed: " + e);
+                Log.w(TAG, "Encore search failed: " + e);
             }
             main.post(() -> {
                 if (mineAsk != asked || results == null) return;
@@ -356,13 +356,13 @@ final class SearchOverlay {
         final Object hadId = had == null ? null : had.getTag();
         results.removeAllViews();
         if (words.length() < 2) {
-            hint.setText((onlyNext ? "Looks in your watchlist, likes, watched titles and what Watch Next is showing." : "Type, or hold the microphone button on the remote and say it.")
+            hint.setText((onlyNext ? "Looks in your watchlist, likes, watched titles and what Encore is showing." : "Type, or hold the microphone button on the remote and say it.")
                     + "   Back closes.");
             return;
         }
         final Set<String> shown = new HashSet<>();
         if (!inNext.isEmpty()) {
-            caption("IN WATCH NEXT");
+            caption("IN ENCORE");
             for (Object[] hit : inNext) {
                 String[] t = (String[]) hit[0];
                 String where = (String) hit[1];
@@ -401,7 +401,7 @@ final class SearchOverlay {
             }
         }
         boolean any = !inNext.isEmpty() || (!onlyNext && !elsewhere.isEmpty());
-        hint.setText(looking ? "Searching…" : !any ? (onlyNext ? "Nothing by that name in Watch Next." : "Nothing by that name.")
+        hint.setText(looking ? "Searching…" : !any ? (onlyNext ? "Nothing by that name in Encore." : "Nothing by that name.")
                 : "OK opens the title's page, where you choose how to watch it.   Back closes.");
         if (hadId != null) {
             View again = results.findViewWithTag(hadId);

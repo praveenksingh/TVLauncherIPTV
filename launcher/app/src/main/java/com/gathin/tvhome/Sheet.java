@@ -60,6 +60,23 @@ final class Sheet {
         if (panel != null) Frost.refresh(panel);
     }
 
+    /**
+     * True when Up or Down from the focused row would land on something behind the sheet (a Watch Next card, the
+     * home screen). A list that can still scroll is left alone: it moves first, and is asked again at its end.
+     */
+    boolean wouldLeave(int direction) {
+        if (panel == null) return false;
+        View f = panel.findFocus();
+        if (f == null) return false;
+        View next = f.focusSearch(direction);
+        if (next == null || next == f) return false;
+        for (android.view.ViewParent p = next.getParent(); p != null; p = p.getParent()) if (p == panel) return false;
+        int way = direction == View.FOCUS_DOWN ? 1 : -1;
+        for (android.view.ViewParent p = f.getParent(); p instanceof View && p != panel; p = p.getParent())
+            if (p instanceof ScrollView && ((View) p).canScrollVertically(way)) return false;
+        return true;
+    }
+
     /** Back or Left-from-the-first-column: one step back. */
     void back() {
         up();
@@ -90,6 +107,7 @@ final class Sheet {
         ((ViewGroup) a.findViewById(android.R.id.content)).addView(p, lp);
         if (a.nightVeil != null) a.nightVeil.bringToFront();   // Night dim covers the sheet as well
         a.setHomeHidden(true, -56);
+        a.today.setFocusBlocked(true);          // nothing on the page behind can take the selector
         firstPage.run();
         p.setTranslationX(width);
         p.animate().translationX(0f).setDuration(Ui.SLIDE_IN_MS).setInterpolator(new DecelerateInterpolator(2.2f))
@@ -107,6 +125,9 @@ final class Sheet {
     /** Removes the sheet at once, for modules that open another screen. */
     void dismissNow() {
         if (panel == null) return;
+        // The page behind can take the selector again before the sheet goes: removed first, the sheet left the
+        // selector with nowhere to land, and on the pages that do not ask for it themselves it was lost.
+        a.today.setFocusBlocked(false);
         ((ViewGroup) a.findViewById(android.R.id.content)).removeView(panel);
         panel = null;
         Frost.setSheetClear(false);
@@ -236,14 +257,14 @@ final class Sheet {
                     "Movies and series, left of the apps. OK: on/off. Hold OK: customize.",
                     () -> {
                         p.edit().putBoolean("movies_on", !Today.moviesOn(p)).apply();
-                        say(Today.moviesOn(p) ? "Watch Next on: press Left from the first app." : "Watch Next off.");
+                        say(Today.moviesOn(p) ? "Encore on: press Left from the first app." : "Encore off.");
                     }, () -> settingsPage(this::mainPage));
             toggleChip(pages, Today.NAME_NEWS, true, () -> Today.enabled(p) ? "On" : "Off", () -> Today.enabled(p), Ui.GREEN,
-                    "News and weather, left of Watch Next. OK: on/off. Hold OK: customize.",
+                    "News and weather, left of Encore. OK: on/off. Hold OK: customize.",
                     () -> {
                         p.edit().putBoolean("today_on", !Today.enabled(p)).apply();
-                        say(Today.enabled(p) ? (Today.moviesOn(p) ? "Daily Brief on: it is left of Watch Next."
-                                : "Daily Brief on: press Left from the first app.") : "Daily Brief off.");
+                        say(Today.enabled(p) ? (Today.moviesOn(p) ? "Prelude on: it is left of Encore."
+                                : "Prelude on: press Left from the first app.") : "Prelude off.");
                     }, () -> settingsPage(this::mainPage));
         }
         LinearLayout who = row(rows, lite ? gap : 8);
@@ -451,7 +472,7 @@ final class Sheet {
         switches(look, p, "look");
 
         switches(card(body, "HOME SCREEN"), p, "home");
-        switches(card(body, "WATCH NEXT"), p, "watch");
+        switches(card(body, "ENCORE"), p, "watch");
         switches(card(body, "YOUR PAGES"), p, "yours");
         focus(first);
     }
@@ -660,7 +681,7 @@ final class Sheet {
         title("Turn on Lite mode?");
         blurb("For the smoothest, lightest home screen: just the clock and your apps on a plain dark background.\n\n"
                 + "Turning it on will:\n"
-                + "\u2022  remove the wallpaper, glass effects, weather, and the Watch Next and Daily Brief pages\n"
+                + "\u2022  remove the wallpaper, glass effects, weather, and the Encore and Prelude pages\n"
                 + "\u2022  delete the saved headlines, charts, logos and posters\n"
                 + "\u2022  close apps idling in the background to free memory (they reopen normally; the app on the Resume button is kept)\n"
                 + "\u2022  stop all background downloading\n\n"
@@ -1076,13 +1097,13 @@ final class Sheet {
         View[] rowsOf = {
                 option(body, "Weather" + sep + a.weather.place() + (Weather.isAutomatic(a) ? " (automatic)" : ""), false, Ui.CYAN,
                         () -> locationPage(() -> settingsPage(from, "Weather"), null)),
-                option(body, "Markets" + sep + (p.getBoolean("topic_markets", true) ? Markets.symbols(p).size() + " on the Daily Brief" : "Off"), false, Ui.CYAN,
+                option(body, "Markets" + sep + (p.getBoolean("topic_markets", true) ? Markets.symbols(p).size() + " on Prelude" : "Off"), false, Ui.CYAN,
                         () -> marketsGroup(from)),
                 option(body, "News" + sep + countries + (countries == 1 ? " country" : " countries") + sep + topics + " topics", false, Ui.CYAN,
                         () -> newsGroup(from)),
-                option(body, "Watch Next" + sep + wnCountries + (wnCountries == 1 ? " country" : " countries") + sep + services + " services"
+                option(body, "Encore" + sep + wnCountries + (wnCountries == 1 ? " country" : " countries") + sep + services + " services"
                         + (Library.hidesWatched(p) ? sep + "watched hidden" : ""), false, Ui.CYAN, () -> watchGroup(from))};
-        String[] names = {"Weather", "Markets", "News", "Watch Next"};
+        String[] names = {"Weather", "Markets", "News", "Encore"};
         View first = rowsOf[0];
         for (int i = 0; i < names.length; i++) if (names[i].equals(on)) first = rowsOf[i];
         focus(first);
@@ -1095,7 +1116,7 @@ final class Sheet {
         LinearLayout body = scrollBody();
         final SharedPreferences p = a.prefs();
         final View[] show = new View[1];
-        show[0] = option(body, "Show Markets on the Daily Brief", p.getBoolean("topic_markets", true), Ui.GREEN, () -> {
+        show[0] = option(body, "Show Markets on Prelude", p.getBoolean("topic_markets", true), Ui.GREEN, () -> {
             boolean now = !p.getBoolean("topic_markets", true);
             p.edit().putBoolean("topic_markets", now).apply();
             ((TextView) show[0].getTag()).setText(now ? "\u2713" : "");
@@ -1178,8 +1199,8 @@ final class Sheet {
 
     /** Customize > Watch Next: hide watched, its countries, the viewer's services, the smart picks and genres. */
     private void watchGroup(final Runnable from) {
-        start(() -> settingsPage(from, "Watch Next"));
-        title("Watch Next");
+        start(() -> settingsPage(from, "Encore"));
+        title("Encore");
         LinearLayout body = scrollBody();
         final SharedPreferences p = a.prefs();
         final View[] hide = new View[1];
@@ -1369,7 +1390,7 @@ final class Sheet {
     void marketsPage(final Runnable from) {
         start(from);
         title("Add to Markets");
-        blurb("Switch on what to follow in the Daily Brief's markets row. Menu on a card there takes it off.");
+        blurb("Switch on what to follow in Prelude's markets row. Menu on a card there takes it off.");
         final SharedPreferences p = a.prefs();
         LinearLayout body = scrollBody();
         View first = option(body, "Search for a stock, fund or currency\u2026", false, Ui.GREEN, () -> askText("Search markets",
@@ -1421,7 +1442,7 @@ final class Sheet {
         start(() -> marketsPage(from));
         title("Search markets");
         blurb(found.isEmpty() ? "Nothing found for \u201C" + q + "\u201D. Try the company's name or its symbol."
-                : "OK adds it to the markets row in the Daily Brief.");
+                : "OK adds it to the markets row in Prelude.");
         View first = null;
         LinearLayout body = scrollBody();
         for (final String[] x : found) {

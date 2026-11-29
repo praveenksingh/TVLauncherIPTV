@@ -1444,6 +1444,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        UiAudit.move(this, event, true);          // notes any odd jump of the selector in the log
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && Extras.on(prefs(), "x_sounds")) {
             // Sounds (an extra): a soft system click for a move, a slightly fuller one for a press.
             int k = event.getKeyCode();
@@ -1459,6 +1460,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (search.isOpen()) return search.onKey(event);
         if (picker.isOpen()) return picker.onKey(event);
         if (today.isOpen() && !sheet.isOpen()) return today.onKey(event);
+        if (sheet.isOpen() && event.getAction() == KeyEvent.ACTION_DOWN) {
+            // Up from the sheet's first row and Down from its last stay put: the pages behind it are not for now.
+            int k = event.getKeyCode();
+            if ((k == KeyEvent.KEYCODE_DPAD_DOWN && sheet.wouldLeave(View.FOCUS_DOWN))
+                    || (k == KeyEvent.KEYCODE_DPAD_UP && sheet.wouldLeave(View.FOCUS_UP))) return true;
+        }
         if (quietNow) {
             // The first press only wakes the screen; it does not also act on a tile nobody could see.
             if (event.getAction() == KeyEvent.ACTION_DOWN) {

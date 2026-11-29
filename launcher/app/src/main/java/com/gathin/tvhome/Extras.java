@@ -12,9 +12,9 @@ final class Extras {
     static final String[][] ALL = {
             {"x_tonight", "Tonight button", "From 6 PM, a button on the home screen with one thing to watch", "1", "home"},
             {"x_vpn", "VPN button", "In the Control Center: whether a VPN is on, and the way to Surfshark or NordVPN", "1", "home"},
-            {"x_search", "Search button", "Search films and series from the home screen; a result opens its page in Watch Next", "1", "home"},
+            {"x_search", "Search button", "Search films and series from the home screen; a result opens its page in Encore", "1", "home"},
             {"x_episodes", "New-episode alerts", "Tells you when a series you liked or saved has new episodes", "1", "watch"},
-            {"x_moods", "Mood buttons", "Five picks for a mood, at the top of Watch Next", "1", "watch"},
+            {"x_moods", "Mood buttons", "Five picks for a mood, at the top of Encore", "1", "watch"},
             {"x_family", "Family night list", "A list rated for all ages, in the genres you like", "1", "watch"},
             {"x_guest", "Guest profile", "A visitor's profile that forgets everything when the TV sleeps", "1", "profiles"},
             {"x_similar", "More like this", "A button on each title's page for titles like it", "1", "watch"},
@@ -28,10 +28,11 @@ final class Extras {
             {"x_year", "Year in review", "Your year in numbers: what you watched, when, and with whom", "1", "yours"},
             {"x_badges", "Badges", "Quiet rewards for what you have watched", "1", "yours"},
             {"x_share", "Share watchlist", "A code on screen that a phone reads; import a friend's list", "1", "yours"},
+            {"x_holidays", "Holiday touch", "On holidays, IPTV opens with a little colour and a greeting", "1", "look"},
             {"x_living", "Living wallpaper", "The wallpaper follows the time of day and the weather", "0", "look"},
             {"x_season", "Seasonal dress", "A little snow in winter, a few leaves in autumn", "0", "look"},
             {"x_dock", "Smart dock order", "Reorders the dock by what you open at this time of day", "0", "home"},
-            {"x_morning", "Morning screen", "Waking before 10 AM opens the Daily Brief", "0", "home"},
+            {"x_morning", "Morning screen", "Waking before 10 AM opens Prelude", "0", "home"},
             {"x_sounds", "Sounds", "A soft click when you move and select", "0", "look"},
     };
 

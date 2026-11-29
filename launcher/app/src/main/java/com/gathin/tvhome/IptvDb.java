@@ -185,8 +185,15 @@ final class IptvDb extends SQLiteOpenHelper {
         } finally {
             db.endTransaction();
         }
+        replaced.incrementAndGet(kind);
         return count;
     }
+
+    /**
+     * How many times each library (0 live, 1 films, 2 series) has been replaced in this run. A replaced library's
+     * rows all have new numbers, so a list on screen that still holds the old ones must be drawn again.
+     */
+    static final java.util.concurrent.atomic.AtomicIntegerArray replaced = new java.util.concurrent.atomic.AtomicIntegerArray(3);
 
     /**
      * Some providers write a version's language into its name without brackets: "Drishyam Hindi (2015)" beside

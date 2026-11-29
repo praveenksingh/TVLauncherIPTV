@@ -90,6 +90,63 @@ final class UiAudit {
     private static int selectable;
     private static final List<View> pictures = new ArrayList<>(), buttons = new ArrayList<>();
 
+    /**
+     * The jump recorder. Called with every key an activity gets: after a direction key it compares where the
+     * selector was with where it is now, in the page's own terms (so a scroll does not count), and writes one line
+     * to the log (tag FocusWalk) when the move was not a step: against the key, a row away on Left or Right, more
+     * than most of a screen on Up or Down, or onto nothing. Reading the log then says exactly which jump it was.
+     */
+    static void move(final Activity a, android.view.KeyEvent e, final boolean words) {
+        if (e.getAction() != android.view.KeyEvent.ACTION_DOWN) return;
+        final int key = e.getKeyCode();
+        if (key < android.view.KeyEvent.KEYCODE_DPAD_UP || key > android.view.KeyEvent.KEYCODE_DPAD_RIGHT) return;
+        final View was = a.getCurrentFocus();
+        if (was == null) return;
+        final String from = label(was, words);
+        was.post(() -> {
+            View now = a.getCurrentFocus();
+            String k = key == android.view.KeyEvent.KEYCODE_DPAD_UP ? "UP" : key == android.view.KeyEvent.KEYCODE_DPAD_DOWN ? "DOWN"
+                    : key == android.view.KeyEvent.KEYCODE_DPAD_LEFT ? "LEFT" : "RIGHT";
+            if (now == was) return;
+            if (now == null) {
+                Log.w("FocusWalk", k + " from " + from + ": nothing is selected now");
+                return;
+            }
+            if (!was.isAttachedToWindow()) {
+                Log.w("FocusWalk", k + " from " + from + " (now gone from the page) to " + label(now, words));
+                return;
+            }
+            int[] p0 = new int[2], p1 = new int[2];
+            was.getLocationOnScreen(p0);
+            now.getLocationOnScreen(p1);
+            int dx = p1[0] + now.getWidth() / 2 - p0[0] - was.getWidth() / 2, dy = p1[1] + now.getHeight() / 2 - p0[1] - was.getHeight() / 2;
+            int h = a.getResources().getDisplayMetrics().heightPixels;
+            boolean vertical = key == android.view.KeyEvent.KEYCODE_DPAD_UP || key == android.view.KeyEvent.KEYCODE_DPAD_DOWN;
+            int along = key == android.view.KeyEvent.KEYCODE_DPAD_UP ? -dy : key == android.view.KeyEvent.KEYCODE_DPAD_DOWN ? dy
+                    : key == android.view.KeyEvent.KEYCODE_DPAD_LEFT ? -dx : dx;
+            boolean odd = along < 0 || (vertical ? along > h * 0.7f : Math.abs(dy) > h * 0.25f);
+            if (odd) Log.w("FocusWalk", k + " jumped " + dx + "," + dy + " px: " + from + " -> " + label(now, words));
+        });
+    }
+
+    /**
+     * What the jump recorder calls a view: its words, or only its kind when `words` is false (a screen that shows
+     * the account) or when it is, or holds, a box someone types in. Nothing typed is ever written to the log.
+     */
+    private static String label(View v, boolean words) {
+        if (!words || typed(v)) return v.getClass().getSimpleName();
+        return name(v);
+    }
+
+    private static boolean typed(View v) {
+        if (v instanceof android.widget.EditText) return true;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) if (typed(g.getChildAt(i))) return true;
+        }
+        return false;
+    }
+
     private static boolean inside(View v, View of) {
         for (ViewParent p = v.getParent(); p instanceof View; p = p.getParent()) if (p == of) return true;
         return false;
