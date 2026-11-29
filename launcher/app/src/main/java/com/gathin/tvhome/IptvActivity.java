@@ -2341,19 +2341,27 @@ public class IptvActivity extends Activity {
                             card.setTag("first");
                             first = false;
                         }
-                        // Menu on a card offers to take that title out of the row.
-                        tip(card, () -> "Remove from Continue Watching");
-                        card.setOnKeyListener((v, code, e) -> {
-                            if (code != KeyEvent.KEYCODE_MENU) return false;
-                            // Opened as the key goes down (see the game cards).
-                            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0)
-                                menu(s.name, new String[]{"Remove from Continue Watching"}, 0, c -> {
-                                    IptvStore.forgetTitle(this, s.itemKey);
-                                    notice(s.name + " removed from Continue Watching");
-                                    rebuild();
-                                });
-                            return true;
-                        });
+                        // Menu on a card: its quick menu, with Resume where it was left and a row that takes it
+                        // out of this row.
+                        if (x != null) {
+                            tip(card, () -> "Options");
+                            final Runnable play = x.kind == Xtream.SERIES ? () -> playSeries(x) : () -> playFilm(x, false);
+                            // The card leaves the row where it is and the selector moves to its neighbour; only the
+                            // last card redraws Home (the row goes). The notice comes after: a redraw clears notices.
+                            final List<Runnable> drop = java.util.Collections.singletonList(() -> {
+                                IptvStore.forgetTitle(this, s.itemKey);
+                                ViewGroup in = (ViewGroup) card.getParent();
+                                int at = in == null ? -1 : in.indexOfChild(card);
+                                View near = at < 0 ? null : in.getChildAt(at + 1) != null ? in.getChildAt(at + 1) : in.getChildAt(at - 1);
+                                if (near != null && near.isFocusable()) {
+                                    near.requestFocus();
+                                    in.removeView(card);
+                                } else rebuild();
+                                notice(s.name + " removed from Continue Watching");
+                            });
+                            card.setOnKeyListener((v, code, e) -> quickKey(code, e, x, IptvStore.playWords(s, false), play, null,
+                                    java.util.Collections.singletonList("Remove from Continue Watching"), drop));
+                        }
                         row.addView(card);
                     }
                 }
@@ -2361,7 +2369,7 @@ public class IptvActivity extends Activity {
                     LinearLayout row = strip(body, "Favourite Channels");
                     for (final Xtream.Item x : channels) {
                         View card = wide(x.name, "Channel " + x.num, x.icon, 0f, () -> activate(x, channels));
-                        favouriteOnMenu(card, x, null);
+                        quickOnMenu(card, x, () -> activate(x, channels), null);
                         if (first) {
                             card.setTag("first");
                             first = false;
@@ -3291,7 +3299,7 @@ public class IptvActivity extends Activity {
     private void shelf(String heading, final java.util.concurrent.Callable<List<Xtream.Item>> source) {
         final int mine = gen;
         final boolean back = backing;
-        LinearLayout col = page(heading, "Menu: favourite   \u00B7   Back: return");
+        LinearLayout col = page(heading, "Menu: options   \u00B7   Back: return");
         final RecyclerView grid = new RecyclerView(this);
         grid.setLayoutManager(new GridLayoutManager(this, 6));
         grid.setClipChildren(false);
@@ -3339,7 +3347,7 @@ public class IptvActivity extends Activity {
                             shelfAt = h.getBindingAdapterPosition();
                             activate(x, null);
                         });
-                        favouriteOnMenu(h.itemView, x, () -> notifyItemChanged(h.getBindingAdapterPosition()));
+                        quickOnMenu(h.itemView, x, null, () -> notifyItemChanged(h.getBindingAdapterPosition()));
                     }
 
                     @Override
@@ -3815,16 +3823,10 @@ public class IptvActivity extends Activity {
                         if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) toSide.run();
                         return true;
                     }
-                    if (code != KeyEvent.KEYCODE_MENU) return false;
-                    if (e.getAction() == KeyEvent.ACTION_UP) {
-                        boolean now = IptvStore.toggleFavourite(IptvActivity.this, x.key());
-                        notice(x.title() + (now ? " added to favourites" : " removed from favourites"));
-                        notifyItemChanged(h.getBindingAdapterPosition());
-                        showTip(v);
-                    }
-                    return true;
+                    // Menu: the quick menu. Its Play on a channel is OK's, with the channels around it.
+                    return quickKey(code, e, x, null, posters ? null : h.itemView::performClick, () -> notifyItemChanged(h.getBindingAdapterPosition()), null, null);
                 });
-                tip(h.itemView, () -> IptvStore.favourite(IptvActivity.this, x.key()) ? "Remove from favourites" : "Add to favourites");
+                tip(h.itemView, () -> "Options");
                 if (!posters) {
                     h.itemView.setOnFocusChangeListener((v, f) -> {
                         v.setBackground(f ? lit(v, 12, Ui.FOCUS) : Kit.clear());
@@ -4555,26 +4557,119 @@ public class IptvActivity extends Activity {
         h.score.setVisibility(words.length() == 0 ? View.GONE : View.VISIBLE);
     }
 
+    // ---- the quick menu: Menu on a poster or a channel -----------------------------------------------------
+
     /**
-     * The one Menu shortcut for a title or a channel, wherever it is shown: favourite, or not. Lists that need
-     * more (Continue Watching) set their own; the shortcut line at the bottom says what Menu will do.
+     * The one Menu shortcut for a title or a channel, wherever it is shown: its quick menu (see quick). `play`
+     * plays it as OK on it would (a channel with its neighbours), or null for the usual; `after` redraws what a
+     * favourite shows (the heart after a name). The shortcut line at the top says Menu has options.
      */
-    private void favouriteOnMenu(final View v, final Xtream.Item x, final Runnable after) {
-        v.setOnKeyListener((view, code, e) -> {
-            if (code != KeyEvent.KEYCODE_MENU) return false;
-            if (e.getAction() == KeyEvent.ACTION_UP) {
-                boolean now = IptvStore.toggleFavourite(IptvActivity.this, x.key());
-                notice(x.title() + (now ? " added to favourites" : " removed from favourites"));
+    private void quickOnMenu(final View v, final Xtream.Item x, final Runnable play, final Runnable after) {
+        v.setOnKeyListener((view, code, e) -> quickKey(code, e, x, null, play, after, null, null));
+        tip(v, () -> "Options");
+    }
+
+    /** Menu, as a card's key listener sees it: the quick menu opens as the key goes down (its release is spent). */
+    private boolean quickKey(int code, KeyEvent e, Xtream.Item x, String playWords, Runnable play, Runnable after,
+                             List<String> extras, List<Runnable> extraRuns) {
+        if (code != KeyEvent.KEYCODE_MENU) return false;
+        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) quick(x, playWords, play, after, extras, extraRuns);
+        return true;
+    }
+
+    /**
+     * Menu on a poster or a channel, as in Encore: what can be done to it without opening it, each row worded for
+     * its state now ("Resume  ·  12m left", "Remove from favourites", "Unlike"). A list's own rows (`extras`, run
+     * by `extraRuns`) come after Play. Back or Menu closes it; a choice leaves the selector on the poster, and a
+     * mark changes nothing else on the screen: it is said in a notice.
+     */
+    private void quick(final Xtream.Item x, String playWords, Runnable play, final Runnable after,
+                       final List<String> extras, final List<Runnable> extraRuns) {
+        final boolean live = x.kind == Xtream.LIVE;
+        final List<String> more = extras == null ? new ArrayList<>() : extras;
+        final String[] known = markedEntry(x);
+        final int flags = known == null ? 0 : Library.flags(Profiles.prefs(this), known[3]);
+        final Runnable plays = play != null ? play : live ? () -> activate(x, null)
+                : x.kind == Xtream.SERIES ? () -> playSeries(x) : () -> playFilm(x, false);
+        if (playWords == null) playWords = IptvStore.playWords(x.kind == Xtream.MOVIES ? IptvStore.seen(this, x.key()) : null, live);
+        final List<Integer> order = IptvStore.quickOrder(live, true, more.size());
+        String[] names = new String[order.size()];
+        for (int i = 0; i < names.length; i++) {
+            names[i] = IptvStore.quickWord(order.get(i), playWords, IptvStore.favourite(this, x.key()), flags, more);
+        }
+        menu(x.title(), names, -1, c -> {
+            int row = order.get(c);
+            if (row == IptvStore.Q_PLAY) plays.run();
+            else if (row == IptvStore.Q_PAGE) activate(x, null);
+            else if (row <= IptvStore.Q_EXTRA) extraRuns.get(IptvStore.Q_EXTRA - row).run();
+            else if (row == IptvStore.Q_FAV) {
+                notice(IptvStore.favouriteNotice(IptvStore.toggleFavourite(this, x.key())));
                 if (after != null) after.run();
-                showTip(view);
-            }
-            return true;
+            } else quickMark(x, known, row);
         });
-        tip(v, () -> IptvStore.favourite(IptvActivity.this, x.key()) ? "Remove from favourites" : "Add to favourites");
+    }
+
+    /**
+     * Switches one of Encore's marks on `x` from the quick menu. A title not marked before is first found in
+     * Watch Next's source (the network; a moment).
+     */
+    private void quickMark(final Xtream.Item x, String[] known, final int flag) {
+        if (known != null) {
+            markTitle(x, known, flag);
+            return;
+        }
+        final int mine = gen;
+        Ui.work(() -> {
+            String[] found = null;
+            boolean failed = false;
+            try {
+                found = catalogueEntry(x);
+            } catch (Exception e) {
+                Log.w(TAG, "lookup failed: " + e.getClass().getSimpleName());
+                failed = true;
+            }
+            final String[] m = found;
+            final boolean offline = failed;
+            main.post(() -> {
+                if (mine != gen) return;                   // the viewer has gone to another screen meanwhile
+                if (m == null) notice(offline ? "Could not reach Encore's catalogue. Try again in a moment." : "This title was not found in Encore's catalogue");
+                else markTitle(x, m, flag);
+            });
+        });
+    }
+
+    /** Switches mark `flag` on Watch Next's entry `m` for `x` and says what it did; watched leaves Continue Watching. */
+    private void markTitle(Xtream.Item x, String[] m, int flag) {
+        SharedPreferences p = Profiles.prefs(this);
+        int before = Library.flags(p, m[3]);
+        Library.toggle(p, m, "", flag);
+        int after = Library.flags(p, m[3]);
+        boolean left = flag == Library.WATCHED && (after & Library.WATCHED) != 0 && IptvStore.forgetTitle(this, x.key());
+        notice(IptvStore.markNotice(flag, before, after, left));
+    }
+
+    /** Plays a series from the quick menu: its episodes are fetched, then the one to watch next plays. */
+    private void playSeries(final Xtream.Item x) {
+        final int mine = gen;
+        Ui.work(() -> {
+            List<Xtream.Episode> got = null;
+            try {
+                got = Xtream.episodes(this, x.id);
+            } catch (Exception e) {
+                Log.w(TAG, "episodes failed: " + e.getClass().getSimpleName());   // never the message: it can hold the address
+            }
+            final List<Xtream.Episode> list = got;
+            main.post(() -> {
+                if (mine != gen) return;
+                Xtream.Episode e = nextEpisode(list);
+                if (e != null) playEpisode(x, list, e);
+                else notice(list == null ? "Could not load the episodes. Try again in a moment." : "Your provider lists no episodes for this series");
+            });
+        });
     }
 
     private void bindPoster(final Cell h, final Xtream.Item x) {
-        favouriteOnMenu(h.itemView, x, () -> h.name.setText(x.clean + (IptvStore.favourite(this, x.key()) ? "  ♥" : "")));
+        quickOnMenu(h.itemView, x, null, () -> h.name.setText(x.clean + (IptvStore.favourite(this, x.key()) ? "  ♥" : "")));
         h.name.setText(x.clean + (IptvStore.favourite(this, x.key()) ? "  ♥" : ""));
         // Under the name: the year, then either how many versions there are or what this one is.
         String what = x.versions > 1 ? x.versions + " versions" : Xtream.notes(x.name);
@@ -4821,7 +4916,7 @@ public class IptvActivity extends Activity {
                         LinearLayout strip = strip(body, "Channels");
                         for (final Xtream.Item x : live) {
                             View card = wide(x.name, "Channel " + x.num, x.icon, 0f, () -> activate(x, live));
-                        favouriteOnMenu(card, x, null);
+                        quickOnMenu(card, x, () -> activate(x, live), null);
                             strip.addView(card);
                             if (firstHit == null) firstHit = card;
                         }
@@ -5519,48 +5614,61 @@ public class IptvActivity extends Activity {
         hint.setVisibility(View.GONE);                 // every round button now carries its own name
         acts.addView(captioned(roundButton(Glyph.TRAILER, "Trailer", null,
                 () -> trailer(x.clean + " " + (match != null && !match[1].isEmpty() ? match[1] : x.year)))));
+        // Each button's name says what OK will do now ("Add to favourites", "Unlike"), as on Encore's pages; its
+        // mark fills in or turns into a tick when it is on. A press changes them in place: the selector stays.
         final FrameLayout[] fav = new FrameLayout[1];
-        fav[0] = roundButton(IptvStore.favourite(this, x.key()) ? Glyph.STAR_FULL : Glyph.STAR, "Favourite", null, () -> {
-                    boolean now = IptvStore.toggleFavourite(this, x.key());
-                    setRound(fav[0], now ? Glyph.STAR_FULL : Glyph.STAR, "Favourite", null);
+        final Runnable favLabel = () -> {
+            boolean on = IptvStore.favourite(this, x.key());
+            setRound(fav[0], on ? Glyph.STAR_FULL : Glyph.STAR, IptvStore.favouriteLabel(on), null);
+        };
+        fav[0] = roundButton(Glyph.STAR, "", null, () -> {
+                    notice(IptvStore.favouriteNotice(IptvStore.toggleFavourite(this, x.key())));
+                    favLabel.run();
                 });
+        favLabel.run();
         acts.addView(captioned(fav[0]));
         final SharedPreferences p = Profiles.prefs(this);
+        // Already marked by the viewer: known on the stick at once, before (or without) the catalogue's answer.
+        final String[] ownMark = markedEntry(x);
         final FrameLayout[] saved = new FrameLayout[1], seenB = new FrameLayout[1], likeB = new FrameLayout[1], dislikeB = new FrameLayout[1];
         final Runnable relabel = () -> {
-            String[] m = match;
+            String[] m = match != null ? match : ownMark;
             int flags = m == null ? 0 : Library.flags(p, m[3]);
             boolean on = (flags & Library.WATCHLIST) != 0, done = (flags & Library.WATCHED) != 0;
             boolean liked = (flags & Library.LIKED) != 0, disliked = (flags & Library.DISLIKED) != 0;
-            setRound(saved[0], on ? Glyph.CHECK : Glyph.PLUS, on ? "On watchlist" : "Watchlist", null);
-            setRound(likeB[0], liked ? Glyph.HEART_FULL : Glyph.HEART, liked ? "Liked" : "Like", null);
-            setRound(dislikeB[0], disliked ? Glyph.DONE : Glyph.CROSS, disliked ? "Disliked" : "Dislike", null);
-            setRound(seenB[0], done ? Glyph.DONE : Glyph.EYE, done ? "Watched" : "Mark watched", null);
+            setRound(saved[0], on ? Glyph.CHECK : Glyph.PLUS, Today.markLabel(Library.WATCHLIST, on), null);
+            setRound(likeB[0], liked ? Glyph.HEART_FULL : Glyph.HEART, Today.markLabel(Library.LIKED, liked), null);
+            setRound(dislikeB[0], disliked ? Glyph.DONE : Glyph.CROSS, Today.markLabel(Library.DISLIKED, disliked), null);
+            setRound(seenB[0], done ? Glyph.DONE : Glyph.EYE, Today.markLabel(Library.WATCHED, done), null);
         };
         // The watchlist and the marks are the home screen's own (Watch Next): they work once the title is found there.
+        // Marking it watched (a like or a dislike does too) takes it out of Continue Watching only when asked for.
         final java.util.function.IntConsumer markIt = flag -> {
-            final String[] m = match;
+            final String[] m = match != null ? match : ownMark;
             if (m == null) {
                 notice(matchTried ? "This title was not found in Encore's catalogue" : "Still looking this title up");
                 return;
             }
-            final Charts.Info details = matchInfo;
+            final Charts.Info details = match != null ? matchInfo : null;
             String people = "";
             if (details != null) for (String[] who : details.people) people += (people.isEmpty() ? "" : "|") + who[0];
+            int before = Library.flags(p, m[3]);
             Library.toggle(p, m, details == null ? "" : details.genreCodes, flag, people, details == null ? 0 : details.minutes);
+            int after = Library.flags(p, m[3]);
+            boolean gone = flag == Library.WATCHED && (after & Library.WATCHED) != 0 && IptvStore.forgetTitle(this, x.key());
+            notice(IptvStore.markNotice(flag, before, after, gone));
             relabel.run();
         };
-        saved[0] = roundButton(Glyph.PLUS, "Watchlist", null, () -> markIt.accept(Library.WATCHLIST));
-        likeB[0] = roundButton(Glyph.HEART, "Like", null, () -> markIt.accept(Library.LIKED));
-        dislikeB[0] = roundButton(Glyph.CROSS, "Dislike", null, () -> markIt.accept(Library.DISLIKED));
+        saved[0] = roundButton(Glyph.PLUS, "", null, () -> markIt.accept(Library.WATCHLIST));
+        likeB[0] = roundButton(Glyph.HEART, "", null, () -> markIt.accept(Library.LIKED));
+        dislikeB[0] = roundButton(Glyph.CROSS, "", null, () -> markIt.accept(Library.DISLIKED));
         // Marking a title watched also takes it out of Continue Watching, even when Watch Next does not know it.
-        seenB[0] = roundButton(Glyph.EYE, "Mark watched", null, () -> {
-            boolean was = match != null && (Library.flags(p, match[3]) & Library.WATCHED) != 0;
-            if (match != null) markIt.accept(Library.WATCHED);
-            if (!was && IptvStore.forgetTitle(this, x.key()))
-                notice(match == null ? x.title() + " removed from Continue Watching" : "Marked watched and removed from Continue Watching");
-            else if (match == null) markIt.accept(Library.WATCHED);
+        seenB[0] = roundButton(Glyph.EYE, "", null, () -> {
+            if (match != null || ownMark != null) markIt.accept(Library.WATCHED);
+            else if (IptvStore.forgetTitle(this, x.key())) notice(x.title() + " removed from Continue Watching");
+            else markIt.accept(Library.WATCHED);        // says why it cannot be marked yet
         });
+        relabel.run();
         acts.addView(captioned(saved[0]));
         acts.addView(captioned(likeB[0]));
         acts.addView(captioned(dislikeB[0]));
@@ -5864,6 +5972,11 @@ public class IptvActivity extends Activity {
 
     /** The episode to watch next: the one left unfinished, else the one after the last finished, else the first. */
     private Xtream.Episode nextEpisode() {
+        return nextEpisode(episodes);
+    }
+
+    /** As above, among `episodes` (a series' list fetched for the quick menu, not the page's). */
+    private Xtream.Episode nextEpisode(List<Xtream.Episode> episodes) {
         if (episodes == null || episodes.isEmpty()) return null;
         java.util.Map<String, IptvStore.Seen> seen = IptvStore.seenAll(this);
         int last = -1;
@@ -5880,6 +5993,33 @@ public class IptvActivity extends Activity {
         return episodes.get(Math.min(episodes.size() - 1, last + 1));
     }
 
+    /** Watch Next's entry for `x`, or null if it has none; asks the network: off the main thread. */
+    private String[] catalogueEntry(Xtream.Item x) throws Exception {
+        String[] found = pick(x, x.clean, Charts.search(Profiles.prefs(this), x.clean));
+        String shorter = withoutLanguage(x.clean);
+        if (found == null && shorter != null) found = pick(x, shorter, Charts.search(Profiles.prefs(this), shorter));
+        return found;
+    }
+
+    /**
+     * The viewer's own entry in Watch Next's lists for `x`, when they have marked it: found on the stick, so a
+     * button or a menu row can say "Remove from watchlist" at once. Null when it carries no mark.
+     */
+    private String[] markedEntry(Xtream.Item x) {
+        if (x.kind == Xtream.LIVE) return null;
+        List<String[]> mine = new ArrayList<>();
+        for (org.json.JSONArray t : Library.raw(Profiles.prefs(this))) {
+            mine.add(new String[]{t.optString(0), t.optString(1), t.optString(2), t.optString(3), t.optString(4), t.optString(11)});
+        }
+        try {
+            String[] h = pick(x, x.clean, mine);
+            String shorter = withoutLanguage(x.clean);
+            return h == null && shorter != null ? pick(x, shorter, mine) : h;
+        } catch (RuntimeException e) {               // a year that is not a number: no match, rather than a crash
+            return null;
+        }
+    }
+
     /** Finds the title in Watch Next's source and fetches its details and the provider's own notes. */
     private void lookUp(final Xtream.Item x) {
         matchTried = false;
@@ -5893,10 +6033,7 @@ public class IptvActivity extends Activity {
                 Log.w(TAG, "provider info failed: " + e.getClass().getSimpleName());   // never the message: it can hold the address, with the account in it
             }
             try {
-                found = pick(x, x.clean, Charts.search(Profiles.prefs(this), x.clean));
-                if (found == null && withoutLanguage(x.clean) != null) {
-                    found = pick(x, withoutLanguage(x.clean), Charts.search(Profiles.prefs(this), withoutLanguage(x.clean)));
-                }
+                found = catalogueEntry(x);
                 if (found != null) details = Charts.info(found);
             } catch (Exception e) {
                 Log.w(TAG, "lookup failed: " + e.getClass().getSimpleName());   // never the message: it can hold the address, with the account in it
@@ -5973,6 +6110,10 @@ public class IptvActivity extends Activity {
 
     /** Plays an episode with the rest of the series queued after it, so the next one follows by itself. */
     private void playEpisode(Xtream.Item series, Xtream.Episode chosen) {
+        playEpisode(series, episodes, chosen);
+    }
+
+    private void playEpisode(Xtream.Item series, List<Xtream.Episode> episodes, Xtream.Episode chosen) {
         List<IptvPlayer.Entry> queue = new ArrayList<>();
         int index = 0;
         for (Xtream.Episode e : episodes) {
