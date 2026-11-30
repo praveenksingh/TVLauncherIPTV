@@ -705,8 +705,7 @@ final class Sheet {
     /** The on/off extras of one group, as rows in its card. Each switches in place. */
     private void switches(LinearLayout card, final SharedPreferences p, String group) {
         for (final String[] x : Extras.ALL) {
-            // "Two-person match" was taken out of Encore (28 Nov): its switch would change nothing.
-            if (!group.equals(x[4]) || "x_match".equals(x[0])) continue;
+            if (!group.equals(x[4])) continue;
             setting(card, x[1], x[2], Extras.on(p, x[0]), row -> {
                 p.edit().putBoolean(x[0], !Extras.on(p, x[0])).apply();
                 row.on(Extras.on(p, x[0]));

@@ -1200,7 +1200,7 @@ final class Charts {
 
     /**
      * Details fetched lately, by title id: {Info, when}. A handful only (each is a few kilobytes), for a quarter of
-     * an hour: a title looked at ahead of time (Encore's warm-up, Match's next card) then opens complete at once.
+     * an hour: a title looked at ahead of time (Encore's warm-up) then opens complete at once.
      */
     private static final Map<String, Object[]> infos = new java.util.LinkedHashMap<String, Object[]>(16, 0.75f, true) {
         @Override

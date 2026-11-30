@@ -741,7 +741,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (intent != null && intent.getStringExtra("import_profile") != null) {
             ProfileMove.importLater(this, intent.getStringExtra("import_profile"), intent.getStringExtra("import_as"), this::notice);
         }
-        if (intent != null && intent.getBooleanExtra("match", false)) grid.postDelayed(today::showMatch, 400);
         if (intent != null && intent.getBooleanExtra("extras", false)) grid.postDelayed(() -> {
             if (!sheet.isOpen()) sheet.show(sheet::extrasPage, null);
         }, 400);
@@ -765,7 +764,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     /**
      * Test hooks that name a page start from a closed Encore: Today.show() does nothing while a page is up (a mood
-     * list, the match game), so `--ez news true` left that page in front.
+     * list), so `--ez news true` left that page in front.
      */
     private void freshToday() {
         if (today.isOpen()) today.dismissNow();

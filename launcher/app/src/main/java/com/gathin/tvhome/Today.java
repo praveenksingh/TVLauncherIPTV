@@ -4176,10 +4176,6 @@ final class Today {
     /** For checking: once the open title's details arrive, its first person's page opens. */
     private boolean personNext;
 
-    /** The hook for the two-person match, which was taken out of Encore (28 Nov): does nothing now. */
-    void showMatch() {
-    }
-
     /** For checking from a computer: opens a mood's five picks. */
     void showMood(int which) {
         if (page != null) openDetail(new int[]{-3, which});

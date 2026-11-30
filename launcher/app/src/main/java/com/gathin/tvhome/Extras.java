@@ -18,7 +18,6 @@ final class Extras {
             {"x_family", "Family night list", "A list rated for all ages, in the genres you like", "1", "watch"},
             {"x_similar", "More like this", "A button on each title's page for titles like it", "1", "watch"},
             {"x_people", "Follow people", "Cast on the title page; follow a name to see their titles", "1", "watch"},
-            {"x_match", "Two-person match", "Two viewers vote on ten titles; see what both chose", "1", "watch"},
             {"x_unfinished", "Pick-up reminders", "Reminds you once of a series you started two weeks ago", "1", "watch"},
             {"x_menu", "Quick menu", "Hold OK on an app: open, move, stop, clear its data, uninstall", "1", "home"},
             {"x_cover", "Instant Home cover", "Shows this screen at once after Home, even after a restart", "1", "home"},
