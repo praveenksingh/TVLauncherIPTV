@@ -133,7 +133,7 @@ public class IptvActivity extends Activity {
             // On Home's picture at the top, the page goes all the way up, so the whole picture shows.
             if (now != null && heroView != null && within(now, heroView)) {
                 ScrollView sc = findScroll(content != null ? content : root);
-                if (sc != null && sc.getScrollY() != 0) sc.smoothScrollTo(0, 0);
+                if (sc != null && sc.getScrollY() != 0) glidePage(sc, 0);
             }
         });
         root.getViewTreeObserver().addOnPreDrawListener(() -> {
@@ -955,7 +955,7 @@ public class IptvActivity extends Activity {
             View scope = stack.isEmpty() && content != null ? content : root;
             ScrollView sc = findScroll(scope);
             if (sc != null && sc.getScrollY() > px(80)) {
-                sc.smoothScrollTo(0, 0);
+                glidePage(sc, 0);
                 View first = scope.findViewWithTag("first");
                 if (first != null) first.requestFocus();
                 return;
@@ -1387,9 +1387,9 @@ public class IptvActivity extends Activity {
     }
 
     /** The sideways row `v` is in, or null. */
-    private static Kit.Strip stripOf(View v) {
+    private static Row stripOf(View v) {
         if (v == null) return null;
-        for (android.view.ViewParent p = v.getParent(); p instanceof View; p = p.getParent()) if (p instanceof Kit.Strip) return (Kit.Strip) p;
+        for (android.view.ViewParent p = v.getParent(); p instanceof View; p = p.getParent()) if (p instanceof Row) return (Row) p;
         return null;
     }
 
@@ -1404,6 +1404,344 @@ public class IptvActivity extends Activity {
         ViewGroup g = (ViewGroup) v;
         if (g.getClipToPadding()) g.setClipToPadding(false);
         for (int i = 0; i < g.getChildCount(); i++) free(g.getChildAt(i));
+    }
+
+    // ---- smooth moving: one glide for every page, row and list ---------------------------------------------
+
+    /** How long a glide to the selector takes: a single press, and a held key (each move follows the last). */
+    static final int GLIDE_MS = 220, HELD_MS = 150;
+    /** The least time between moves while a key is held: pages, poster grids, and lists of short rows. */
+    static final int REPEAT_MS = 110, REPEAT_GRID_MS = 90, REPEAT_LIST_MS = 45;
+    /** The last move key let through, when, and whether it was a held key's repeat. */
+    private long movedAt;
+    private int movedKey;
+    private boolean held;
+    private android.view.animation.Interpolator glideCurve;
+
+    private android.view.animation.Interpolator glideCurve() {
+        if (glideCurve == null) glideCurve = new android.view.animation.DecelerateInterpolator(1.6f);
+        return glideCurve;
+    }
+
+    /**
+     * How far to scroll so that [start, end) lies within [lo, hi]: nothing when it already does. Something larger
+     * than the room keeps its start at lo. With hi - lo the size of the thing, it always lands at lo: a fixed band.
+     */
+    static int shiftInto(int start, int end, int lo, int hi) {
+        if (end - start > hi - lo || start < lo) return start - lo;
+        if (end > hi) return end - hi;
+        return 0;
+    }
+
+    /** A held key's repeat is let through only once the last move is `gap` ms old: holding moves steadily, never in bursts. */
+    static boolean repeatDue(long now, long last, int gap) {
+        return now - last >= gap;
+    }
+
+    /** True when the last move key was Up or Down (`vertical`) or Left or Right, pressed just now. */
+    private boolean moving(boolean vertical) {
+        boolean upDown = movedKey == KeyEvent.KEYCODE_DPAD_UP || movedKey == KeyEvent.KEYCODE_DPAD_DOWN;
+        return movedKey != 0 && upDown == vertical && android.os.SystemClock.uptimeMillis() - movedAt < 400;
+    }
+
+    private int glideMs() {
+        return held ? HELD_MS : GLIDE_MS;
+    }
+
+    /**
+     * A held move key, let through at a steady pace. Repeats come every 40-50 ms; taken all, a page's rows were
+     * asked to move faster than they could be drawn, so the screen moved in bursts and the selector ran ahead of
+     * what was laid out. A list waiting on a layout or an update takes no repeat until it has caught up.
+     */
+    private boolean dropRepeat(KeyEvent e) {
+        int k = e.getKeyCode();
+        if (k < KeyEvent.KEYCODE_DPAD_UP || k > KeyEvent.KEYCODE_DPAD_RIGHT || e.getAction() != KeyEvent.ACTION_DOWN) return false;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (e.getRepeatCount() > 0) {
+            View f = root == null ? null : root.findFocus();
+            RecyclerView rv = listOf(f);
+            int gap = REPEAT_MS;
+            if (rv != null && rv.getLayoutManager() instanceof GlideGrid) gap = REPEAT_GRID_MS;
+            else if (rv != null && rv.getLayoutManager() instanceof GlideList && ((GlideList) rv.getLayoutManager()).getOrientation() == RecyclerView.VERTICAL) gap = REPEAT_LIST_MS;
+            boolean behind = now - movedAt < 400 && (root.isLayoutRequested() || (rv != null && (rv.hasPendingAdapterUpdates() || rv.isComputingLayout())));
+            if (!repeatDue(now, movedAt, gap) || behind) return true;
+        }
+        movedAt = now;
+        movedKey = k;
+        held = e.getRepeatCount() > 0;
+        return false;
+    }
+
+    /** The list `v` is a row of, or null. */
+    private static RecyclerView listOf(View v) {
+        for (android.view.ViewParent p = v == null ? null : v.getParent(); p instanceof View; p = p.getParent())
+            if (p instanceof RecyclerView) return (RecyclerView) p;
+        return null;
+    }
+
+    /**
+     * A list's glide to the row the selector moved to, by a key: a vertical list puts that row at one height (its
+     * place `band` of the way down the free room: 0 for poster grids, whose rows are tall), a sideways one keeps
+     * it clear of both edges. Android's own scroll took the least it could, so a row hugged the bottom going down
+     * and the top going up, and each move began its scroll at a different speed. False: Android's own way.
+     */
+    private boolean glideList(RecyclerView rv, View child, android.graphics.Rect rect, boolean immediate, boolean vertical, float band) {
+        if (immediate || !rv.isLaidOut() || !moving(vertical)) return false;
+        int d;
+        if (vertical) {
+            int start = child.getTop() + rect.top, h = rect.height();
+            int room = rv.getHeight() - rv.getPaddingTop() - rv.getPaddingBottom();
+            int lo = rv.getPaddingTop() + Math.max(0, Math.round((room - h) * band));
+            d = shiftInto(start, start + h, lo, lo + h);
+        } else {
+            int start = child.getLeft() + rect.left, w = rv.getWidth();
+            int inset = Math.round(w * 0.15f);
+            d = shiftInto(start, start + rect.width(), Math.max(rv.getPaddingLeft(), inset), w - Math.max(rv.getPaddingRight(), inset));
+        }
+        if (d != 0) rv.smoothScrollBy(vertical ? 0 : d, vertical ? d : 0, glideCurve(), glideMs());
+        return true;
+    }
+
+    /** A poster grid that glides (see glideList). */
+    private final class GlideGrid extends GridLayoutManager {
+        GlideGrid(int columns) {
+            super(IptvActivity.this, columns);
+        }
+
+        @Override
+        public boolean requestChildRectangleOnScreen(@NonNull RecyclerView rv, @NonNull View child, @NonNull android.graphics.Rect rect, boolean immediate, boolean focusedChildVisible) {
+            return glideList(rv, child, rect, immediate, true, 0f) || super.requestChildRectangleOnScreen(rv, child, rect, immediate, focusedChildVisible);
+        }
+    }
+
+    /** A list that glides (see glideList); a vertical one keeps the selected row `band` of the way down. */
+    private final class GlideList extends LinearLayoutManager {
+        private final float band;
+
+        GlideList(int orientation, float band) {
+            super(IptvActivity.this, orientation, false);
+            this.band = band;
+        }
+
+        @Override
+        public boolean requestChildRectangleOnScreen(@NonNull RecyclerView rv, @NonNull View child, @NonNull android.graphics.Rect rect, boolean immediate, boolean focusedChildVisible) {
+            return glideList(rv, child, rect, immediate, getOrientation() == RecyclerView.VERTICAL, band)
+                    || super.requestChildRectangleOnScreen(rv, child, rect, immediate, focusedChildVisible);
+        }
+    }
+
+    /**
+     * A page that scrolls up and down: Kit.Scroller's sure Up and Down, and a glide that puts the row the selector
+     * moved to at one height, a little under the top (its heading shows above it). Android's own way scrolled the
+     * least it could, at once when two presses came within a quarter second, so holding Down jumped in bursts.
+     */
+    private final class Page extends ScrollView {
+        private View only;
+        private boolean placing;
+        private android.animation.ValueAnimator run;
+        private int runTo, wrote;
+
+        Page(android.content.Context c) {
+            super(c);
+        }
+
+        @Override
+        public boolean arrowScroll(int direction) {
+            only = Kit.nextWithin(this, findFocus(), direction);
+            placing = moving(true);
+            try {
+                return super.arrowScroll(direction);
+            } finally {
+                only = null;
+                placing = false;
+            }
+        }
+
+        @Override
+        public void addFocusables(java.util.ArrayList<View> views, int direction, int focusableMode) {
+            if (only != null) views.add(only);
+            else super.addFocusables(views, direction, focusableMode);
+        }
+
+        @Override
+        public void requestChildFocus(View child, View focused) {
+            boolean glide = placing && isLaidOut() && !isLayoutRequested();
+            super.requestChildFocus(child, focused);
+            if (!glide) return;
+            android.graphics.Rect r = new android.graphics.Rect();
+            focused.getDrawingRect(r);
+            offsetDescendantRectToMyCoords(focused, r);
+            glide(r.top - Math.max(px(80), Math.round(getHeight() * 0.22f)), glideMs());
+        }
+
+        /** While the page glides (or a move is placing it), Android's own small scroll to the selector is left out. */
+        @Override
+        protected int computeScrollDeltaToGetChildRectOnScreen(android.graphics.Rect rect) {
+            return placing || run != null ? 0 : super.computeScrollDeltaToGetChildRectOnScreen(rect);
+        }
+
+        /** Android's own scroll never moves the page while it glides: the two pulled it back and forth. */
+        @Override
+        public void computeScroll() {
+            if (run == null) {
+                super.computeScroll();
+                return;
+            }
+            int x = getScrollX(), y = getScrollY();
+            super.computeScroll();
+            if (getScrollY() != y) scrollTo(x, y);
+        }
+
+        /** Glides to `y` (kept within the page) in `ms`, on from wherever it is now. */
+        void glide(int y, int ms) {
+            View c = getChildAt(0);
+            if (c == null) return;
+            int range = Math.max(0, c.getHeight() - (getHeight() - getPaddingTop() - getPaddingBottom()));
+            final int to = Math.max(0, Math.min(range, y));
+            if (run != null && runTo == to) return;
+            if (run != null) run.cancel();
+            run = null;
+            if (to == getScrollY()) return;
+            fling(0);                                     // ends a scroll of Android's own: it finishes during the glide
+            final android.animation.ValueAnimator a = android.animation.ValueAnimator.ofInt(getScrollY(), to);
+            a.setDuration(ms);
+            a.setInterpolator(glideCurve());
+            wrote = getScrollY();
+            a.addUpdateListener(an -> {
+                if (run != an) return;
+                if (getScrollY() != wrote) {              // moved by something else meanwhile: that wins
+                    an.cancel();
+                    return;
+                }
+                wrote = (Integer) an.getAnimatedValue();
+                scrollTo(getScrollX(), wrote);
+            });
+            a.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(android.animation.Animator an) {
+                    if (run == an) run = null;
+                }
+            });
+            run = a;
+            runTo = to;
+            a.start();
+        }
+    }
+
+    /** Scrolls a page to `y`: by its glide when it is one, so it moves as a key's move does. */
+    private static void glidePage(ScrollView sc, int y) {
+        if (sc instanceof Page) ((Page) sc).glide(y, GLIDE_MS);
+        else sc.smoothScrollTo(0, y);
+    }
+
+    /**
+     * A sideways row with no scroll bar that lets selected pieces grow past its edges: Kit.Strip's sure Left and
+     * Right, and a glide that keeps the selected card clear of both edges (the next card always peeks in), at
+     * the same pace for every press. Android's own way slid it only once the card touched the edge, at once when
+     * two presses came close together.
+     */
+    private final class Row extends HorizontalScrollView {
+        private View only;
+        private boolean placing;
+        private android.animation.ValueAnimator run;
+        private int runTo, wrote;
+
+        Row(android.content.Context c) {
+            super(c);
+            setHorizontalScrollBarEnabled(false);
+            setClipChildren(false);
+            setClipToPadding(false);
+        }
+
+        /** The card a Left or Right press leads to from `focused`, or null when there is none (or the caller set one). */
+        View next(View focused, int direction) {
+            return Kit.nextWithin(this, focused, direction);
+        }
+
+        @Override
+        public boolean arrowScroll(int direction) {
+            only = next(findFocus(), direction);
+            placing = moving(false);
+            try {
+                return super.arrowScroll(direction);
+            } finally {
+                only = null;
+                placing = false;
+            }
+        }
+
+        @Override
+        public void addFocusables(java.util.ArrayList<View> views, int direction, int focusableMode) {
+            if (only != null) views.add(only);
+            else super.addFocusables(views, direction, focusableMode);
+        }
+
+        @Override
+        public void requestChildFocus(View child, View focused) {
+            boolean glide = placing && isLaidOut() && !isLayoutRequested();
+            super.requestChildFocus(child, focused);
+            if (!glide) return;
+            android.graphics.Rect r = new android.graphics.Rect();
+            focused.getDrawingRect(r);
+            offsetDescendantRectToMyCoords(focused, r);
+            int w = getWidth(), inset = Math.round(w * 0.15f), x = getScrollX();
+            glide(x + shiftInto(r.left - x, r.right - x, inset, w - inset));
+        }
+
+        @Override
+        protected int computeScrollDeltaToGetChildRectOnScreen(android.graphics.Rect rect) {
+            return placing || run != null ? 0 : super.computeScrollDeltaToGetChildRectOnScreen(rect);
+        }
+
+        @Override
+        public void computeScroll() {
+            if (run == null) {
+                super.computeScroll();
+                return;
+            }
+            int x = getScrollX(), y = getScrollY();
+            super.computeScroll();
+            if (getScrollX() != x) scrollTo(x, y);
+        }
+
+        private void glide(int x) {
+            View c = getChildAt(0);
+            if (c == null) return;
+            int range = Math.max(0, c.getWidth() - (getWidth() - getPaddingLeft() - getPaddingRight()));
+            final int to = Math.max(0, Math.min(range, x));
+            if (run != null && runTo == to) return;
+            if (run != null) run.cancel();
+            run = null;
+            if (to == getScrollX()) return;
+            fling(0);
+            final android.animation.ValueAnimator a = android.animation.ValueAnimator.ofInt(getScrollX(), to);
+            a.setDuration(glideMs());
+            a.setInterpolator(glideCurve());
+            wrote = getScrollX();
+            a.addUpdateListener(an -> {
+                if (run != an) return;
+                if (getScrollX() != wrote) {
+                    an.cancel();
+                    return;
+                }
+                wrote = (Integer) an.getAnimatedValue();
+                scrollTo(wrote, getScrollY());
+            });
+            a.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(android.animation.Animator an) {
+                    if (run == an) run = null;
+                }
+            });
+            run = a;
+            runTo = to;
+            a.start();
+        }
+    }
+
+    /** A sideways row (see Row). */
+    private HorizontalScrollView sideways() {
+        return new Row(this);
     }
 
     /**
@@ -1656,6 +1994,7 @@ public class IptvActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (menuView == null && dropRepeat(e)) return true;          // a held key moves at a steady pace
         UiAudit.move(this, e, tab != SETTINGS && tab != SEARCH);   // notes any odd jump of the selector in the log (never words from Settings)
         if (navView != null && menuView == null) {
             int k = e.getKeyCode();
@@ -1692,9 +2031,9 @@ public class IptvActivity extends Activity {
             // the left and its list beside them.
             View f = root.findFocus();
             int dir = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT ? View.FOCUS_LEFT : View.FOCUS_RIGHT;
-            // In a sideways row with a card that way, the row moves to it (Kit.Strip). Android's own search, asked
+            // In a sideways row with a card that way, the row moves to it (Row). Android's own search, asked
             // here, picked a card far along on a long row (or one in another row) and the key did nothing.
-            Kit.Strip strip = stripOf(f);
+            Row strip = stripOf(f);
             if (strip != null && strip.next(f, dir) != null) f = null;
             if (f != null) {
                 View next = f.focusSearch(dir);
@@ -1833,8 +2172,8 @@ public class IptvActivity extends Activity {
     private LinearLayout scrolling(ViewGroup into, int topDp) {
         // The list is clipped to its own area (so it never runs over a heading), but that area reaches a little
         // past the column at both sides and the top, so a selected thing can grow and glow without being cut.
-        // Kit.scroller: Up and Down reach the next row however long the list is (Hide categories can hold hundreds).
-        ScrollView scroll = Kit.scroller(this);
+        // Page (as Kit.scroller): Up and Down reach the next row however long the list is (Hide categories can hold hundreds).
+        ScrollView scroll = new Page(this);
         scroll.setVerticalScrollBarEnabled(false);
         int spill = px(40);
         LinearLayout body = new LinearLayout(this);
@@ -2769,13 +3108,12 @@ public class IptvActivity extends Activity {
         ViewGroup parent = (ViewGroup) h.getParent();
         View row = parent.getChildAt(parent.indexOfChild(h) + 1);
         View first = row == null ? null : firstFocusable(row);
-        if (first != null) first.requestFocus();
-        android.graphics.Rect r = new android.graphics.Rect(0, 0, h.getWidth(), h.getHeight());
-        h.requestRectangleOnScreen(r, false);
+        // The page's glide starts first: the selector's move then waits for it, instead of jumping the page there.
         ScrollView sv = (ScrollView) body.getParent();
         int y = 0;
         for (View v = h; v != body && v != null; v = (View) v.getParent()) y += v.getTop();
-        sv.smoothScrollTo(0, Math.max(0, y - px(90)));
+        glidePage(sv, Math.max(0, y - px(90)));
+        if (first != null) first.requestFocus();
     }
 
     private static View firstFocusable(View v) {
@@ -3556,7 +3894,10 @@ public class IptvActivity extends Activity {
         final boolean back = backing;
         LinearLayout col = page(heading, "Menu: options   \u00B7   Back: return");
         final RecyclerView grid = new RecyclerView(this);
-        grid.setLayoutManager(new GridLayoutManager(this, 6));
+        grid.setLayoutManager(new GlideGrid(6));
+        grid.setHasFixedSize(true);
+        grid.setItemViewCacheSize(12);
+        grid.getRecycledViewPool().setMaxRecycledViews(0, 18);          // see sectionTab: no poster built per row
         grid.setClipChildren(false);
         grid.setClipToPadding(false);
         int spill = px(24);
@@ -3629,7 +3970,7 @@ public class IptvActivity extends Activity {
         h.setPadding(px(64), px(body.getChildCount() == 0 ? 4 : 22), 0, px(8));
         h.setTranslationX(0);
         body.addView(h);
-        HorizontalScrollView hs = Kit.strip(this);
+        HorizontalScrollView hs = sideways();
         LinearLayout row = new LinearLayout(this);
         row.setClipChildren(false);
         row.setClipToPadding(false);
@@ -3718,6 +4059,11 @@ public class IptvActivity extends Activity {
     }
 
     /** A selection held as row numbers, read from the database a screenful at a time. */
+    /** Of a list's pages read from the store, those kept once there are many: within three of the one in view. */
+    static boolean keepPage(int page, int at) {
+        return Math.abs(page - at) <= 3;
+    }
+
     private final class Pager {
         long[] ids = new long[0];
         private final SparseArray<List<Xtream.Item>> pages = new SparseArray<>();
@@ -3726,12 +4072,18 @@ public class IptvActivity extends Activity {
             int page = position / 48;
             List<Xtream.Item> rows = pages.get(page);
             if (rows == null) {
-                if (pages.size() > 10) pages.clear();
+                // Read here, on the main thread, only when the reads ahead have not kept up.
                 rows = read(ids, versions, page);
                 pages.put(page, rows);
             }
+            // Only the far pages go: clearing them all dropped the ones beside this, and the next rows were read
+            // again on the main thread while scrolling.
+            if (pages.size() > 10) for (int k = pages.size() - 1; k >= 0; k--) if (!keepPage(pages.keyAt(k), page)) pages.removeAt(k);
+            // Two pages ahead each way: a held key in the channel list crosses a page in about a second.
             ahead(page + 1);
+            ahead(page + 2);
             if (page > 0) ahead(page - 1);
+            if (page > 1) ahead(page - 2);
             int i = position % 48;
             return i < rows.size() ? rows.get(i) : null;
         }
@@ -3860,7 +4212,8 @@ public class IptvActivity extends Activity {
         row.addView(right, new FrameLayout.LayoutParams(-1, -1));
         final RecyclerView side = new RecyclerView(this);
         sideList = side;
-        side.setLayoutManager(new LinearLayoutManager(this));
+        side.setLayoutManager(new GlideList(RecyclerView.VERTICAL, 0.4f));
+        side.setHasFixedSize(true);
         side.setClipToPadding(false);
         // In a window of its own, as the list is: a category scrolled half away was drawn whole above the column,
         // under the capsule. The window reaches a little past the column at the left and the top (the column's
@@ -3890,13 +4243,16 @@ public class IptvActivity extends Activity {
         count.setEllipsize(TextUtils.TruncateAt.END);
         head.addView(count, new LinearLayout.LayoutParams(0, -2, 1f));
         final RecyclerView list = new RecyclerView(this);
-        list.setLayoutManager(posters ? new GridLayoutManager(this, COLUMNS) : new LinearLayoutManager(this));
+        list.setLayoutManager(posters ? new GlideGrid(COLUMNS) : new GlideList(RecyclerView.VERTICAL, 0.4f));
         list.setClipChildren(false);
         list.setClipToPadding(false);
         list.setPadding(px(8) + spill, px(14) + headH, px(8) + spill, px(60));
         list.setItemAnimator(null);
         list.setHasFixedSize(true);                                  // its size never depends on its rows: no extra layout passes
         list.setItemViewCacheSize(posters ? 12 : 8);                 // a row or two kept ready when scrolling back
+        // Android keeps five spare cards: a grid row of six scrolled away lost one, and a new poster was built for
+        // every row that came in. Three rows' worth (a long jump of channels' rows) are kept to be filled again.
+        list.getRecycledViewPool().setMaxRecycledViews(0, posters ? COLUMNS * 3 : 24);
         FrameLayout window = new FrameLayout(this);
         window.addView(list, new FrameLayout.LayoutParams(-1, -1));
         FrameLayout.LayoutParams wl = new FrameLayout.LayoutParams(-1, -1);
@@ -4556,16 +4912,26 @@ public class IptvActivity extends Activity {
         try {
             android.graphics.drawable.Drawable dr = pic.getDrawable();
             if (!(dr instanceof android.graphics.drawable.BitmapDrawable)) return 0xFFFFFFFF;
-            android.graphics.Bitmap one = android.graphics.Bitmap.createScaledBitmap(((android.graphics.drawable.BitmapDrawable) dr).getBitmap(), 1, 1, true);
+            android.graphics.Bitmap b = ((android.graphics.drawable.BitmapDrawable) dr).getBitmap();
+            // Worked out once per picture: a new small bitmap on every move of the selector was made on the main thread.
+            Integer had = colours.get(b);
+            if (had != null) return had;
+            android.graphics.Bitmap one = android.graphics.Bitmap.createScaledBitmap(b, 1, 1, true);
             float[] hsv = new float[3];
             android.graphics.Color.colorToHSV(one.getPixel(0, 0), hsv);
+            if (one != b) one.recycle();
             hsv[1] = Math.min(1f, hsv[1] * 1.6f + 0.15f);
             hsv[2] = Math.max(0.75f, hsv[2]);
-            return android.graphics.Color.HSVToColor(hsv);
+            int c = android.graphics.Color.HSVToColor(hsv);
+            colours.put(b, c);
+            return c;
         } catch (Throwable t) {
             return 0xFFFFFFFF;
         }
     }
+
+    /** Each picture's glow colour, as colourOf found it; forgotten with the picture. */
+    private static final java.util.Map<android.graphics.Bitmap, Integer> colours = new java.util.WeakHashMap<>();
 
     /** What stands for a title whichever version of it is shown: its kind, name and year. */
     private static String titleKey(Xtream.Item x) {
@@ -4977,11 +5343,10 @@ public class IptvActivity extends Activity {
         if (then != null) then.run();             // the poster's marks, in place
     }
 
-    /** After a mark here: any badge it earned is told on this screen, and Encore's You count is asked again. */
+    /** After a mark here: Encore's You count is asked again. */
     private void afterMark(SharedPreferences p) {
         markIndex = null;                      // the posters' marks are read afresh
         Yours.markedElsewhere();
-        if (Extras.on(p, "x_badges")) Yours.tellNewBadges(this, p, this::notice);
     }
 
     /** Plays a series from the quick menu: its episodes are fetched, then the one to watch next plays. */
@@ -5099,10 +5464,13 @@ public class IptvActivity extends Activity {
         r.setPadding(px(12), px(8), px(14), px(8));
         r.setFocusable(true);
         r.setClickable(true);
+        r.setBackground(Kit.clear());                 // a background from the start: the first selection asks no layout
         TextView num = text("", 12, 0x99FFFFFF);
         num.setGravity(Gravity.END);
         r.addView(num, new LinearLayout.LayoutParams(px(44), -2));
-        ImageView pic = new ImageView(this);
+        // Art: a logo arriving does not ask for a layout of the whole screen (its box never changes size). A plain
+        // picture did, for every logo that came in while the list scrolled.
+        ImageView pic = new Art(this);
         pic.setScaleType(ImageView.ScaleType.FIT_CENTER);
         LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(px(40), px(28));
         pl.setMargins(px(12), 0, px(12), 0);
@@ -6273,7 +6641,7 @@ public class IptvActivity extends Activity {
             if (details != null && !details.people.isEmpty() && peopleOn()) {
                 TextView h = rowHeading("Cast & Crew");
                 peopleBlock.addView(h);
-                HorizontalScrollView hs = Kit.strip(this);
+                HorizontalScrollView hs = sideways();
                 LinearLayout faces = new LinearLayout(this);
                 faces.setClipChildren(false);
                 faces.setClipToPadding(false);
@@ -6420,7 +6788,7 @@ public class IptvActivity extends Activity {
             View firstOfRow = null;
             LinearLayout pills = null;
             if (seasons.size() > 1) {
-                HorizontalScrollView hs = Kit.strip(this);
+                HorizontalScrollView hs = sideways();
                 pills = new LinearLayout(this);
                 pills.setClipChildren(false);
                 pills.setClipToPadding(false);
@@ -6444,7 +6812,7 @@ public class IptvActivity extends Activity {
             final List<Xtream.Episode> mine = new ArrayList<>();
             for (Xtream.Episode e : episodes) if (e.season == season) mine.add(e);
             final RecyclerView row = new RecyclerView(this);
-            row.setLayoutManager(new androidx.recyclerview.widget.LinearLayoutManager(this, RecyclerView.HORIZONTAL, false));
+            row.setLayoutManager(new GlideList(RecyclerView.HORIZONTAL, 0f));
             row.setClipChildren(false);
             row.setClipToPadding(false);
             row.setPadding(0, px(8), px(20), px(14));
@@ -6539,7 +6907,7 @@ public class IptvActivity extends Activity {
         TextView h = rowHeading("More Like This");
         if (afterAbout) h.setPadding(0, 0, 0, px(6));             // the About cards above already leave a gap
         block.addView(h);
-        HorizontalScrollView hs = Kit.strip(this);
+        HorizontalScrollView hs = sideways();
         LinearLayout row = new LinearLayout(this);
         row.setClipChildren(false);
         row.setClipToPadding(false);
@@ -6667,7 +7035,7 @@ public class IptvActivity extends Activity {
     private void pillRow(LinearLayout block, String heading, List<String> words, List<Runnable> does) {
         TextView h = rowHeading(heading);
         block.addView(h);
-        HorizontalScrollView hs = Kit.strip(this);
+        HorizontalScrollView hs = sideways();
         LinearLayout line = new LinearLayout(this);
         line.setClipChildren(false);
         line.setClipToPadding(false);
@@ -6689,7 +7057,7 @@ public class IptvActivity extends Activity {
         if (ordered.isEmpty()) return;
         TextView h = rowHeading("Where to Watch");
         block.addView(h);
-        HorizontalScrollView hs = Kit.strip(this);
+        HorizontalScrollView hs = sideways();
         LinearLayout line = new LinearLayout(this);
         line.setClipChildren(false);
         line.setClipToPadding(false);
