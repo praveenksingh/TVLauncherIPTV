@@ -10,7 +10,7 @@ package com.gathin.tvhome;
  */
 final class PictureMode {
 
-    static final String[] NAMES = {"Normal", "Dynamic: brighten dark scenes, calm bright ones", "Bright room",
+    static final String[] NAMES = {"Normal", "Dynamic: adjusts to each scene", "Bright room",
             "Cinema: dark room", "Vivid colours", "Dark scenes: lift shadows", "Warm"};
     static final int NORMAL = 0, DYNAMIC = 1, BRIGHT = 2, CINEMA = 3, VIVID = 4, SHADOWS = 5, WARM = 6;
 

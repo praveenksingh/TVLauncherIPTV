@@ -590,11 +590,11 @@ final class Yours {
             final YouCharts.Donut ring = new YouCharts.Donut(c, shares, colors, Math.round(lead.share * 100) + "%",
                     lead.name.toUpperCase(java.util.Locale.US), true);
             again.add(ring::replay);
-            LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(px(c, 230), px(c, 230));
-            rl.setMarginEnd(px(c, 30));
+            LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(px(c, 210), px(c, 210));
+            rl.setMarginEnd(px(c, 22));
             top.addView(ring, rl);
             top.addView(legend(c, d.genres), new LinearLayout.LayoutParams(0, -2, 1f));
-            if (!d.kid) top.addView(tasteSide(c, d, again), new LinearLayout.LayoutParams(px(c, 360), -2));
+            if (!d.kid) top.addView(tasteSide(c, d, again), new LinearLayout.LayoutParams(px(c, 340), -2));
             card.addView(top);
         }
         if (!d.kid && (!d.usual.isEmpty() || !d.blindSpots.isEmpty())) {
@@ -624,9 +624,10 @@ final class Yours {
             line.addView(dot, dl);
             TextView name = text(c, s.name, BODY_SP + 1, TEXT);
             name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
             line.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
             TextView pct = text(c, Math.round(s.share * 100) + "%", BODY_SP, SOFT);
-            pct.setPadding(px(c, 10), 0, px(c, 24), 0);
+            pct.setPadding(px(c, 10), 0, px(c, 20), 0);
             line.addView(pct);
             col.addView(line);
         }
@@ -665,12 +666,13 @@ final class Yours {
             cap.setPadding(0, px(c, 16), 0, 0);
             col.addView(cap);
             LinearLayout line = row(c);
-            line.setGravity(Gravity.BOTTOM);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setBaselineAligned(false);              // by baseline, two lines of words pushed the number off its top
             TextView big = light(c, Math.round(d.agree * 10f / d.rated) + " in 10", 36, TEXT);
             big.setIncludeFontPadding(false);
             line.addView(big);
-            TextView words = text(c, "  times you agree with Rotten Tomatoes", SMALL_SP, SOFT);
-            words.setPadding(0, 0, 0, px(c, 4));
+            TextView words = text(c, "times you agree with Rotten Tomatoes", SMALL_SP, SOFT);
+            words.setPadding(px(c, 10), 0, 0, 0);
             line.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
             line.setPadding(0, px(c, 6), 0, 0);
             col.addView(line);

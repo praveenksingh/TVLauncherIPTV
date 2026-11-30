@@ -2604,7 +2604,8 @@ final class Today {
         SharedPreferences sp = a.prefs();
         String say;
         if (deep()) {
-            String to = backName();
+            // On the page the IPTV app asked for, Back goes back there (see backToIptv), not to Encore's page under it.
+            String to = iptvUnder != null && !backs.isEmpty() && backs.get(backs.size() - 1) == iptvUnder ? "IPTV" : backName();
             if (to.length() > 28) to = to.substring(0, 27).trim() + "\u2026";
             say = "Back: " + to;
         } else if (mode == MOVIES) {
@@ -4130,6 +4131,7 @@ final class Today {
         likeForIptv = null;
         openPerson(who);
         iptvUnder = backs.isEmpty() ? null : backs.get(backs.size() - 1);   // what openPerson stepped from
+        wayHint();                               // the header now says where Back leads
     }
 
     /**
@@ -4160,6 +4162,7 @@ final class Today {
         personNext = false;
         openTitle(item);
         iptvUnder = backs.isEmpty() ? null : backs.get(backs.size() - 1);   // what openTitle stepped from
+        wayHint();                               // the header now says where Back leads
     }
 
     /**
@@ -4178,6 +4181,7 @@ final class Today {
             openConnection(new Connections.Connection(c[0].substring(CONNECTION_MARK.length()), c[2], c[1]));
         else openCollection(c);
         iptvUnder = backs.isEmpty() ? null : backs.get(backs.size() - 1);
+        wayHint();                               // the header now says where Back leads
     }
 
     /** In front of a connection's kind in MainActivity.collectionIntent's array: a connection, not a collection. */
@@ -4366,6 +4370,7 @@ final class Today {
         // The More like page the IPTV player asked for: what it was opened on is where Back leaves Encore.
         if (push && like != null && like == likeForIptv) {
             iptvUnder = backs.isEmpty() ? null : backs.get(backs.size() - 1);
+            wayHint();                               // the header now says where Back leads
             likeForIptv = null;
         }
         final int[] asked = {mode, 0};
