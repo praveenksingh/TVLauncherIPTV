@@ -31,7 +31,6 @@ final class Extras {
             {"x_holidays", "Holiday touch", "On holidays, IPTV opens with a little colour and a greeting", "1", "look"},
             {"x_living", "Living wallpaper", "The wallpaper follows the time of day and the weather", "0", "look"},
             {"x_season", "Seasonal dress", "A little snow in winter, a few leaves in autumn", "0", "look"},
-            {"x_dock", "Smart dock order", "Reorders the dock by what you open at this time of day", "0", "home"},
             {"x_morning", "Morning screen", "Waking before 10 AM opens Prelude", "0", "home"},
             {"x_sounds", "Sounds", "A soft click when you move and select", "0", "look"},
     };

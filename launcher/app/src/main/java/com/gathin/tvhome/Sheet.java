@@ -713,7 +713,6 @@ final class Sheet {
                 p.edit().putBoolean(x[0], !Extras.on(p, x[0])).apply();
                 row.on(Extras.on(p, x[0]));
                 if (x[0].equals("x_family")) Charts.rebuild(p);
-                if (x[0].equals("x_dock")) a.adapter.reload();
             });
         }
     }

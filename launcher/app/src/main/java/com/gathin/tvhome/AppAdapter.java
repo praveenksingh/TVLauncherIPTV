@@ -238,18 +238,10 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         Collections.sort(tools, (a, b) -> a.label.compareToIgnoreCase(b.label));
         utilities.clear();
         utilities.addAll(tools);
-        // Smart dock order (an extra): the dock's apps sorted by how often each is opened at this time of day.
-        // The saved order is not changed; switch the extra off and the dock is as it was arranged.
-        final List<String> dockOrder = new ArrayList<>(pinned);
-        final android.content.SharedPreferences habits = Profiles.prefs(ctx);
-        if (!editMode && Extras.on(habits, "x_dock")) {   // while editing, the dock is as it was arranged
-            final String part = "habit" + Extras.dayPart() + "_";
-            Collections.sort(dockOrder, (x, y) -> habits.getInt(part + y, 0) - habits.getInt(part + x, 0));
-        }
         final List<String> chOrder = new ArrayList<>();
         for (Entry e : fresh) if (HomeChannels.is(e.pkg)) chOrder.add(e.pkg);   // most watched first
         Collections.sort(fresh, (a, b) -> {
-            int fa = dockOrder.indexOf(a.pkg), fb = dockOrder.indexOf(b.pkg);
+            int fa = pinned.indexOf(a.pkg), fb = pinned.indexOf(b.pkg);
             if (fa >= 0 || fb >= 0) {
                 if (fa < 0) return 1;
                 if (fb < 0) return -1;
@@ -470,10 +462,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     void setEditMode(boolean on) {
         if (editMode == on) return;
         editMode = on;
-        if (Extras.on(Profiles.prefs(ctx), "x_dock")) {     // the dock changes between the smart and the saved order
-            shown = "";
-            reload();
-        } else notifyDataSetChanged();
+        notifyDataSetChanged();
     }
 
     private void saveAndReload() {
@@ -587,8 +576,6 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             ctx.startActivity(i);
             // Most recently used first, for the Recent row (the app switcher) and the Resume button.
             android.content.SharedPreferences sp = Profiles.prefs(ctx);
-            String habit = "habit" + Extras.dayPart() + "_" + e.pkg;       // for the smart dock order
-            sp.edit().putInt(habit, sp.getInt(habit, 0) + 1).apply();
             List<String> recent = new ArrayList<>(Arrays.asList(sp.getString("recents", "").split(",")));
             recent.remove(e.pkg);
             recent.remove("");
