@@ -6,7 +6,8 @@ person's lists brought over as their own profile. Every step can be undone (`./i
 ## What you need
 
 - A Mac or PC on the same Wi-Fi as the Fire TV, with Python 3 (and, to build from source, Java 17 and the
-  Android command-line tools; without them the ready-built `dist/tvhome.apk` is used).
+  Android command-line tools; without them the ready-built `dist/tvhome.apk` is used; that file is not in
+  the GitHub copy, so take it from the take-home kit).
 - This repository: `git clone https://github.com/rhnghsh96-creator/TVLauncherIPTV.git`
 - Optional: a profile file (`profile-<name>-latest.json`) exported from another TV running this app. It holds
   the watchlist, likes, watched marks, followed people and collections, Continue Watching places, IPTV
@@ -26,18 +27,22 @@ person's lists brought over as their own profile. Every step can be undone (`./i
      (`getprop ro.product.model`), read it, then `./install.sh <tv-address> --debloat examples/<model>/debloat.txt`.
      Packages are only disabled, never removed (`tools/restore.sh` brings them back). If no list matches, do
      not guess one: leave it.
-3. **Bring a person's lists over** (optional). Copy the profile file to the TV and import it as a new
-   profile, for example "Rohan":
+3. **Bring a person's lists over** (optional). Copy the profile file into the app's own folder on the TV (the
+   app cannot read any other place, such as Download) and import it as a new profile, for example "Rohan":
 
    ```bash
    cd <repository folder>
-   TV_HOST=<tv-address> tools/venv/bin/python -I tools/b64push.py profile-main-latest.json /sdcard/Download/profile.json
-   printf '%s\n' 'am start -n com.gathin.tvhome/.Hooks --es import_profile /sdcard/Download/profile.json --es import_as Rohan' \
+   D=/sdcard/Android/data/com.gathin.tvhome/files
+   printf '%s\n' 'am start -n com.gathin.tvhome/.Hooks --ez export_cleanup true; sleep 3' \
      | TV_HOST=<tv-address> tools/venv/bin/python -I tools/tv.py --batch
+   TV_HOST=<tv-address> tools/venv/bin/python -I tools/b64push.py profile-main-latest.json $D/import.json
+   printf '%s\n' "am start -n com.gathin.tvhome/.Hooks --es import_profile $D/import.json --es import_as Rohan; sleep 8" \
+     "logcat -d -s TvHomeCmd" "rm $D/import.json" | TV_HOST=<tv-address> tools/venv/bin/python -I tools/tv.py --batch
    ```
 
-   The TV shows a notice when it is done. Importing again with the same name updates that profile. Then
-   delete the copy: `rm /sdcard/Download/profile.json` the same way.
+   The log line says `imported as Rohan: … settings and … titles`, and the TV shows a notice. Importing again
+   with the same name updates that profile. Continue Watching, favourites and pinned channels show once the
+   same IPTV provider is signed in.
 4. **IPTV account.** Typed on the TV only, never on the computer: open IPTV, choose sign-in, and use
    **Type on phone** (scan the QR code, fill in server, username and password on the phone, Send). Or, from a
    TV that already has it: its IPTV settings > *Send this setup* shows an 11-digit code to type on the new TV.
