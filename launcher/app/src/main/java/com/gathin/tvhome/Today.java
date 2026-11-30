@@ -1266,12 +1266,12 @@ final class Today {
      * answer in one clears it in the other.
      */
     private List<String[]> askQueue() {
-        return new ArrayList<>();                // wired to IptvStore.toAsk/asked at merge
+        return IptvStore.toAsk(a);
     }
 
     /** The question about `key` was answered (or skipped): it is not asked again, here or on IPTV. */
     private void askDone(String key) {
-        // wired to IptvStore.toAsk/asked at merge
+        IptvStore.asked(a, key);
     }
 
     /** The card asking about one title, while it is on the page (null otherwise). */
