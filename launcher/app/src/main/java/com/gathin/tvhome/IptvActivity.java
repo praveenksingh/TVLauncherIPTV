@@ -5110,8 +5110,13 @@ public class IptvActivity extends Activity {
         LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, 0, 1f);
         rl.setMargins(-px(64 - leftDp), 0, -px(64 - leftDp), 0);        // the rows bring their own left margin
         col.addView(results, rl);
+        // OK on the keyboard searches and takes the selector to the results; a pause in typing searches too
+        // (live), leaving the selector in the box.
+        final boolean[] toResults = {true};
         final Runnable run = () -> {
             final String q = box.getText().toString().trim();
+            final boolean take = toResults[0];
+            toResults[0] = true;
             if (q.length() < 2) return;
             if (all) lastSearch = q;
             else sectionSearch[only] = q;
@@ -5133,8 +5138,11 @@ public class IptvActivity extends Activity {
                     results.removeAllViews();
                     int total = films.size() + shows.size() + live.size();
                     tip.setText(total == 0 ? "Nothing in your lists matches “" + q + "”." : "Results for “" + q + "”");
-                    if (total == 0) return;
                     LinearLayout body = scrolling(results, 0);
+                    if (total == 0) {
+                        encoreRow(body, q);
+                        return;
+                    }
                     View firstHit = null;
                     Object[][] rows = {{"Films", films}, {"Series", shows}};
                     for (Object[] r : rows) {
@@ -5160,16 +5168,50 @@ public class IptvActivity extends Activity {
                             if (firstHit == null) firstHit = card;
                         }
                     }
-                    if (firstHit != null && !cameBack[0]) firstHit.requestFocus();
+                    encoreRow(body, q);
+                    if (firstHit != null && !cameBack[0] && take) firstHit.requestFocus();
                     cameBack[0] = false;                  // a new search typed after coming back starts on its first result
                 });
             });
         };
         box.setOnEditorActionListener((v, action, e) -> {
+            main.removeCallbacksAndMessages(box);
             run.run();
             return true;
         });
         if (box.getText().toString().trim().length() >= 2) run.run();
+        box.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence t, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence t, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable t) {
+                main.removeCallbacksAndMessages(box);
+                if (mine != gen || t.toString().trim().length() < 2) return;
+                main.postAtTime(() -> {
+                    if (mine != gen || !box.isAttachedToWindow()) return;
+                    toResults[0] = false;
+                    run.run();
+                }, box, android.os.SystemClock.uptimeMillis() + LIVE_SEARCH_MS);
+            }
+        });
+    }
+
+    /** How long typing must pause before what is in the search box is looked for. */
+    static final long LIVE_SEARCH_MS = 700;
+
+    /** Under the results (or alone, with none): a capsule that looks for the same words in Encore, across every service. */
+    private void encoreRow(LinearLayout body, final String q) {
+        LinearLayout line = new LinearLayout(this);
+        line.setClipChildren(false);
+        line.setPadding(px(64), px(22), 0, px(12));
+        line.addView(pill("Search Encore for \u201C" + q + "\u201D  \u203A", () -> searchEncore(q)));
+        body.addView(line);
     }
 
     // ---- Settings --------------------------------------------------------------------------------------
