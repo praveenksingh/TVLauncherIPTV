@@ -136,10 +136,14 @@ final class HomeChannels {
         final SharedPreferences pp = Profiles.prefs(c);
         java.util.Collections.sort(chans, (x, y) -> pp.getInt("ch_plays_" + y[0], 0) - pp.getInt("ch_plays_" + x[0], 0));
         final List<String[]> stale = new ArrayList<>();
+        // Lite keeps Home light: no game line, and logos are looked for only for tiles that have none.
+        final boolean lite = MainActivity.lite(pp);
+        final List<String[]> bare = new ArrayList<>();
         for (String[] ch : chans) {
             Bitmap logo = ChannelLogos.kept(c, ch[0], ch[1]);
             if (logo == null) logo = IptvStore.stored(c, ch[2], 240);   // the one kept before, until the check
-            String[] game = games.get(ch[0]);
+            if (logo == null) bare.add(ch);
+            String[] game = lite ? null : games.get(ch[0]);
             Bitmap badge = game == null ? null : ChannelLogos.badge(c, game[1]);
             AppAdapter.Entry e = new AppAdapter.Entry(PREFIX + ch[0], shortName(ch[1]),
                     new ComponentName(c, IptvActivity.class), card(c, logo, ch[1], game == null ? null : game[0], badge), null);
@@ -163,10 +167,12 @@ final class HomeChannels {
                 if (any) MAIN.post(logosArrived);
             });
         }
-        // Lite keeps Home light: no daily logo check (a tile just added still gets its logo) and no game line.
-        if (MainActivity.lite(Profiles.prefs(c))) {
+        if (lite) {
             if (ticking != null) MAIN.removeCallbacks(ticking);
             games.clear();
+            if (!bare.isEmpty()) Ui.work(() -> {
+                if (ChannelLogos.refresh(app, bare, null)) MAIN.post(logosArrived);
+            });
             return out;
         }
         // Logos due a check (once a day), and the games (every few minutes), off the main thread.
