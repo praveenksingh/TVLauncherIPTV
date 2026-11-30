@@ -5116,16 +5116,6 @@ final class Today {
         body.addView(row);
     }
 
-    /** The n-th headline across the feeds switched on, as {headline, outlet}; null when there are none yet. */
-    static String[] headline(SharedPreferences p, int n) {
-        List<String[]> all = new ArrayList<>();
-        for (String[] src : sourcesOn(p)) {
-            List<Headline> items = cache.get(src[1]);
-            if (items != null && !items.isEmpty()) all.add(new String[]{items.get(0).title, src[0]});
-        }
-        return all.isEmpty() ? null : all.get(Math.abs(n) % all.size());
-    }
-
     /** The subjects the viewer follows (Customize, "My keywords"). */
     static List<String> keywords(SharedPreferences p) {
         List<String> out = new ArrayList<>();

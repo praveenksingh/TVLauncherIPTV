@@ -163,7 +163,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             updateNightVeil();
             Today.update(MainActivity.this, false);     // refreshes the headlines when they are over an hour old
             weather.refresh(false);                      // likewise the weather after 30 minutes, on a home screen left up
-            if (glance != null) showGlance(true);         // the idle board turns to its next headline
             handler.postDelayed(this, MINUTE_MS);
         }
     };
@@ -600,7 +599,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             grid.setAlpha(1f);
             ((View) findViewById(R.id.btnSettings).getParent()).setAlpha(1f);
             weather.setHidden(false, 0);
-            showGlance(false);           // else the headlines stayed under the clock on the awake home screen
         }
         if (editMode) {
             editMode = false;
@@ -765,7 +763,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             ProfileMove.importLater(this, intent.getStringExtra("import_profile"), intent.getStringExtra("import_as"), this::notice);
         }
         if (intent != null && intent.getBooleanExtra("match", false)) grid.postDelayed(today::showMatch, 400);
-        if (intent != null && intent.getBooleanExtra("glance", false)) grid.postDelayed(() -> setQuiet(true), 400);
         if (intent != null && intent.getBooleanExtra("extras", false)) grid.postDelayed(() -> {
             if (!sheet.isOpen()) sheet.show(sheet::extrasPage, null);
         }, 400);
@@ -1691,7 +1688,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (quiet) dockTray.animate().alpha(0f).setDuration(ms).start();
         ((View) findViewById(R.id.btnSettings).getParent()).animate().alpha(a).setDuration(ms).start();
         weather.setHidden(quiet, quiet ? 900 : 220);
-        showGlance(quiet && Extras.on(prefs(), "x_glance") && !lite(prefs()));
         if (quiet) {
             hideGlass();
             hideHero();
@@ -1915,61 +1911,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     private TextView btnTonight;
-    private LinearLayout glance;
-    private int glanceTurn;
 
-    /**
-     * Glance board (an extra): while the home screen is idle, three quiet lines sit under the clock: the
-     * coming hours, one headline (a different one each minute), and tonight's pick.
-     */
-    private void showGlance(boolean show) {
-        ViewGroup content = findViewById(android.R.id.content);
-        if (!show) {
-            if (glance != null) {
-                final View old = glance;
-                glance = null;
-                old.animate().alpha(0f).setDuration(200).withEndAction(() -> content.removeView(old)).start();
-            }
-            return;
-        }
-        if (picker.isOpen()) return;         // nothing is drawn over "Who's watching?"
-        if (glance == null) {
-            glance = new LinearLayout(this);
-            glance.setOrientation(LinearLayout.VERTICAL);
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams((int) (470 * density), -2, Gravity.TOP | Gravity.START);
-            lp.leftMargin = (int) (60 * density);
-            lp.topMargin = (int) (142 * density);       // clear of the weather line under the clock
-            content.addView(glance, lp);
-            if (nightVeil != null) nightVeil.bringToFront();
-            glance.setAlpha(0f);
-            glance.animate().alpha(1f).setDuration(900).start();
-        }
-        glance.removeAllViews();
-        StringBuilder hours = new StringBuilder();
-        java.util.List<Weather.Slot> hs = weather.hours();
-        for (int i = 0; i < Math.min(5, hs.size()); i++) {
-            hours.append(i > 0 ? "     " : "").append(hs.get(i).label.replace(" ", "")).append("  ").append(hs.get(i).hi).append("\u00B0");
-        }
-        if (weather.hasData()) glanceLine(hours + "     H " + weather.high() + "\u00B0  L " + weather.low() + "\u00B0", 13, 0xE6FFFFFF, 0);
-        String[] news = Today.enabled(prefs()) ? Today.headline(prefs(), glanceTurn++) : null;
-        if (news != null) {
-            glanceLine(news[0], 17, 0xFFFFFFFF, 18);
-            glanceLine(news[1], 11, 0xB3FFFFFF, 3);
-        }
-        if (btnTonight.getVisibility() == View.VISIBLE) glanceLine(String.valueOf(btnTonight.getText()), 13, 0xE6FFFFFF, 18);
-    }
-
-    private void glanceLine(String s, int sp, int color, int topDp) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextColor(color);
-        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sp);
-        t.setMaxLines(3);
-        t.setLineSpacing(0f, 1.2f);
-        t.setShadowLayer(8f, 0f, 1f, 0x99000000);
-        t.setPadding(0, (int) (topDp * density), 0, 0);
-        glance.addView(t);
-    }
     /** Set on a morning wake when the Morning screen extra is on: the Daily Brief opens once the picker is done. */
     private static boolean morning;
     /** Set when a guest was active as the TV went to sleep: the home screen is rebuilt for the main profile. */
