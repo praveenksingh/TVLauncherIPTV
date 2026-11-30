@@ -4703,14 +4703,23 @@ public class IptvActivity extends Activity {
         final Runnable plays = play != null ? play : live ? () -> activate(x, null)
                 : x.kind == Xtream.SERIES ? () -> playSeries(x) : () -> playFilm(x, false);
         if (playWords == null) playWords = IptvStore.playWords(x.kind == Xtream.MOVIES ? IptvStore.seen(this, x.key()) : null, live);
-        final List<Integer> order = IptvStore.quickOrder(live, true, more.size());
+        final SharedPreferences pr = Profiles.prefs(this);
+        final boolean likeOn = Extras.on(pr, "x_similar") && !kidNow(), homeOn = live && !Profiles.kid(this);
+        final List<Integer> order = quickRows(IptvStore.quickOrder(live, true, more.size()), likeOn, homeOn);
+        final boolean onHome = homeOn && HomeChannels.has(this, x.key());
         String[] names = new String[order.size()];
         for (int i = 0; i < names.length; i++) {
-            names[i] = IptvStore.quickWord(order.get(i), playWords, IptvStore.favourite(this, x.key()), flags, more);
+            int row = order.get(i);
+            names[i] = row == Q_LIKE ? "More like this" : row == Q_HOME ? (onHome ? "Take off the home screen" : "Add to the home screen")
+                    : IptvStore.quickWord(row, playWords, IptvStore.favourite(this, x.key()), flags, more);
         }
         menu(x.title(), names, -1, c -> {
             int row = order.get(c);
-            if (row == IptvStore.Q_PLAY) plays.run();
+            if (row == Q_LIKE) moreLike(x);
+            else if (row == Q_HOME) {
+                boolean on = HomeChannels.toggle(this, x.key(), x.name, x.icon);
+                notice(HomeChannels.shortName(x.name) + (on ? " is on the home screen now" : " taken off the home screen"));
+            } else if (row == IptvStore.Q_PLAY) plays.run();
             else if (row == IptvStore.Q_PAGE) activate(x, null);
             else if (row <= IptvStore.Q_EXTRA) extraRuns.get(IptvStore.Q_EXTRA - row).run();
             else if (row == IptvStore.Q_FAV) {
@@ -4718,6 +4727,29 @@ public class IptvActivity extends Activity {
                 if (after != null) after.run();
             } else quickMark(x, known, row, IptvStore.alreadyOn(flags, row), after);
         });
+    }
+
+    /** The quick menu's own rows besides IptvStore's: More like this (titles), Add to the home screen (channels). */
+    static final int Q_LIKE = -4, Q_HOME = -5;
+
+    /**
+     * The quick menu's rows: IptvStore's `base`, with More like this before "Open its page" (as Encore's menu has
+     * it) when `like`, and for a channel Add to the home screen after Favourite when `home`.
+     */
+    static List<Integer> quickRows(List<Integer> base, boolean like, boolean home) {
+        List<Integer> out = new ArrayList<>(base);
+        int page = out.indexOf(IptvStore.Q_PAGE);
+        if (like && page >= 0) out.add(page, Q_LIKE);
+        int fav = out.indexOf(IptvStore.Q_FAV);
+        if (home && page < 0 && fav >= 0) out.add(fav + 1, Q_HOME);
+        return out;
+    }
+
+    /** "More like <title>": the account's own titles most like `x`, as a page of posters (the title page's row, in full). */
+    private void moreLike(final Xtream.Item x) {
+        final String langs = Xtream.languageFilter(this), rank = Xtream.rank(this);
+        final List<String> hiddenCats = hidden(x.kind);
+        go(() -> shelf("More like " + x.clean, () -> likeThis(x, "", langs, rank, hiddenCats, 60)));
     }
 
     /**
