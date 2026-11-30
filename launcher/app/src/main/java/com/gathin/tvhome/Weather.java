@@ -682,6 +682,10 @@ final class Weather {
         c.setConnectTimeout(10_000);
         c.setReadTimeout(10_000);
         c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV) tvhome");
+        // Public answers only come this way (see Kit.netCache). Always asked again (scores, prices and news must be
+        // fresh), but with the kept copy's date and tag, so an unchanged answer comes back as a short "not modified".
+        c.setUseCaches(true);
+        c.setRequestProperty("Cache-Control", "no-cache");
         try (InputStream in = c.getInputStream()) {
             return new String(Kit.readCapped(in, 16_000_000), "UTF-8");   // news feeds come this way too: none is near this
         } finally {

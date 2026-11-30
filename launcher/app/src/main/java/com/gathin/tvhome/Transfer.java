@@ -46,7 +46,7 @@ final class Transfer {
     static final int PORT = 47815;
     private static final int ROUNDS = 40000;
     /** Profile settings that describe the sending TV's moment, not its owner: left behind. */
-    private static final String[] LEAVE = {"wx_", "weather_", "news_cache", "news_at", "news_in", "charts_cache", "charts_at", "habit",
+    private static final String[] LEAVE = {"wx_", "weather_", "news_cache", "news_at", "news_in", "charts_cache", "charts_at", "charts_file", "habit",
             "home_fast", "home_watch", "info_at", "markets_text", "picks_why", "recents", "last_app", "ep_counts", "ep_new"};
     /** Of the account's own file, what is carried. The saved lists' dates are not: the receiving TV has no lists yet. */
     private static final String[] ACCOUNT = {"server", "user", "pass", "expires", "connections", "langs", "lang_unknown", "hidden", "auto_days"};

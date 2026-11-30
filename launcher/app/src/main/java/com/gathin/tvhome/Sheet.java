@@ -1164,7 +1164,7 @@ final class Sheet {
             wallpaperPage(folder);
         });
 
-        ScrollView scroll = new ScrollView(a);
+        ScrollView scroll = Kit.glidingList(a);      // moves to the selected row in one glide (Kit.Glide)
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout grid = new LinearLayout(a);
         grid.setOrientation(LinearLayout.VERTICAL);
@@ -1840,7 +1840,7 @@ final class Sheet {
             int at = fs.indexOf(rows.findFocus());
             ScrollView sc = scroller(rows);
             if (leaving || at < 0) places.remove(key);
-            else places.put(key, new int[]{at, sc == null ? 0 : sc.getScrollY()});
+            else places.put(key, new int[]{at, sc == null ? 0 : Kit.restingY(sc)});
         }
         rows.removeAllViews();
         back = backTo;
@@ -1965,7 +1965,7 @@ final class Sheet {
 
     /** A scrolling area filling the rest of the sheet; returns the column to add to. */
     private LinearLayout scrollBody() {
-        ScrollView scroll = new ScrollView(a);
+        ScrollView scroll = Kit.glidingList(a);      // moves to the selected row in one glide (Kit.Glide)
         scroll.setVerticalScrollBarEnabled(false);
         // Keeps scrolled rows inside the list's own area (a little padding switches the clipping on; the sheet
         // itself does not clip, so that focused buttons can grow past their rows), and fades them out at the

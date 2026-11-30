@@ -126,7 +126,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean quietNow;
     final Runnable goQuiet = () -> setQuiet(true);
     private ImageView bgPhoto;
-    private int bgRes;
+    private volatile int bgRes;
     private TextView btnWifi;
     private SpringAnimation springX, springY;
     private float glassTargetX, glassTargetY;
@@ -180,6 +180,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             }, new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF));
         }
         super.onCreate(savedInstanceState);
+        Kit.netCache(getCacheDir());          // public answers kept on the stick (once per run; see Kit.netCache)
         // The Home cover mirrors this screen from now on, not only after its first onResume: a rebuild while the
         // launcher is behind an app (IPTV's "Received setup") makes a new screen that is not resumed until it shows,
         // and the cover went on mirroring (and passing keys to) the destroyed one meanwhile.
@@ -866,8 +867,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             View shadow = item.findViewById(R.id.shadow);
             shadow.setPivotX(shadow.getWidth() / 2f);
             shadow.setPivotY(card.getBottom() - shadow.getTop());
-            shadow.animate().scaleX(s).scaleY(s).translationY(-lift * density)
-                    .setDuration(160).setInterpolator(new DecelerateInterpolator()).start();
+            shadow.animate().scaleX(s).scaleY(s).translationY(-lift * density)   // on a layer, as the icon
+                    .setDuration(160).setInterpolator(new DecelerateInterpolator()).withLayer().start();
         }
     }
 
@@ -1551,11 +1552,54 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             showWallpaper(res);
             return;
         }
-        // Fade through black so the swap isn't a jump cut.
-        bgPhoto.animate().alpha(0f).setDuration(350).withEndAction(() -> {
-            showWallpaper(res);
+        // Fade through black so the swap isn't a jump cut. The photo (1920 x 1080, 8 MB in memory) is decoded in
+        // the background while the old one fades: on the main thread that held the screen for a moment each time.
+        final android.graphics.Bitmap[] got = new android.graphics.Bitmap[1];
+        final boolean[] faded = {false};
+        final Runnable both = () -> {
+            if (!faded[0] || (res != -1 && got[0] == null) || res != bgRes) return;
+            if (res == -1) showWallpaper(res);
+            else showPhoto(got[0]);
             bgPhoto.animate().alpha(1f).setDuration(600);
+        };
+        if (res != -1) {
+            final android.content.res.Resources r = getResources();
+            final int screenW = getResources().getDisplayMetrics().widthPixels;
+            Ui.work(() -> {
+                if (res != bgRes) return;                // the picker has moved on: not decoded for nothing
+                android.graphics.Bitmap b = decodeWallpaper(r, res, screenW);
+                runOnUiThread(() -> {
+                    got[0] = b != null ? b : android.graphics.BitmapFactory.decodeResource(r, res);
+                    both.run();
+                });
+            });
+        }
+        bgPhoto.animate().alpha(0f).setDuration(350).withEndAction(() -> {
+            faded[0] = true;
+            both.run();
         });
+    }
+
+    /** A wallpaper photo decoded no wider than the screen (they are made at 1920 x 1080), in full colour. */
+    static android.graphics.Bitmap decodeWallpaper(android.content.res.Resources r, int res, int screenW) {
+        try {
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeResource(r, res, o);
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = 1;
+            while (screenW > 0 && o.outWidth / (o.inSampleSize * 2) >= screenW) o.inSampleSize *= 2;
+            o.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;     // a 565 photo bands in the sky
+            return android.graphics.BitmapFactory.decodeResource(r, res, o);
+        } catch (Throwable e) {                          // out of memory too: the main thread tries once more
+            return null;
+        }
+    }
+
+    private void showPhoto(android.graphics.Bitmap b) {
+        if (b == null) return;
+        bgPhoto.setImageDrawable(new android.graphics.drawable.BitmapDrawable(getResources(), b));
+        applyContrast();
     }
 
     private void showWallpaper(int res) {

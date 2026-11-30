@@ -664,6 +664,7 @@ final class Franchise {
             c.setRequestProperty("Accept", "text/csv");
             // Wikidata asks every program to say what it is; nothing about the viewer is sent.
             c.setRequestProperty("User-Agent", "tvhome-launcher/2.0 (Android TV home screen; looks up film series and studios)");
+            c.setUseCaches(true);           // a public question: may be answered from the web cache (Kit.netCache)
             busy(c);
             try (InputStream in = c.getInputStream()) {
                 return new String(Kit.readAll(in, 2_000_000), "UTF-8");

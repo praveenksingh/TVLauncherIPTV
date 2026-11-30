@@ -780,6 +780,7 @@ final class Connections {
             c.setRequestProperty("Accept", "text/csv");
             // Wikidata asks every program to say what it is; nothing about the viewer is sent.
             c.setRequestProperty("User-Agent", "tvhome-launcher/2.0 (Android TV home screen; looks up connections between films)");
+            c.setUseCaches(true);           // a public question: may be answered from the web cache (Kit.netCache)
             if (!get) {
                 c.setDoOutput(true);
                 c.setRequestMethod("POST");
@@ -1259,6 +1260,12 @@ final class Connections {
             java.io.File d = new java.io.File(cacheDir, "kept");
             if (!d.exists()) d.mkdirs();
             dir = d;
+        }
+
+        /** The file `name` would be kept in; null when it is not known yet where the files are. */
+        static java.io.File file(String name) {
+            java.io.File d = dir;
+            return d == null ? null : new java.io.File(d, name);
         }
 
         /** A file's text; "" when there is none yet; null when it is not known yet where the files are. */

@@ -35,4 +35,10 @@ public class FeatR7TrimTest {
         assertEquals(120, Kit.deltaToShow(500, 600, 0, 500, 2000, 20));
         assertEquals(0, Kit.deltaToShow(0, 100, 0, 500, 2000, 20));           // the very top has no edge
     }
+
+    @Test
+    public void noSavedListsGiveNone() {                // (org.json is a stand-in here: the parsing itself is not run)
+        assertEquals(0, Charts.parseLists("").size());
+        assertEquals(0, Charts.parseLists(null).size());
+    }
 }
