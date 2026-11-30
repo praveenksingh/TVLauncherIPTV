@@ -41,4 +41,11 @@ public class FeatR6EncoreTest {
     public void freshRecommendationsWaitForTheMarksToStopBriefly() {
         assertEquals(2000, Charts.MARK_QUIET_MS);
     }
+
+    @Test
+    public void theCapsulesLeadingEdgeSpringsFirst() {
+        float[] right = Kit.edgeStiffness(true), left = Kit.edgeStiffness(false);
+        org.junit.Assert.assertTrue(right[1] > right[0]);       // moving right: the right edge leads
+        org.junit.Assert.assertTrue(left[0] > left[1]);         // moving left: the left edge leads
+    }
 }

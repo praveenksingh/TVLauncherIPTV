@@ -883,6 +883,7 @@ final class Today {
         // Each face's Menu action holds the face itself, so the weak map never let go of the old page's faces.
         menuOn.clear();
         barPills.clear();
+        barGlass = null;                         // the bar is made again with the page (topLine)
         forgetPictures(body);
         body.removeAllViews();
         pinned.removeAllViews();
@@ -1197,6 +1198,8 @@ final class Today {
     private void topLine(final List<String[]> jumps, final List<Runnable> sections, final int[] built) {
         barPills.clear();
         barLit = -1;
+        barGlass = null;
+        barStrip = null;
         LinearLayout top = new LinearLayout(a);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(px(2), px(2), 0, 0);
@@ -1232,15 +1235,68 @@ final class Today {
         row.setPadding(px(2), px(8), px(20), px(6));
         row.setClipChildren(false);
         row.setClipToPadding(false);
+        // One glass capsule behind the names: it sits under the section on screen and slides as the page
+        // scrolls; while the bar has the selector it follows the selector, a little bigger and brighter.
+        final Kit.GlassCapsule glass = new Kit.GlassCapsule(a);
+        barGlass = glass;
+        barStrip = hs;
+        row.setBackground(glass);
+        row.setLayerType(View.LAYER_TYPE_HARDWARE, null);     // the row is redrawn as one picture as it moves
         for (final String[] j : jumps) {
             View pl = pill(j[0], (Runnable) () -> jumpTo(j[1], sections, built));
-            pl.setAlpha(0.6f);
+            barPill(pl);
             barPills.add(new Object[]{pl, j[1]});
             row.addView(pl);
         }
+        // Once the names have their places, the capsule is put under the section on screen.
+        row.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (barGlass == glass && !glass.placed() && barLit >= 0) glass.moveTo((View) barPills.get(barLit)[0], false);
+        });
         hs.addView(row);
         pinned.addView(hs);
         body.post(() -> markSection(scroll.getScrollY()));
+    }
+
+    /** The section bar's capsule and the strip it scrolls in, for the bar drawn now. */
+    private Kit.GlassCapsule barGlass;
+    private HorizontalScrollView barStrip;
+
+    /**
+     * A name in the section bar: no capsule of its own (the bar's glass capsule is its highlight and, while the
+     * bar has the selector, the selector), just a faint body so the names read as buttons. Its size is the
+     * ordinary pill's, so nothing moves.
+     */
+    private void barPill(final View pl) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setCornerRadius(px(12));
+        g.setColor(0x12FFFFFF);
+        pl.setBackground(g);
+        pl.setAlpha(0.6f);
+        pl.setOnFocusChangeListener((v, f) -> {
+            if (f && barGlass != null) barGlass.moveTo(v, true);
+            barShades();
+            // The selector left the bar (not just for the next name): the capsule goes back under the section.
+            if (!f) later.post(() -> {
+                if (barGlass == null || barFocused() || barLit < 0 || barLit >= barPills.size()) return;
+                barGlass.moveTo((View) barPills.get(barLit)[0], false);
+                barShades();
+            });
+        });
+    }
+
+    /** True while one of the bar's names has the selector. */
+    private boolean barFocused() {
+        for (Object[] b : barPills) if (((View) b[0]).isFocused()) return true;
+        return false;
+    }
+
+    /** The name under the capsule (and the selected one) is bright, the others quiet; the change fades. */
+    private void barShades() {
+        for (int i = 0; i < barPills.size(); i++) {
+            View v = (View) barPills.get(i)[0];
+            float want = i == barLit || v.isFocused() ? 1f : 0.6f;
+            if (v.getAlpha() != want) v.animate().alpha(want).setDuration(180).start();
+        }
     }
 
     /**
@@ -1272,7 +1328,16 @@ final class Today {
         int at = currentSection(tops, y, px(120));
         if (at == barLit) return;
         barLit = at;
-        for (int i = 0; i < barPills.size(); i++) ((View) barPills.get(i)[0]).setAlpha(i == at ? 1f : 0.6f);
+        barShades();
+        if (at < 0 || barGlass == null || barFocused()) return;     // the selector is in the bar: the capsule is with it
+        View pl = (View) barPills.get(at)[0];
+        barGlass.moveTo(pl, false);
+        // The name is brought into view when the bar is wider than the screen.
+        if (barStrip != null && pl.getWidth() > 0) {
+            int x = barStrip.getScrollX(), w = barStrip.getWidth(), pad = px(24);
+            if (pl.getLeft() - pad < x) barStrip.smoothScrollTo(Math.max(0, pl.getLeft() - pad), 0);
+            else if (pl.getRight() + pad > x + w) barStrip.smoothScrollTo(pl.getRight() + pad - w, 0);
+        }
     }
 
     /** The language a section stands for ("lang:hi" gives Hindi's row of Charts.LANGUAGES), or null. */
