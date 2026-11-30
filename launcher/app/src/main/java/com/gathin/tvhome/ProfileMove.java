@@ -75,10 +75,10 @@ final class ProfileMove {
                 account.getString("pass", ""), own.getString("os_key", ""));
     }
 
-    /** The file's text for profile `id`, or null when there is no such profile (or it is the guest). */
+    /** The file's text for profile `id`, or null when there is no such profile. */
     static String text(Context c, String id) {
         String[] p = Profiles.find(c, id);
-        if (p == null || Profiles.isGuest(p)) return null;
+        if (p == null) return null;
         SharedPreferences own = c.getSharedPreferences(Profiles.file(id), Context.MODE_PRIVATE);
         // A profile sharing the main profile's lists takes those lists with it.
         SharedPreferences lists = Profiles.shares(p) ? c.getSharedPreferences(Profiles.file("main"), Context.MODE_PRIVATE) : own;
@@ -278,7 +278,7 @@ final class ProfileMove {
         boolean update = p != null;
         if (update) {
             SharedPreferences had = c.getSharedPreferences(Profiles.file(p[0]), Context.MODE_PRIVATE);
-            if (Profiles.isMain(p) || Profiles.isGuest(p) || !had.contains(ProfileFile.IMPORTED_FROM)) {
+            if (Profiles.isMain(p) || !had.contains(ProfileFile.IMPORTED_FROM)) {
                 throw new IllegalArgumentException("There is already a profile called " + p[1]
                         + " that was not made from a file. It is left as it is: choose another name.");
             }

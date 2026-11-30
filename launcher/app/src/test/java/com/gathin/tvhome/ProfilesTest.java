@@ -16,44 +16,45 @@ public class ProfilesTest {
     @Test
     public void untouchedFamilyIsTheFixedProfiles() {
         List<String[]> all = Profiles.decode("");
-        assertEquals(3, all.size());
+        assertEquals(2, all.size());
         assertEquals("main", all.get(0)[0]);
         assertEquals(Profiles.ALL[0][1], all.get(0)[1]);
         assertEquals("profile_praveen", all.get(0)[3]);
         assertEquals("anaisha", all.get(1)[0]);
         assertEquals("1", all.get(1)[2]);
-        assertEquals("guest", all.get(2)[0]);
     }
 
     @Test
-    public void storedListRoundTripsAndKeepsMainFirstGuestLast() {
+    public void storedListRoundTripsAndKeepsMainFirst() {
         List<String[]> all = Profiles.decode("");
         all.add(2, new String[]{"pabc", "Ravi", "0", "c2", "1"});
         List<String[]> back = Profiles.decode(Profiles.encode(all));
-        assertEquals(4, back.size());
+        assertEquals(3, back.size());
         assertEquals("pabc", back.get(2)[0]);
         assertEquals("c2", back.get(2)[3]);
         assertTrue(Profiles.shares(back.get(2)));
-        assertEquals("guest", back.get(3)[0]);
-        // A list missing the main profile or the guest gets them back; a removed fixed profile stays removed.
+        // A list missing the main profile gets it back; a removed fixed profile stays removed.
         List<String[]> odd = Profiles.decode("pabc\tRavi\t0\tc2\t0");
         assertEquals("main", odd.get(0)[0]);
         assertEquals("pabc", odd.get(1)[0]);
-        assertEquals("guest", odd.get(2)[0]);
+        assertEquals(2, odd.size());
         assertNull(Profiles.find(odd, "anaisha"));
+        // A list saved while the guest card existed loses it; everyone else stays.
+        List<String[]> old = Profiles.decode("main\tPraveen\t0\t\t0\nguest\tGuest\t0\t\t0\npabc\tRavi\t0\tc2\t0");
+        assertEquals(2, old.size());
+        assertNull(Profiles.find(old, "guest"));
+        assertEquals("pabc", old.get(1)[0]);
     }
 
     @Test
     public void mainKeepsTheOriginalSettingsFile() {
         assertEquals("tvhome", Profiles.file("main"));
         assertEquals("tvhome_anaisha", Profiles.file("anaisha"));
-        assertEquals("tvhome_guest", Profiles.file("guest"));
     }
 
     @Test
     public void onlyAGrownUpsOwnProfileCanShare() {
         assertFalse(Profiles.canShare(new String[]{"main", "M", "0", "", "1"}));
-        assertFalse(Profiles.canShare(new String[]{"guest", "Guest", "0", "", "1"}));
         assertFalse(Profiles.shares(new String[]{"pk", "Kid", "1", "", "1"}));
         assertTrue(Profiles.shares(new String[]{"pa", "Ann", "0", "", "1"}));
         assertFalse(Profiles.shares(new String[]{"pa", "Ann", "0", ""}));        // a fixed entry: its own lists
@@ -75,7 +76,7 @@ public class ProfilesTest {
         assertNotEquals(id, Profiles.newId(all, 1000));
         assertTrue(Profiles.canAdd(all));
         for (int i = 0; i < 3; i++) all.add(new String[]{"x" + i, "X", "0", "", "0"});
-        assertFalse(Profiles.canAdd(all));          // six people (the guest is not counted)
+        assertFalse(Profiles.canAdd(all));          // six people
     }
 
     @Test

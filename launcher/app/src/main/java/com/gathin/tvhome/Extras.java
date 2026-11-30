@@ -16,7 +16,6 @@ final class Extras {
             {"x_episodes", "New-episode alerts", "Tells you when a series you liked or saved has new episodes", "1", "watch"},
             {"x_moods", "Mood buttons", "Five picks for a mood, in their own section on Encore", "1", "watch"},
             {"x_family", "Family night list", "A list rated for all ages, in the genres you like", "1", "watch"},
-            {"x_guest", "Guest profile", "A visitor's profile that forgets everything when the TV sleeps", "1", "profiles"},
             {"x_similar", "More like this", "A button on each title's page for titles like it", "1", "watch"},
             {"x_people", "Follow people", "Cast on the title page; follow a name to see their titles", "1", "watch"},
             {"x_match", "Two-person match", "Two viewers vote on ten titles; see what both chose", "1", "watch"},

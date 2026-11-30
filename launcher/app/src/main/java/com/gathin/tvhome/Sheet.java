@@ -469,7 +469,6 @@ final class Sheet {
                 done.run();
             }, back), this::extrasPage);
         });
-        switches(profiles, p, "profiles");
 
         LinearLayout look = card(body, "LOOK AND SOUND");
         setting(look, "Theme", "The colour of the light on whatever is selected", Extras.THEMES[Extras.theme(p)], row -> {
@@ -521,11 +520,10 @@ final class Sheet {
         step.accept(back, back);
     }
 
-    /** One row per profile (the guest is an extra below), then Add profile. */
+    /** One row per profile, then Add profile. */
     private void profileRows(LinearLayout card, final Runnable from) {
         final List<String[]> all = Profiles.all(a);
         for (final String[] p : all) {
-            if (Profiles.isGuest(p)) continue;
             setting(card, p[1], profileWords(p), null, row -> profilePage(p[0], from));
         }
         if (Profiles.canAdd(all)) setting(card, "Add profile", "Someone new: a name, a picture, and whether it is a child's",

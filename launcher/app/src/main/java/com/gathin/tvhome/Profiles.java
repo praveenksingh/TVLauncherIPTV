@@ -30,13 +30,12 @@ final class Profiles {
     private static final String GLOBAL = "tvhome_global";
 
     /** {id, name, "1" for a child's profile, picture resource name or ""}. The first is the main profile. */
-    static final String[][] ALL = {{"main", "Praveen", "0", "profile_praveen"}, {"anaisha", "Anaisha", "1", "profile_anaisha"},
-            {"guest", "Guest", "0", ""}};          // a visitor: keeps nothing (see endGuest)
+    static final String[][] ALL = {{"main", "Praveen", "0", "profile_praveen"}, {"anaisha", "Anaisha", "1", "profile_anaisha"}};
 
     private Profiles() {
     }
 
-    /** The most profiles a family can have, not counting the guest: their pictures must fit across the screen. */
+    /** The most profiles a family can have: their pictures must fit across the screen. */
     static final int MAX = 6;
     /** The pictures a profile can wear, besides coloured initials. */
     static final String[] PICTURES = {"profile_praveen", "profile_anaisha"};
@@ -50,7 +49,7 @@ final class Profiles {
     private static List<String[]> read;
 
     /**
-     * Every profile, the main one first and the guest last: {id, name, "1" for a child's profile, picture, "1"
+     * Every profile, the main one first: {id, name, "1" for a child's profile, picture, "1"
      * when it shares the main profile's lists}. Until the family changes anything this is ALL.
      */
     static synchronized List<String[]> all(Context c) {
@@ -62,21 +61,19 @@ final class Profiles {
         return read;
     }
 
-    /** The stored list as profiles. Empty (never changed) gives ALL; the main profile and the guest are always there. */
+    /** The stored list as profiles. Empty (never changed) gives ALL; the main profile is always there. */
     static List<String[]> decode(String raw) {
         List<String[]> out = new ArrayList<>();
         if (raw != null) {
             for (String line : raw.split("\n")) {
                 String[] f = line.split("\t", -1);
                 if (f.length < 4 || f[0].isEmpty() || f[1].isEmpty() || find(out, f[0]) != null) continue;
+                if ("guest".equals(f[0])) continue;      // the guest card of old (removed 30 Nov) is left out
                 out.add(new String[]{f[0], softCaps(f[1]), "1".equals(f[2]) ? "1" : "0", f[3], f.length > 4 && "1".equals(f[4]) ? "1" : "0"});
             }
         }
-        if (out.isEmpty()) for (String[] p : ALL) if (!"guest".equals(p[0])) out.add(new String[]{p[0], p[1], p[2], p[3], "0"});
+        if (out.isEmpty()) for (String[] p : ALL) out.add(new String[]{p[0], p[1], p[2], p[3], "0"});
         if (find(out, "main") == null) out.add(0, new String[]{"main", ALL[0][1], "0", ALL[0][3], "0"});
-        String[] guest = find(out, "guest");
-        out.remove(guest);
-        out.add(guest != null ? guest : new String[]{"guest", "Guest", "0", "", "0"});   // the guest is last
         return out;
     }
 
@@ -138,13 +135,9 @@ final class Profiles {
         return "main".equals(p[0]);
     }
 
-    static boolean isGuest(String[] p) {
-        return "guest".equals(p[0]);
-    }
-
-    /** Only a grown-up's own profile can use the main profile's lists: a guest keeps nothing, a child sees only children's titles. */
+    /** Only a grown-up's own profile can use the main profile's lists: a child sees only children's titles. */
     static boolean canShare(String[] p) {
-        return !isMain(p) && !isGuest(p) && !"1".equals(p[2]);
+        return !isMain(p) && !"1".equals(p[2]);
     }
 
     /** True when the profile reads and writes the main profile's watchlist, likes, watched and disliked titles. */
@@ -230,7 +223,7 @@ final class Profiles {
 
     /**
      * Why a typed name cannot be kept for profile `id` (null for a new one), or null when it can: nothing but
-     * spaces, or another profile (the guest too) already has it, so two cards would look the same.
+     * spaces, or another profile already has it, so two cards would look the same.
      */
     static String nameProblem(List<String[]> profiles, String typed, String id) {
         String clean = cleanName(typed);
@@ -258,20 +251,18 @@ final class Profiles {
         return id;
     }
 
-    /** Whether another profile fits (the guest is not counted). */
+    /** Whether another profile fits. */
     static boolean canAdd(List<String[]> profiles) {
-        int people = 0;
-        for (String[] p : profiles) if (!isGuest(p)) people++;
-        return people < MAX;
+        return profiles.size() < MAX;
     }
 
-    /** Adds a profile before the guest and returns it, or null when the family is full. Lists start separate. */
+    /** Adds a profile at the end and returns it, or null when the family is full. Lists start separate. */
     static String[] add(Context c, String name, String picture, boolean child) {
         List<String[]> list = editable(c);
         String clean = cleanName(name);
         if (nameProblem(list, clean, null) != null || !canAdd(list)) return null;
         String[] p = {newId(list, System.currentTimeMillis()), clean, child ? "1" : "0", picture, "0"};
-        list.add(list.size() - 1, p);
+        list.add(p);
         save(c, list);
         return p;
     }
@@ -301,13 +292,13 @@ final class Profiles {
     }
 
     /**
-     * Removes a profile (never the main one or the guest) and deletes its settings file and PIN. The active
+     * Removes a profile (never the main one) and deletes its settings file and PIN. The active
      * profile cannot be removed: the caller switches away first.
      */
     static boolean remove(Context c, String id) {
         List<String[]> list = editable(c);
         String[] p = find(list, id);
-        if (p == null || isMain(p) || isGuest(p) || still(c, id)) return false;
+        if (p == null || isMain(p) || still(c, id)) return false;
         list.remove(p);
         save(c, list);
         SharedPreferences sp = c.getSharedPreferences(file(id), Context.MODE_PRIVATE);
@@ -385,19 +376,6 @@ final class Profiles {
         switchTo(a, current(a)[0]);
     }
 
-    /** A guest starts from nothing every time. */
-    private static void clearGuest(Context c) {
-        c.getSharedPreferences("tvhome_guest", Context.MODE_PRIVATE).edit().clear().apply();
-    }
-
-    /** The TV went to sleep with the guest active: forget everything and hand back to the main profile. */
-    static boolean endGuest(Context c) {
-        if (!"guest".equals(current(c)[0])) return false;
-        clearGuest(c);
-        c.getSharedPreferences(GLOBAL, Context.MODE_PRIVATE).edit().putString("profile", ALL[0][0]).apply();
-        return true;
-    }
-
     /** Set when a profile was just chosen: the home screen that is built next makes an entrance. */
     static boolean entering;
 
@@ -405,12 +383,11 @@ final class Profiles {
     static void switchTo(MainActivity a, String id) {
         entering = true;
         stale = false;
-        if (!still(a, id) && ("guest".equals(id) || "guest".equals(current(a)[0]))) clearGuest(a);
         a.getSharedPreferences(GLOBAL, Context.MODE_PRIVATE).edit().putString("profile", id).apply();
         Library.reset();
         Charts.reset();
         Today.reset();
-        Yours.reset();                 // a new guest never sees the last guest's You page
+        Yours.reset();                 // the next profile never sees the last one's You page
         a.recreate();
     }
 
@@ -538,10 +515,9 @@ final class Profiles {
             boolean child = kid(a);
             shown.clear();
             sel = 0;
-            boolean guests = Extras.on(a.getSharedPreferences("tvhome", Context.MODE_PRIVATE), "x_guest");
             List<String[]> all = all(a);
-            for (String[] each : all) if (!isGuest(each) || guests || each[0].equals(now[0])) shown.add(each);
-            if (!child && canAdd(all)) shown.add(shown.size() - (isGuest(shown.get(shown.size() - 1)) ? 1 : 0), ADD);
+            shown.addAll(all);
+            if (!child && canAdd(all)) shown.add(ADD);
             int size = pictureDp(shown.size()), pad = cardPadDp(shown.size());
             for (int i = 0; i < shown.size(); i++) {
                 String[] p = shown.get(i);
@@ -809,14 +785,10 @@ final class Profiles {
 
         /**
          * Hold OK or Menu on a card (or OK on "Add profile"): that profile's settings, on the settings sheet. Back
-         * from there comes back here. Not in a child's profile, and not for the guest (an extra switches it).
+         * from there comes back here. Not in a child's profile.
          */
         private void manage(String[] p) {
             if (kid(a)) return;
-            if (isGuest(p)) {                  // said, so holding OK on it does not look broken
-                a.notice("The guest has nothing to change: it forgets everything when the TV sleeps");
-                return;
-            }
             final String id = p[0];
             close();
             Runnable back = a.sheet.backToPicker;

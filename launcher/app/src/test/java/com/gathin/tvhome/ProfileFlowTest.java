@@ -30,7 +30,6 @@ public class ProfileFlowTest {
         String taken = Profiles.nameProblem(family(), " ravi ", null);
         assertNotNull(taken);
         assertTrue(taken.contains("Ravi"));
-        assertNotNull(Profiles.nameProblem(family(), "guest", null));          // the guest's card has that name
         assertNotNull(Profiles.nameProblem(family(), "RAVI", "main"));        // renaming someone else to it
     }
 

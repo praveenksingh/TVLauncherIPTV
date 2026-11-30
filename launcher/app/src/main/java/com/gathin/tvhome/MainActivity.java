@@ -174,11 +174,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             getApplicationContext().registerReceiver(new android.content.BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent i) {
-                    // Only noted here: the IPTV screens may be in front with the guest's library still in memory,
-                    // and ending the visit under them could save it over the main profile's. It ends when the
-                    // home screen shows next (onResume), where those are cleared and the home screen rebuilt.
-                    slept = true;
-                    screenWentOff = true;
+                    slept = true;                      // "Who's watching?" when the home screen shows next
                     ProfileMove.keepFresh(c, false);   // the main profile's file for another TV, if it changed
                 }
             }, new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF));
@@ -445,19 +441,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         Today.update(this, false);
         today.stayOpen = false;
         leftForApp = 0;
-        if (screenWentOff) {                 // the TV slept, perhaps inside another app: a guest's visit ends now
-            screenWentOff = false;
-            if (Profiles.endGuest(this)) guestEnded = true;
-        }
-        if (guestEnded) {                    // the guest's visit ended with the sleep: back to the main profile
-            guestEnded = false;
-            Library.reset();
-            Charts.reset();
-            Today.reset();
-            Yours.reset();
-            recreate();
-            return;
-        }
         updateTonight();
         if (slept && Extras.on(prefs(), "x_morning")
                 && java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) < 10) morning = true;
@@ -575,10 +558,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (!today.stayOpen) today.dismissNow();
         else leftForApp = System.currentTimeMillis();   // an app opened from Watch Next is in front now
         android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
-        if (pm != null && !pm.isInteractive()) {
-            slept = true;
-            if (Profiles.endGuest(this)) guestEnded = true;
-        }
+        if (pm != null && !pm.isInteractive()) slept = true;
     }
 
     @Override
@@ -607,8 +587,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
         handler.removeCallbacks(minuteTick);
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-        // Only if onResume got as far as registering it: the end of a guest's visit returns early (to rebuild the
-        // home screen), and unregistering a callback that was never registered throws.
+        // Only if onResume got as far as registering it: unregistering a callback that was never registered throws.
         if (cm != null && netWatched) cm.unregisterNetworkCallback(networkCallback);
         netWatched = false;
     }
@@ -1914,11 +1893,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     /** Set on a morning wake when the Morning screen extra is on: the Daily Brief opens once the picker is done. */
     private static boolean morning;
-    /** Set when a guest was active as the TV went to sleep: the home screen is rebuilt for the main profile. */
-    private static boolean guestEnded;
-    /** Set by the screen going off anywhere; the home screen ends a guest's visit when it next shows. */
-    private static boolean screenWentOff;
-    /** The screen going off anywhere (also inside another app) counts as sleep: "Who's watching?" next time, a guest's visit ends. */
+    /** The screen going off anywhere (also inside another app) counts as sleep: "Who's watching?" next time. */
     private static boolean watchingScreen;
 
     /** The "Who's watching?" screen was dismissed without changing profile. */
@@ -2054,7 +2029,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** True until the home screen has been shown once in this process (not after a rebuild for a profile switch). */
     private static boolean firstShow = true;
     /** Set when the stick went to sleep with the launcher up: the next time it shows, it asks who is watching. */
-    private static boolean slept;           // kept across recreate() (the end of a guest's visit)
+    private static boolean slept;           // kept across recreate()
 
     /**
      * Clears the home screen for a side page (or brings it back): apps, tray, top-bar buttons and the weather

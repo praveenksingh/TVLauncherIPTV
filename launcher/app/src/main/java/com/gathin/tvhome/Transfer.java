@@ -328,7 +328,6 @@ final class Transfer {
             all.put("iptv", values(Xtream.prefs(c).getAll(), account::contains));
             JSONObject profiles = new JSONObject();
             for (String[] p : Profiles.all(c)) {
-                if ("guest".equals(p[0])) continue;                    // a visitor keeps nothing
                 String file = Profiles.file(p[0]);
                 profiles.put(file, values(c.getSharedPreferences(file, Context.MODE_PRIVATE).getAll(), k -> !left(k)));
             }
