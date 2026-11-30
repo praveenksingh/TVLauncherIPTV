@@ -55,6 +55,25 @@ final class PictureView extends GLSurfaceView implements GLSurfaceView.Renderer,
     private long lastMeasure, lastProbeDrawn;
     private final ByteBuffer probe = ByteBuffer.allocateDirect(PROBE_W * PROBE_H * 4).order(ByteOrder.nativeOrder());
 
+    /** Run on the main thread once if the GPU path fails in any way: the player goes back to its plain picture. */
+    private volatile Runnable onFail;
+    private volatile boolean failed;
+
+    void onFail(Runnable r) {
+        onFail = r;
+    }
+
+    /** Any GL or EGL trouble: said once (class name only), the player told, nothing more drawn here. */
+    private void fail(Throwable t) {
+        if (failed) return;
+        failed = true;
+        Log.w(TAG, "picture types off: " + (t == null ? "shader" : t.getClass().getSimpleName()));
+        main.post(() -> {
+            Runnable r = onFail;
+            if (r != null) r.run();
+        });
+    }
+
     PictureView(Context c, Target target) {
         super(c);
         this.target = target;
@@ -71,7 +90,20 @@ final class PictureView extends GLSurfaceView implements GLSurfaceView.Renderer,
 
     @Override
     public void onSurfaceCreated(GL10 unused, EGLConfig config) {
+        if (failed) return;
+        try {
+            setUp();
+        } catch (Throwable t) {
+            fail(t);
+        }
+    }
+
+    private void setUp() {
         program = link(VERTEX, FRAGMENT);
+        if (program == 0) {
+            fail(null);
+            return;
+        }
         aPos = GLES20.glGetAttribLocation(program, "aPos");
         aTex = GLES20.glGetAttribLocation(program, "aTex");
         uTransform = GLES20.glGetUniformLocation(program, "uTransform");
@@ -121,7 +153,15 @@ final class PictureView extends GLSurfaceView implements GLSurfaceView.Renderer,
 
     @Override
     public void onDrawFrame(GL10 unused) {
-        if (frames == null) return;
+        if (frames == null || failed) return;
+        try {
+            drawFrame();
+        } catch (Throwable t) {
+            fail(t);
+        }
+    }
+
+    private void drawFrame() {
         frames.updateTexImage();
         frames.getTransformMatrix(transform);
         long when = frames.getTimestamp();             // the moment the player chose for this frame
@@ -227,7 +267,7 @@ final class PictureView extends GLSurfaceView implements GLSurfaceView.Renderer,
         GLES20.glLinkProgram(p);
         int[] ok = new int[1];
         GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0);
-        if (ok[0] == 0) Log.w(TAG, "picture shader did not link");
+        if (ok[0] == 0) return 0;              // the caller turns picture types off
         return p;
     }
 
