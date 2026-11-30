@@ -1261,6 +1261,12 @@ final class Connections {
             dir = d;
         }
 
+        /** The file `name` would be kept in; null when it is not known yet where the files are. */
+        static java.io.File file(String name) {
+            java.io.File d = dir;
+            return d == null ? null : new java.io.File(d, name);
+        }
+
         /** A file's text; "" when there is none yet; null when it is not known yet where the files are. */
         static String read(String name) {
             java.io.File d = dir;

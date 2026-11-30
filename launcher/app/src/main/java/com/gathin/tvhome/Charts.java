@@ -530,7 +530,9 @@ final class Charts {
     static void purge(SharedPreferences p) {
         cache.clear();
         fetchedAt = 0;
-        p.edit().remove("charts_cache5").remove("charts_at5").apply();
+        String path = p.getString("charts_file", null);
+        p.edit().remove("charts_cache5").remove("charts_at5").remove("charts_file").apply();
+        if (path != null) Connections.Kept.delete(new java.io.File(path).getName());
         Franchise.purge(p);
         Connections.purge(p);
     }
@@ -616,7 +618,7 @@ final class Charts {
         final SharedPreferences p = a.prefs();
         if (!restored) {
             restored = true;
-            restore(p);
+            restore(a, p);
         }
         // IPTV's Language setting changed since the lists were made: the language lists follow it, fetched now.
         List<String[]> langs = languagesFor(Xtream.chosen(a), countryOn(p, INDIA));
@@ -671,7 +673,7 @@ final class Charts {
                 // "Loading…" for an hour after the network came back. A failed one is tried again in 5 minutes.
                 if (fetchOk > 0) {
                     fetchedAt = System.currentTimeMillis();
-                    save(p);
+                    save(p, who);
                 } else fetchedAt = System.currentTimeMillis() - MAX_AGE_MS + 5 * 60_000L;
                 if (a.today != null) a.today.render();
             });
@@ -905,7 +907,7 @@ final class Charts {
                 if (!stillFor(a, who, gen) || mine != picksGen) return;   // another profile's, or a newer one is coming
                 if (got.containsKey(PICKS)) got.put(PICKS, unmarked(p, got.get(PICKS)));
                 cache.putAll(got);
-                save(p);
+                save(p, who);
                 a.picksChanged();
             });
         });
@@ -1535,7 +1537,7 @@ final class Charts {
                 if (mine != picksGen) got.remove(PICKS);   // a newer list of recommendations is coming
                 else if (got.containsKey(PICKS)) got.put(PICKS, unmarked(p, got.get(PICKS)));
                 cache.putAll(got);
-                save(p);
+                save(p, who);
                 a.picksChanged();
             });
         });
@@ -1705,7 +1707,9 @@ final class Charts {
 
     /** Makes sure the saved lists (recommendations, titles from followed people) are in memory. */
     static synchronized void load(SharedPreferences p) {
-        if (cache.isEmpty()) restore(p);
+        if (!cache.isEmpty()) return;
+        restoreDates(p);
+        for (Map.Entry<String, List<String[]>> e : parseLists(savedLists(p)).entrySet()) cache.putIfAbsent(e.getKey(), e.getValue());
     }
 
     static List<String[]> cached(String key) {
@@ -2007,7 +2011,7 @@ final class Charts {
         }
     }
 
-    private static void save(SharedPreferences p) {
+    private static void save(SharedPreferences p, String who) {
         try {
             JSONObject all = new JSONObject();
             for (Map.Entry<String, List<String[]>> e : cache.entrySet()) {
@@ -2015,14 +2019,92 @@ final class Charts {
                 for (String[] t : e.getValue()) arr.put(new JSONArray().put(t[0]).put(t[1]).put(t[2]).put(t[3]).put(t[4]).put(t.length > 5 ? t[5] : ""));
                 all.put(e.getKey(), arr);
             }
-            p.edit().putString("charts_cache5", all.toString()).putLong("charts_at5", fetchedAt).apply();
+            // The lists go to a file of their own (written off the main thread): only its name stays in the
+            // settings, which Android holds whole in memory and writes whole again on every change.
+            final String text = all.toString();
+            java.io.File f = Connections.Kept.file(listsFile(who));
+            if (f == null) {
+                p.edit().putString("charts_cache5", text).putLong("charts_at5", fetchedAt).apply();
+            } else {
+                Connections.Kept.later(f.getName(), () -> text);
+                p.edit().putString("charts_file", f.getPath()).putLong("charts_at5", fetchedAt).remove("charts_cache5").apply();
+            }
             saveMinutes(p);
         } catch (Exception e) {
             Log.w(TAG, "save failed: " + e.getClass().getSimpleName());
         }
     }
 
-    private static void restore(SharedPreferences p) {
+    /** The file profile `who`'s lists are kept in. */
+    static String listsFile(String who) {
+        return "charts-" + who + ".json";
+    }
+
+    /** The saved lists' text: from their file, or from the settings where an older version kept them; null for none. */
+    private static String savedLists(SharedPreferences p) {
+        String path = p.getString("charts_file", null);
+        if (path != null) {
+            try (java.io.InputStream in = new java.io.FileInputStream(path)) {
+                String t = new String(Kit.readCapped(in, 16_000_000), "UTF-8");
+                if (!t.isEmpty()) return t;
+            } catch (Exception ignored) {                // gone with the cache: the next refresh writes it again
+            }
+        }
+        return p.getString("charts_cache5", null);
+    }
+
+    /**
+     * The lists kept on the stick, read and parsed in the background: they were parsed on the main thread as the
+     * home screen first showed. When they come, any list a refresh has not brought meanwhile is put in place, and
+     * what shows them (Tonight, an open Encore page still waiting) is drawn once more. Lists an older version kept
+     * in the settings move to their file.
+     */
+    private static void restore(final MainActivity a, final SharedPreferences p) {
+        restoreDates(p);
+        final int gen = generation;
+        final String who = Profiles.current(a)[0];
+        Ui.work(() -> {
+            final String text = savedLists(p);
+            final Map<String, List<String[]>> got = parseLists(text);
+            a.runOnUiThread(() -> {
+                if (gen != generation || got.isEmpty()) return;
+                boolean was = cache.isEmpty();
+                for (Map.Entry<String, List<String[]>> e : got.entrySet()) cache.putIfAbsent(e.getKey(), e.getValue());
+                java.io.File f = Connections.Kept.file(listsFile(who));
+                if (p.contains("charts_cache5") && f != null) {
+                    Connections.Kept.later(f.getName(), () -> text);
+                    p.edit().putString("charts_file", f.getPath()).remove("charts_cache5").apply();
+                }
+                a.picksChanged();                      // Tonight, which may name a recommendation
+                if (was && a.today != null) a.today.render();
+            });
+        });
+    }
+
+    /** The lists of a saved text ({key: [[title, …], …]}); empty when there is none or it cannot be read. */
+    static Map<String, List<String[]>> parseLists(String text) {
+        Map<String, List<String[]>> out = new HashMap<>();
+        if (text == null || text.isEmpty()) return out;
+        try {
+            JSONObject all = new JSONObject(text);
+            for (java.util.Iterator<String> it = all.keys(); it.hasNext(); ) {
+                String k = it.next();
+                JSONArray arr = all.getJSONArray(k);
+                List<String[]> titles = new ArrayList<>();
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONArray t = arr.getJSONArray(i);
+                    titles.add(new String[]{t.getString(0), t.getString(1), t.getString(2), t.getString(3), t.getString(4), t.optString(5)});
+                }
+                out.put(k, titles);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "restore failed: " + e.getClass().getSimpleName());
+            out.clear();
+        }
+        return out;
+    }
+
+    private static void restoreDates(SharedPreferences p) {
         try {
             p.edit().remove("charts_cache").remove("charts_at").remove("charts_cache2").remove("charts_at2")
                     .remove("charts_cache3").remove("charts_at3")
@@ -2032,17 +2114,6 @@ final class Charts {
                 storesRestored = true;
                 restoreMinutes(p);
                 restoreSeasons(p);
-            }
-            JSONObject all = new JSONObject(p.getString("charts_cache5", "{}"));
-            for (java.util.Iterator<String> it = all.keys(); it.hasNext(); ) {
-                String k = it.next();
-                JSONArray arr = all.getJSONArray(k);
-                List<String[]> titles = new ArrayList<>();
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONArray t = arr.getJSONArray(i);
-                    titles.add(new String[]{t.getString(0), t.getString(1), t.getString(2), t.getString(3), t.getString(4), t.optString(5)});
-                }
-                cache.put(k, titles);
             }
         } catch (Exception e) {
             Log.w(TAG, "restore failed: " + e.getClass().getSimpleName());
