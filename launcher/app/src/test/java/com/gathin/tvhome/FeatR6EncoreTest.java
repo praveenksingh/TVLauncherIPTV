@@ -48,4 +48,20 @@ public class FeatR6EncoreTest {
         org.junit.Assert.assertTrue(right[1] > right[0]);       // moving right: the right edge leads
         org.junit.Assert.assertTrue(left[0] > left[1]);         // moving left: the left edge leads
     }
+
+    @Test
+    public void resumeButtonNamesWhatIptvPlayedLast() {
+        assertEquals("Resume \u00B7 Pok\u00E9mon S25 E1223 \u00B7 4m left",
+                MainActivity.iptvResumeWords("Pok\u00E9mon", "S25 E1223   \u00B7   A title", 20 * 60_000, 24 * 60_000));
+        assertEquals("Resume \u00B7 Dune: Part Two \u00B7 1h 12m left",
+                MainActivity.iptvResumeWords("Dune: Part Two", "2024", 60 * 60_000, 132 * 60_000));
+        assertEquals("Resume \u00B7 Star Sports 1", MainActivity.iptvResumeWords("Star Sports 1", "Channel 12", 0, 0));
+        assertEquals("Next \u00B7 Pok\u00E9mon S25 E1224", MainActivity.iptvResumeWords("Pok\u00E9mon", "S25 E1224", IptvStore.UP_NEXT, 1));
+    }
+
+    @Test
+    public void resumeButtonNamesTheAppAfterAFilmWatchedToItsEnd() {
+        assertEquals(null, MainActivity.iptvResumeWords("Dune", "2021", 150 * 60_000, 155 * 60_000));
+        assertEquals(null, MainActivity.iptvResumeWords("", "", 0, 0));
+    }
 }

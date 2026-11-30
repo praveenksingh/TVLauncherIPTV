@@ -322,6 +322,20 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         btnSleep.setOnKeyListener(pillKeys);
         btnResume.setOnClickListener(v -> {
             String pkg = Profiles.prefs(this).getString("last_app", "");
+            // The IPTV player was last: straight back to what it played (a channel tunes at once; a film or an
+            // episode opens on its page, Play first).
+            final IptvStore.Seen was = resumeIptv;
+            if (was != null && pkg.equals(getPackageName())) {
+                vpnGate(pkg, Profiles.prefs(this).getString("last_app_label", ""), () -> {
+                    launchedApp = true;
+                    fromResume = true;
+                    Intent go = new Intent(this, IptvActivity.class).putExtra("item", was.itemKey)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (was.dur <= 0) go.putExtra("tune", true);
+                    open(go);
+                });
+                return;
+            }
             Intent last = getPackageManager().getLeanbackLaunchIntentForPackage(pkg);
             if (last == null) last = getPackageManager().getLaunchIntentForPackage(pkg);
             if (last != null) {
@@ -500,7 +514,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         String lastPkg = Profiles.prefs(this).getString("last_app", "");
         boolean canResume = !lastPkg.isEmpty() && (getPackageManager().getLeanbackLaunchIntentForPackage(lastPkg) != null
                 || getPackageManager().getLaunchIntentForPackage(lastPkg) != null);
-        btnResume.setText((tonightShort && tonightWanted ? "\u25B6  " : "Resume ") + Profiles.prefs(this).getString("last_app_label", ""));
+        resumeWords(lastPkg);
         btnResume.setVisibility(canResume ? View.VISIBLE : View.GONE);
         btnSearch.setVisibility(Extras.on(prefs(), "x_search") ? View.VISIBLE : View.GONE);
         glassShown = false;
@@ -2025,6 +2039,50 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (fits && btnTonight.getMaxWidth() != most) btnTonight.setMaxWidth(most);
         int want = fits ? View.VISIBLE : View.GONE;
         if (btnTonight.getVisibility() != want) btnTonight.post(() -> btnTonight.setVisibility(want));
+    }
+
+    /** What IPTV played last, when the Resume button goes back to it (see resumeWords); else null. */
+    private IptvStore.Seen resumeIptv;
+
+    /**
+     * The Resume button's words. For this app's own IPTV player, what it played last: "Resume · Dune: Part Two ·
+     * 1h 12m left", "Resume · Pokémon S25 E1223 · 4m left", "Resume · Star Sports 1", or "Next · Pokémon S25
+     * E1224" after an episode watched to its end; a film watched to its end gives the app's name again. Other
+     * apps: "Resume Netflix". Kept to one line, cut short with "…".
+     */
+    private void resumeWords(String lastPkg) {
+        String label = Profiles.prefs(this).getString("last_app_label", "");
+        boolean small = tonightShort && tonightWanted;
+        resumeIptv = null;
+        String words = null;
+        if (lastPkg.equals(getPackageName())) {               // the history is the profile's own, a child's too
+            IptvStore.Seen last = null;
+            for (IptvStore.Seen s : IptvStore.seenAll(this).values()) if (last == null || s.at > last.at) last = s;
+            words = last == null ? null : iptvResumeWords(last.name, last.sub, last.pos, last.dur);
+            if (words != null) resumeIptv = last;
+            if (words != null && small) words = "\u25B6  " + last.name;
+        }
+        if (words == null) words = (small ? "\u25B6  " : "Resume ") + label;
+        if (!words.contentEquals(btnResume.getText())) btnResume.setText(words);
+        btnResume.setSingleLine(true);
+        btnResume.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        int most = (int) (280 * getResources().getDisplayMetrics().density);
+        if (btnResume.getMaxWidth() != most) btnResume.setMaxWidth(most);
+    }
+
+    /**
+     * What the Resume button says for what the IPTV player played last (`name`, `sub` "S25 E1223 · title" for an
+     * episode, `pos` and `dur` in ms, `dur` 0 for a live channel), or null when it should name the app instead
+     * (a film or a series' last episode watched to its end, nothing known).
+     */
+    static String iptvResumeWords(String name, String sub, long pos, long dur) {
+        if (name == null || name.trim().isEmpty()) return null;
+        if (dur <= 0 && pos != IptvStore.UP_NEXT) return "Resume \u00B7 " + name;           // a live channel
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^S(\\d+)\\s*E(\\d+)").matcher(sub == null ? "" : sub);
+        String ep = m.find() ? " S" + m.group(1) + " E" + m.group(2) : "";
+        if (pos == IptvStore.UP_NEXT) return ep.isEmpty() ? null : "Next \u00B7 " + name + ep;
+        if (dur > 0 && pos > dur * 0.93) return null;                                       // watched to its end
+        return "Resume \u00B7 " + name + ep + " \u00B7 " + IptvActivity.shortLeft(Math.max(0, dur - pos)) + " left";
     }
 
     /**
