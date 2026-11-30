@@ -128,6 +128,8 @@ public class IptvPlayer extends Activity implements Player.Listener {
     private boolean controlsShown, scrubbing, stopAfter, triedAlt;
     private long scrubTo;
     private int retries, aspect, subSize = 1;
+    // Subtitle timing in milliseconds (+ later, − earlier), read by the subtitle renderer; each title starts at 0.
+    private final java.util.concurrent.atomic.AtomicInteger subDelay = new java.util.concurrent.atomic.AtomicInteger();
     private float speed = 1f;
     private VideoSize size = VideoSize.UNKNOWN;
     private long sleepAt;
@@ -185,7 +187,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         // The stick has 1.5 GB and the app one heap of 192 MB shared with IPTV's posters: left to itself the player
         // buffers up to about 144 MB of a 4K or high-bitrate film and runs out of memory. 40 MB is still over ten
         // seconds of a 25 Mbps stream; ordinary streams keep their full 50 seconds.
-        player = new ExoPlayer.Builder(this)
+        player = new ExoPlayer.Builder(this, SubDelay.renderers(this, subDelay))
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(this).setDataSourceFactory(new DefaultDataSource.Factory(this, http)))
                 .setLoadControl(new DefaultLoadControl.Builder().setTargetBufferBytes(IptvStore.BUFFER_BYTES).build())
                 .build();
@@ -386,6 +388,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         title.setText(now.title);
         sub.setText(now.sub);
         subtitles.setText("");
+        subDelay.set(0);                         // a timing fixed for one film is wrong for the next
         hint.setText(now.live ? "Up / Down: channel      OK: channel list      Left: previous channel      Menu: options, favourite, home screen"
                 : "OK: play / pause      Left / Right: 5 seconds (hold to go faster)      Down: audio, subtitles, more");
         timeAll.setVisibility(now.live ? View.INVISIBLE : View.VISIBLE);
@@ -1041,6 +1044,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         int key = e.getKeyCode();
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN, first = down && e.getRepeatCount() == 0;
         if (sheet != null || channels != null) {
+            if (sheet != null && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) && stepDelay(key, down)) return true;
             if (key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_MENU || (key == KeyEvent.KEYCODE_DPAD_LEFT && sheet != null)
                     || (key == KeyEvent.KEYCODE_DPAD_RIGHT && channels != null)) {
                 if (first) closePanels();
@@ -1360,6 +1364,16 @@ public class IptvPlayer extends Activity implements Player.Listener {
                     subtitles.setTextSize(TypedValue.COMPLEX_UNIT_SP, new int[]{17, 22, 28}[subSize]);
                     showSheet();
                 }));
+                // Left / Right on this row move the subtitles later or earlier (see dispatchKeyEvent); OK puts them back.
+                tag("sub:delay", row(body, delayName(), false, () -> {
+                    if (subDelay.get() == 0) {
+                        flash("Left / Right: subtitles earlier or later");
+                        return;
+                    }
+                    subDelay.set(0);
+                    showSheet();
+                    flash("Subtitle timing back to normal");
+                }));
             }
         }
         // Sound: a few shapes of the stick's own equaliser, and a boost for quiet streams.
@@ -1433,6 +1447,22 @@ public class IptvPlayer extends Activity implements Player.Listener {
         }
         final View focus = again != null ? again : first;
         if (focus != null) focus.requestFocus();
+    }
+
+    private String delayName() {
+        return "Timing   ·   " + SubDelay.label(subDelay.get()) + "   ‹ ›";
+    }
+
+    /** Left (earlier) or Right (later) on the subtitle timing row: the delay moves a quarter second, the row says so. */
+    private boolean stepDelay(int key, boolean down) {
+        View f = sheet.findFocus();
+        if (f == null || !"sub:delay".equals(f.getTag()) || !(f instanceof LinearLayout)) return false;
+        if (down) {
+            subDelay.set(SubDelay.step(subDelay.get(), key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1));
+            View name = ((LinearLayout) f).getChildAt(0);
+            if (name instanceof TextView) ((TextView) name).setText(delayName());
+        }
+        return true;
     }
 
     /** Gives a sheet row its fixed name, so the selector finds it again when the sheet is drawn anew. */
