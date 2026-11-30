@@ -51,8 +51,6 @@ final class Yours {
      * year (part = years back); TASTE is kept only so an old code still opens the page. SHARE is the QR page.
      */
     static final int YOU = -12, TASTE = -7, YEAR = -8, SHARE = -9;
-    /** No longer a page of its own (badges are gone); kept until Today's renderYours stops naming it. */
-    static final int BADGES_PART = 1;
 
     private Yours() {
     }
@@ -176,11 +174,6 @@ final class Yours {
         shareQr = null;
     }
 
-    /** Badges are gone: this does nothing. To delete once Today stops calling it (see its marks). */
-    @Deprecated
-    static void tellNewBadges(MainActivity a) {
-    }
-
     /** Badges are gone: this does nothing. To delete once IptvActivity stops calling it. */
     @Deprecated
     static void tellNewBadges(android.app.Activity a, SharedPreferences p, java.util.function.Consumer<String> say) {
@@ -284,7 +277,7 @@ final class Yours {
     }
 
     /** The words on Encore's one "You" button ("Me" for a child). The numbers no longer change it. */
-    static String buttonWords(YoursData.Data d) {
+    static String buttonWords() {
         return (Charts.kid ? "Me" : "You") + "  ›";
     }
 
@@ -471,12 +464,6 @@ final class Yours {
 
     /** Taste profile was a page of its own; it is a section of the You page now, so an old code opens that. */
     static View taste(LinearLayout body, Host h, YoursData.Data d) {
-        return page(body, h, d, 0);
-    }
-
-    /** Badges are gone; an old code (TASTE, BADGES_PART) opens the You page. To delete once Today stops calling it. */
-    @Deprecated
-    static View badges(LinearLayout body, Host h, YoursData.Data d) {
         return page(body, h, d, 0);
     }
 

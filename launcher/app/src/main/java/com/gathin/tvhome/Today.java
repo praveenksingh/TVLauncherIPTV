@@ -1229,12 +1229,12 @@ final class Today {
             youAskedMarks = Yours.marksElsewhere();
             youAsked = false;
         }
-        YoursData.Data d = youAsked ? Yours.known(a) : Yours.get(a, () -> {
+        if (!youAsked) Yours.get(a, () -> {
             youWords();
             yoursHost.redraw();
         });
         youAsked = true;
-        TextView you = (TextView) pill(Yours.buttonWords(d), (Runnable) this::openYou);
+        TextView you = (TextView) pill(Yours.buttonWords(), (Runnable) this::openYou);
         youPill = you;
         you.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         you.setPadding(px(16), px(7), px(16), px(7));
@@ -1805,7 +1805,7 @@ final class Today {
     /** The numbers behind "You" arrived: its words change in place (nothing else is redrawn). */
     private void youWords() {
         if (page == null || youPill == null || !youPill.isAttachedToWindow()) return;
-        youPill.setText(Yours.buttonWords(null));
+        youPill.setText(Yours.buttonWords());
     }
 
     /** Encore opened afresh: marks made on the last visit no longer hold titles in place. */
