@@ -27,6 +27,21 @@ final class YoursData {
     private YoursData() {
     }
 
+    // ---- the You page's colours ---------------------------------------------------------------------------
+
+    /**
+     * Deep ink for the cards, one warm accent (the amber of Encore's glam title) and one cool (its evening sky),
+     * and the genres' ramp between them: amber, coral, rose, orchid, periwinkle, sky, aqua. Genres take the ramp
+     * by rank, so the largest is always amber and no two neighbours in the ring clash; no rainbow.
+     */
+    static final int INK = 0xFF0B1026, INK_DEEP = 0xFF070A17, WARM = 0xFFFFB86B, COOL = 0xFF7CC4FF, SAND = 0xFFF2DDB5;
+    static final int[] RAMP = {0xFFFFB86B, 0xFFFF8F70, 0xFFFF7A9C, 0xFFD58CF0, 0xFF9A9BFF, 0xFF7CC4FF, 0xFF6EDBD0};
+
+    /** The ramp's colour for the genre ranked `rank` (0 the largest). */
+    static int ramp(int rank) {
+        return RAMP[Math.max(0, rank) % RAMP.length];
+    }
+
     // ---- what is read from the stick ------------------------------------------------------------------
 
     /** One marked title, as Library keeps it. */
@@ -119,20 +134,6 @@ final class YoursData {
         final List<String> titles = new ArrayList<>();
     }
 
-    /** A badge: `key` is what earlier versions called it (kept, so none is announced twice), `name` what it says now. */
-    static final class Badge {
-        String key, name, what, mark, shelf, hint = "";
-        int have, need, tint;
-
-        boolean earned() {
-            return have >= need;
-        }
-
-        float done() {
-            return need <= 0 ? 1f : Math.min(1f, have / (float) need);
-        }
-    }
-
     /** A recommendation and the one reason it is here. */
     static final class Pick {
         final String[] item;
@@ -147,7 +148,7 @@ final class YoursData {
     /** One card of the year's story. `chart` is "", "months" (values = 12 counts) or "genres" (a balance bar). */
     static final class Card {
         String chapter = "", kicker = "", big = "", line = "", foot = "", chart = "";
-        int color = Ui.BLUE;
+        int color = COOL;
         int[] values, colors;
         String[] labels;
         String[] item;
@@ -173,12 +174,95 @@ final class YoursData {
         List<String> usual = new ArrayList<>(), blindSpots = new ArrayList<>();
         List<Person> people = new ArrayList<>();
         List<Pick> picks = new ArrayList<>();
-        List<Badge> badges = new ArrayList<>();
-        /** The badge nearest to being earned, or null when all are. */
-        Badge next;
-        int earned;
         /** Years with anything marked, newest first (this year always). */
         List<Integer> years = new ArrayList<>();
+        /** Each year's summary once worked out (this year's in the background, with the rest; see year). */
+        final Map<Integer, Year> kept = new HashMap<>();
+    }
+
+    /** One calendar year on the You page: its numbers, its months, its run of days and its highlights. */
+    static final class Year {
+        int year, titles, liked, films, series;
+        /** This year, still under way: the page says "so far". */
+        boolean soFar;
+        /** About how many minutes: films by running time, IPTV by where it stopped (see hoursOf). */
+        long filmMin, iptvMin;
+        final int[] months = new int[12];
+        /** The busiest and quietest months with anything watched (0 January), or -1. */
+        int busiest = -1, quietest = -1;
+        /** The most days in a row with something watched or played, and the days with anything at all. */
+        int streak, days;
+        /** The best of the year by IMDb score, as list items; eight at most. */
+        final List<String[]> best = new ArrayList<>();
+        /** The story's cards worth a tile of their own: the title of the year, the binge, critics, people, a surprise. */
+        final List<Card> highlights = new ArrayList<>();
+
+        long minutes() {
+            return filmMin + iptvMin;
+        }
+    }
+
+    /** The story chapters the You page shows as highlight tiles (the rest are its own charts). */
+    private static final Set<String> HIGHLIGHTS = new HashSet<>(java.util.Arrays.asList("Title", "Binge", "Critics", "People", "Surprise"));
+
+    /** The summary of one calendar year, worked out once per Data (this year's already, in compute). */
+    static Year year(Data d, int year) {
+        Year y = d.kept.get(year);
+        if (y != null) return y;
+        y = new Year();
+        y.year = year;
+        Input in = d.input;
+        Calendar cal = calendar(in);
+        y.soFar = year == cal.get(Calendar.YEAR);
+        List<Entry> seen = new ArrayList<>();
+        Set<Integer> days = new HashSet<>();
+        for (Entry e : in.entries) {
+            if (!e.has(Library.WATCHED) || e.when() <= 0) continue;
+            cal.setTimeInMillis(e.when());
+            if (cal.get(Calendar.YEAR) != year) continue;
+            seen.add(e);
+            y.months[cal.get(Calendar.MONTH)]++;
+            days.add(cal.get(Calendar.DAY_OF_YEAR));
+            if (e.has(Library.LIKED)) y.liked++;
+            if (e.series()) y.series++;
+            else y.films++;
+        }
+        List<Play> plays = new ArrayList<>();
+        for (Play p : in.plays) {
+            if (p.at <= 0) continue;
+            cal.setTimeInMillis(p.at);
+            if (cal.get(Calendar.YEAR) != year) continue;
+            plays.add(p);
+            days.add(cal.get(Calendar.DAY_OF_YEAR));
+        }
+        y.titles = seen.size();
+        long[] m = hoursOf(seen, plays);
+        y.filmMin = m[0];
+        y.iptvMin = m[1];
+        for (int i = 0; i < 12; i++) {
+            if (y.months[i] == 0) continue;
+            if (y.busiest < 0 || y.months[i] > y.months[y.busiest]) y.busiest = i;
+            if (y.quietest < 0 || y.months[i] < y.months[y.quietest]) y.quietest = i;
+        }
+        y.days = days.size();
+        y.streak = longestRun(days);
+        Collections.sort(seen, (a, b) -> Double.compare(b.imdb, a.imdb));
+        for (Entry e : seen) if (y.best.size() < 8) y.best.add(e.item());
+        for (Card c : story(d, year)) if (HIGHLIGHTS.contains(c.chapter)) y.highlights.add(c);
+        d.kept.put(year, y);
+        return y;
+    }
+
+    /** The longest run of consecutive days (days of the year) in `days`. */
+    static int longestRun(Set<Integer> days) {
+        int best = 0;
+        for (int day : days) {
+            if (days.contains(day - 1)) continue;          // not the start of a run
+            int n = 1;
+            while (days.contains(day + n)) n++;
+            best = Math.max(best, n);
+        }
+        return best;
     }
 
     // ---- the working out ----------------------------------------------------------------------------------
@@ -224,14 +308,10 @@ final class YoursData {
         for (Slice s : d.genres) if (d.usual.size() < 3) d.usual.add(s.name);
         d.blindSpots = blindSpots(tastes, watchedGenres, in.kid);
         d.people = people(in);
-        d.badges = badges(in, d, watchedGenres);
-        for (Badge b : d.badges) {
-            if (b.earned()) d.earned++;
-            else if (d.next == null || b.done() > d.next.done()) d.next = b;
-        }
         d.sentence = sentence(d);
         d.basis = basis(d);
         d.picks = picks(in, d, 6);
+        year(d, calendar(in).get(Calendar.YEAR));           // this year's summary, here off the main thread
         return d;
     }
 
@@ -255,7 +335,7 @@ final class YoursData {
         for (String g : Taste.top(tastes, 99)) {
             int w = tastes.get(g);
             if (w <= 0 || Taste.genreName(g).isEmpty()) continue;
-            out.add(new Slice(g, Taste.genreName(g), Taste.genreColor(g), w, w / (float) total));
+            out.add(new Slice(g, Taste.genreName(g), ramp(out.size()), w, w / (float) total));
             if (out.size() >= most) break;
         }
         return out;
@@ -445,149 +525,6 @@ final class YoursData {
         }
     }
 
-    // ---- badges -----------------------------------------------------------------------------------------
-
-    /** The shelves badges stand on, in page order. */
-    static final String[] SHELVES = {"Milestones", "Explorer", "Taste", "Habits", "Together"};
-
-    /** Badges a child's profile shows: counting and kinds, nothing about critics or late nights. */
-    private static final Set<String> KID_BADGES = new HashSet<>(java.util.Arrays.asList(
-            "First mark", "Ten down", "Fifty", "Century", "Binger", "Explorer", "Light heart", "Good company"));
-
-    static List<Badge> badges(Input in, Data d, Map<String, Integer> genres) {
-        Calendar cal = calendar(in);
-        int thisYear = cal.get(Calendar.YEAR), fresh = 0, classics = 0, inSync = 0, against = 0;
-        for (Entry e : in.entries) {
-            if (e.has(Library.WATCHED) && e.year >= thisYear) fresh++;
-            if (e.has(Library.WATCHED) && e.year > 1900 && e.year < 1980) classics++;
-            if (e.has(Library.LIKED) && e.rt >= 90) inSync++;
-            if (e.has(Library.LIKED) && e.rt >= 0 && e.rt < 50) against++;
-        }
-        int night = 0;
-        for (Play p : in.plays) {
-            if (p.at <= 0) continue;
-            cal.setTimeInMillis(p.at);
-            int h = cal.get(Calendar.HOUR_OF_DAY);
-            if (h >= 23 || h < 4) night++;
-        }
-        List<Badge> out = new ArrayList<>();
-        int[] tints = {Ui.YELLOW, Ui.ORANGE, Ui.PINK, Ui.PURPLE, Ui.INDIGO, Ui.BLUE, Ui.TEAL, Ui.GREEN};
-        add(out, "Milestones", "First mark", "First Light", "Mark your first title", "1", d.marked, 1);
-        add(out, "Milestones", "Ten down", "Popcorn Regular", "Watch ten titles", "10", d.watched, 10);
-        add(out, "Milestones", "Fifty", "Half-Century Club", "Watch fifty titles", "50", d.watched, 50);
-        add(out, "Milestones", "Century", "Centurion", "Watch a hundred titles", "100", d.watched, 100);
-        add(out, "Milestones", "Binger", "Box-Set Hero", "Watch five series", "TV", d.series, 5);
-        add(out, "Explorer", "Explorer", "Genre Hopper", "Watch titles in eight different genres", "✦", count(genres), 8);
-        add(out, "Explorer", "Time traveller", "Time Traveller", "Watch titles from four different decades", "∞", d.decades.size(), 4);
-        add(out, "Explorer", "Classic", "Old Soul", "Watch something made before 1980", "♛", classics, 1);
-        add(out, "Explorer", "Up to date", "Fresh Off the Press", "Watch five titles from this year", "★", fresh, 5);
-        add(out, "Explorer", "Truth seeker", "Truth Seeker", "Watch ten documentaries", "DOC", get(genres, "doc"), 10);
-        add(out, "Explorer", "Light heart", "Laugh Track", "Watch ten comedies", "HA", get(genres, "cmy"), 10);
-        add(out, "Explorer", "Good company", "Family Night", "Watch five family titles", "♡", get(genres, "fml"), 5);
-        add(out, "Taste", "Critic", "Tough Crowd", "Like ten titles and dislike five", "✎", Math.min(d.liked, 10) + Math.min(d.disliked, 5), 15);
-        add(out, "Taste", "In sync", "In Sync", "Like ten titles the critics scored 90% or more", "90", inSync, 10);
-        add(out, "Taste", "Against the grain", "Against the Grain", "Like three titles the critics scored under 50%", "⇄", against, 3);
-        add(out, "Habits", "Collector", "Collector", "Keep twenty titles on your watchlist", "+20", d.watchlist, 20);
-        add(out, "Habits", "Night owl", "Night Owl", "Start ten things in IPTV after 11 at night", "☾", night, 10);
-        add(out, "Habits", "Marathon", "Marathon", "Play four episodes of one series in a day", "4×", marathon(in), 4);
-        add(out, "Habits", "Year-rounder", "Year-Rounder", "Watch something in six different months", "◷", months(in), 6);
-        add(out, "Together", "Fan", "Fan Club", "Follow five people", "☆", in.followed.size(), 5);
-        add(out, "Together", "Thread puller", "Thread Puller", "Have three threads: things your liked titles share", "∿", in.threads.size(), 3);
-        List<Badge> kept = new ArrayList<>();
-        for (Badge b : out) if (!in.kid || KID_BADGES.contains(b.key)) kept.add(b);
-        for (int i = 0; i < kept.size(); i++) kept.get(i).tint = tints[i % tints.length];
-        for (Badge b : kept) b.hint = hint(b, d);
-        return kept;
-    }
-
-    private static void add(List<Badge> out, String shelf, String key, String name, String what, String mark, int have, int need) {
-        Badge b = new Badge();
-        b.shelf = shelf;
-        b.key = key;
-        b.name = name;
-        b.what = what;
-        b.mark = mark;
-        b.have = Math.min(have, need);
-        b.need = need;
-        out.add(b);
-    }
-
-    private static int count(Map<String, Integer> genres) {
-        int n = 0;
-        for (String g : genres.keySet()) if (!Taste.genreName(g).isEmpty()) n++;
-        return n;
-    }
-
-    private static int get(Map<String, Integer> m, String k) {
-        Integer v = m.get(k);
-        return v == null ? 0 : v;
-    }
-
-    /** How many different months (of any year) have a title marked watched in them. */
-    static int months(Input in) {
-        Set<Integer> seen = new HashSet<>();
-        Calendar cal = calendar(in);
-        for (Entry e : in.entries) {
-            if (!e.has(Library.WATCHED) || e.watchedAt <= 0) continue;
-            cal.setTimeInMillis(e.watchedAt);
-            seen.add(cal.get(Calendar.YEAR) * 12 + cal.get(Calendar.MONTH));
-        }
-        return seen.size();
-    }
-
-    /** The most episodes of one series played on one day, from IPTV's history. */
-    static int marathon(Input in) {
-        Map<String, Integer> perDay = new HashMap<>();
-        Calendar cal = calendar(in);
-        int best = 0;
-        for (Play p : in.plays) {
-            if (!p.episode() || p.at <= 0 || p.pos <= 0) continue;
-            cal.setTimeInMillis(p.at);
-            String k = p.itemKey + "|" + cal.get(Calendar.YEAR) + "|" + cal.get(Calendar.DAY_OF_YEAR);
-            add(perDay, k, 1);
-            best = Math.max(best, perDay.get(k));
-        }
-        return best;
-    }
-
-    /** What is left to do for a badge, in a few words: "Two more genres: try Western or War." */
-    static String hint(Badge b, Data d) {
-        if (b.earned()) return "Earned";
-        int left = b.need - b.have;
-        if (b.key.equals("Explorer") && !d.blindSpots.isEmpty()) {
-            List<String> two = d.blindSpots.subList(0, Math.min(2, d.blindSpots.size()));
-            return (left == 1 ? "One more genre" : words(left) + " more genres") + ": try " + join(two, " or ");
-        }
-        return left == 1 ? "One more to go" : words(left) + " more to go";
-    }
-
-    private static String words(int n) {
-        String[] w = {"No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"};
-        return n >= 0 && n < w.length ? w[n] : String.valueOf(n);
-    }
-
-    private static String join(List<String> parts, String last) {
-        StringBuilder b = new StringBuilder();
-        for (int i = 0; i < parts.size(); i++) b.append(i == 0 ? "" : i == parts.size() - 1 ? last : ", ").append(parts.get(i));
-        return b.toString();
-    }
-
-    /**
-     * Badges earned that `had` (the keys told before, comma separated) does not have: {the keys now, the words to
-     * tell} or null. Keys are the old names, so a badge earned before this page was redesigned is not told again.
-     */
-    static String[] newBadges(List<Badge> badges, String had) {
-        String now = had, told = null;
-        int more = 0;
-        for (Badge b : badges) {
-            if (!b.earned() || ("," + had + ",").contains("," + b.key + ",")) continue;
-            now += (now.isEmpty() ? "" : ",") + b.key;
-            if (told == null) told = b.name;
-            else more++;
-        }
-        return told == null ? null : new String[]{now, told + (more > 0 ? "  and " + more + " more" : "")};
-    }
-
     // ---- the year's story -------------------------------------------------------------------------------
 
     private static final String[] MONTHS = {"January", "February", "March", "April", "May", "June", "July", "August",
@@ -620,7 +557,7 @@ final class YoursData {
             if (cal.get(Calendar.YEAR) == year) plays.add(p);
         }
         List<Card> out = new ArrayList<>();
-        Card c = card(out, d.kid ? "Hello" : "Start", (d.kid ? "MY " : "YOUR ") + year, Ui.FOCUS);
+        Card c = card(out, d.kid ? "Hello" : "Start", (d.kid ? "MY " : "YOUR ") + year, WARM);
         if (seen.isEmpty()) {
             c.big = d.kid ? "Nothing yet!" : "Nothing yet";
             c.line = d.kid ? "Watch something and say you watched it: your year shows up here."
@@ -641,11 +578,9 @@ final class YoursData {
         if (!d.kid) peopleCard(out, people);
         if (!d.kid) surprise(out, seen, plays, decades, year, in);
 
-        Card end = card(out, "The end", (d.kid ? "WHAT A YEAR" : "THAT WAS " + year), Ui.FOCUS);
+        Card end = card(out, "The end", (d.kid ? "WHAT A YEAR" : "THAT WAS " + year), WARM);
         end.big = soFar ? year + " so far" : "That was " + year;
-        int got = 0;
-        for (Badge b : d.badges) if (b.earned()) got++;
-        end.line = got + (got == 1 ? " badge" : " badges") + " earned" + (d.kid ? "!" : "  ·  " + d.watchlist + " on your watchlist for what's next");
+        end.line = d.kid ? "See you next year!" : d.watchlist + " on your watchlist for what's next";
         return out;
     }
 
@@ -685,7 +620,7 @@ final class YoursData {
         long[] m = hoursOf(seen, plays);
         long all = m[0] + m[1];
         if (all < 60) return;
-        Card c = card(out, "Hours", "TIME WELL SPENT", Ui.INDIGO);
+        Card c = card(out, "Hours", "TIME WELL SPENT", RAMP[4]);
         c.big = "≈ " + Math.round(all / 60.0) + " hours";
         c.line = all >= 24 * 60 ? "That is more than " + all / (24 * 60) + (all >= 48 * 60 ? " whole days" : " whole day") + " of watching." : "of films and episodes.";
         c.foot = "An estimate: " + (m[0] > 0 ? "films by their running time (" + Math.round(m[0] / 60.0) + " h)" : "")
@@ -701,7 +636,7 @@ final class YoursData {
         List<String> top = Taste.top(genres, 5);
         if (top.isEmpty()) return;
         String g = top.get(0);
-        Card c = card(out, "Genre", kid ? "YOUR FAVOURITE KIND" : "YOUR GENRE", Taste.genreColor(g));
+        Card c = card(out, "Genre", kid ? "YOUR FAVOURITE KIND" : "YOUR GENRE", ramp(0));
         c.big = Taste.genreName(g);
         // The line and the legend under the bar both count titles (57% of them are dramas): the legend used to give
         // each genre's share of all the genre tags (25%), which read as contradicting "49 of your 86 titles".
@@ -716,7 +651,7 @@ final class YoursData {
         c.labels = new String[top.size()];
         for (int i = 0; i < top.size(); i++) {
             c.values[i] = genres.get(top.get(i));
-            c.colors[i] = Taste.genreColor(top.get(i));
+            c.colors[i] = ramp(i);
             c.labels[i] = Taste.genreName(top.get(i));
         }
     }
@@ -730,7 +665,7 @@ final class YoursData {
             if (better) best = e;
         }
         if (best == null) return;
-        Card c = card(out, "Title", kid ? "YOUR STAR SHOW" : "TITLE OF THE YEAR", Ui.YELLOW);
+        Card c = card(out, "Title", kid ? "YOUR STAR SHOW" : "TITLE OF THE YEAR", WARM);
         c.big = best.title;
         c.item = best.item();
         List<String> bits = new ArrayList<>();
@@ -747,7 +682,7 @@ final class YoursData {
         int best = 0, quiet = -1;
         for (int i = 1; i < 12; i++) if (months[i] > months[best]) best = i;
         for (int i = 0; i < 12; i++) if (months[i] > 0 && (quiet < 0 || months[i] < months[quiet])) quiet = i;
-        Card c = card(out, "Months", kid ? "YOUR BUSIEST MONTH" : "MONTH BY MONTH", Ui.TEAL);
+        Card c = card(out, "Months", kid ? "YOUR BUSIEST MONTH" : "MONTH BY MONTH", COOL);
         c.big = MONTHS[best];
         c.line = (kid ? "You watched " + months[best] + " that month!" : "Your busiest month: " + months[best] + (months[best] == 1 ? " title" : " titles"))
                 + (!kid && quiet >= 0 && quiet != best ? ". The quietest: " + MONTHS[quiet] + "." : "");
@@ -778,14 +713,14 @@ final class YoursData {
                     day = Integer.parseInt(e.getKey().substring(k.length() + 1));
                 }
             }
-            Card c = card(out, "Binge", "BINGE OF THE YEAR", Ui.ORANGE);
+            Card c = card(out, "Binge", "BINGE OF THE YEAR", RAMP[1]);
             c.big = names.get(k);
             c.line = eps.get(k) + " episodes played in IPTV" + (most >= 2 ? ", " + most + " of them on " + dayWords(year, day, in) : "") + ".";
             return;
         }
         List<String> busy = Taste.top(perDay, 1);
         if (busy.isEmpty() || perDay.get(busy.get(0)) < 3) return;
-        Card c = card(out, "Binge", "YOUR BIGGEST DAY", Ui.ORANGE);
+        Card c = card(out, "Binge", "YOUR BIGGEST DAY", RAMP[1]);
         c.big = dayWords(year, Integer.parseInt(busy.get(0)), in);
         c.line = perDay.get(busy.get(0)) + " titles marked as watched in one day.";
     }
@@ -810,7 +745,7 @@ final class YoursData {
             if (!liked && e.rt >= 75 && (panned == null || e.rt > panned.rt)) panned = e;
         }
         if (rated < 4) return;
-        Card c = card(out, "Critics", "YOU AND THE CRITICS", Ui.RED);
+        Card c = card(out, "Critics", "YOU AND THE CRITICS", RAMP[2]);
         int tens = Math.round(agree * 10f / rated);
         c.big = tens + " in 10";
         c.line = tens >= 7 ? "times you agreed with Rotten Tomatoes. Great minds." : tens <= 4 ? "times you agreed with Rotten Tomatoes. You know your own mind."
@@ -823,7 +758,7 @@ final class YoursData {
     private static void peopleCard(List<Card> out, Map<String, Integer> people) {
         List<String> top = Taste.top(people, 3);
         if (top.isEmpty() || people.get(top.get(0)) < 2) return;
-        Card c = card(out, "People", "SEEN MOST", Ui.PURPLE);
+        Card c = card(out, "People", "SEEN MOST", RAMP[3]);
         c.big = top.get(0);
         c.line = "in " + people.get(top.get(0)) + " of the titles you watched"
                 + (top.size() > 2 && people.get(top.get(1)) >= 2 ? ". Then " + top.get(1) + " and " + top.get(2) + "." : ".");
@@ -845,21 +780,21 @@ final class YoursData {
         }
         Card c;
         if (oldest != null && year - oldest.year >= 30) {
-            c = card(out, "Surprise", "THE OLDEST THING YOU WATCHED", Ui.MINT);
+            c = card(out, "Surprise", "THE OLDEST THING YOU WATCHED", RAMP[6]);
             c.big = String.valueOf(oldest.year);
             c.line = oldest.title + ": made " + (year - oldest.year) + " years before you saw it.";
             c.item = oldest.item();
         } else if (plays.size() >= 8 && night >= plays.size() * 0.3f) {
-            c = card(out, "Surprise", "NIGHT OWL", Ui.INDIGO);
+            c = card(out, "Surprise", "NIGHT OWL", RAMP[4]);
             c.big = Math.round(night * 100f / plays.size()) + "%";
             c.line = "of what you played in IPTV started after 10 at night.";
         } else if (decades.size() >= 4) {
-            c = card(out, "Surprise", "TIME TRAVELLER", Ui.MINT);
+            c = card(out, "Surprise", "TIME TRAVELLER", RAMP[6]);
             Integer first = ((TreeMap<Integer, Integer>) decades).firstKey(), last = ((TreeMap<Integer, Integer>) decades).lastKey();
             c.big = decades.size() + " decades";
             c.line = "From the " + first + "s to the " + last + "s, in one year.";
         } else if (longest != null && longest.minutes >= 140) {
-            c = card(out, "Surprise", "YOUR LONGEST SIT", Ui.MINT);
+            c = card(out, "Surprise", "YOUR LONGEST SIT", RAMP[6]);
             c.big = longest.minutes / 60 + "h " + longest.minutes % 60 + "m";
             c.line = longest.title + ". Snacks were needed.";
             c.item = longest.item();

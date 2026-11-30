@@ -14,8 +14,6 @@ import java.util.TimeZone;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /** The YOURS pages' numbers (YoursData): worked out from marks and IPTV plays, with no Android. */
@@ -72,7 +70,6 @@ public class YoursTest {
         assertEquals("", d.basis);
         assertTrue(d.picks.isEmpty());
         assertEquals(Arrays.asList(2026), d.years);
-        assertNotNull(d.next);
         List<YoursData.Card> story = YoursData.story(d, 2026);
         assertEquals(1, story.size());
         assertEquals("Nothing yet", story.get(0).big);
@@ -193,63 +190,6 @@ public class YoursTest {
         assertEquals("tp1", p.get(1).id);
         assertEquals("Meg Ryan", p.get(2).name);
         assertEquals(3, p.size());                            // a watchlisted title's people do not count
-    }
-
-    @Test
-    public void badgesKeepTheirOldKeysAndAreToldOnce() {
-        YoursData.Input in = input();
-        for (int i = 0; i < 10; i++) in.entries.add(e("T" + i, 2005, -1, W, "drm", at(2026, 1, 1, 10)));
-        YoursData.Data d = YoursData.compute(in);
-        assertEquals(21, d.badges.size());
-        // Earned before the redesign under the old names: not told again.
-        String[] got = YoursData.newBadges(d.badges, "First mark,Ten down");
-        assertNull(got);
-        got = YoursData.newBadges(d.badges, "First mark");
-        assertEquals("First mark,Ten down", got[0]);
-        assertEquals("Popcorn Regular", got[1]);
-        got = YoursData.newBadges(d.badges, "");
-        assertEquals("First Light  and 1 more", got[1]);
-        int earned = 0;
-        for (YoursData.Badge b : d.badges) if (b.earned()) earned++;
-        assertEquals(earned, d.earned);
-    }
-
-    @Test
-    public void nextBadgeIsTheNearestAndSaysWhatToTry() {
-        YoursData.Input in = input();
-        String[] g = {"drm", "crm", "trl", "act", "cmy", "scf"};
-        for (int i = 0; i < g.length; i++) in.entries.add(e("T" + i, 2005, -1, W, g[i], at(2026, 1, 1, 10)));
-        YoursData.Data d = YoursData.compute(in);
-        YoursData.Badge hopper = null;
-        for (YoursData.Badge b : d.badges) if (b.key.equals("Explorer")) hopper = b;
-        assertEquals(6, hopper.have);
-        assertEquals("Two more genres: try Western or War", hopper.hint);
-        assertTrue(d.next.done() >= hopper.done());
-    }
-
-    @Test
-    public void kidBadgesAreTheFriendlyOnes() {
-        YoursData.Input in = input();
-        in.kid = true;
-        YoursData.Data d = YoursData.compute(in);
-        assertEquals(8, d.badges.size());
-        for (YoursData.Badge b : d.badges) {
-            assertNotEquals("Night owl", b.key);
-            assertNotEquals("Critic", b.key);
-        }
-    }
-
-    @Test
-    public void nightOwlAndMarathonCountFromPlays() {
-        YoursData.Input in = input();
-        for (int i = 0; i < 4; i++) in.plays.add(play("e:" + i, "2:9", "Severance", 60_000, 3_000_000, at(2026, 3, 14, 23)));
-        in.plays.add(play("e:x", "2:9", "Severance", YoursData.parse("0"), 3_000_000, at(2026, 3, 14, 23)));
-        YoursData.Data d = YoursData.compute(in);
-        assertEquals(4, YoursData.marathon(in));
-        for (YoursData.Badge b : d.badges) {
-            if (b.key.equals("Marathon")) assertTrue(b.earned());
-            if (b.key.equals("Night owl")) assertEquals(5, b.have);
-        }
     }
 
     @Test
