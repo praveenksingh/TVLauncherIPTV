@@ -2315,7 +2315,9 @@ public class IptvActivity extends Activity {
             Charts.load(Profiles.prefs(this));            // the home screen's own lists, if it has not loaded them in this run
             final List<Xtream.Item> saved = matched(Library.list(Profiles.prefs(this), Library.WATCHLIST), 16), picks = playable(Charts.picks(), 16),
                     pickFilms = playable(Charts.picksOf(false), 20), pickShows = playable(Charts.picksOf(true), 20),
-                    followed = playable(Charts.cached(Charts.PEOPLE), 16);
+                    // The people's titles: kept from an earlier visit, so asked again here (a child's profile, or
+                    // Follow people off since, showed them still).
+                    followed = peopleOn() ? playable(Charts.cached(Charts.PEOPLE), 16) : new ArrayList<Xtream.Item>();
             final List<Xtream.Item> topFilms = playable(Charts.top(Profiles.prefs(this), "top_movies"), 10),
                     topShows = playable(Charts.top(Profiles.prefs(this), "top_series"), 10);
             // The picture at the top: recommendations this account has, else the newest films.
@@ -5867,10 +5869,12 @@ public class IptvActivity extends Activity {
         below.setClipChildren(false);
         below.setClipToPadding(false);
         body.addView(below);
-        final LinearLayout peopleBlock = new LinearLayout(this), aboutBlock = new LinearLayout(this);
-        // Last on the page, More Like This: below everything that fills in late, so its arrival never moves the selector.
+        final LinearLayout peopleBlock = new LinearLayout(this), watchBlock = new LinearLayout(this), aboutBlock = new LinearLayout(this);
+        // Part of and Connections (asked of Wikidata after the details) come after About; last on the page, More Like
+        // This. Each waits for the one above it, so nothing that fills in late ever moves what is already there.
+        final LinearLayout setsBlock = new LinearLayout(this);
         final LinearLayout likeBlock = new LinearLayout(this);
-        for (LinearLayout blk : new LinearLayout[]{peopleBlock, aboutBlock, likeBlock}) {
+        for (LinearLayout blk : new LinearLayout[]{peopleBlock, watchBlock, aboutBlock, setsBlock, likeBlock}) {
             blk.setOrientation(LinearLayout.VERTICAL);
             blk.setClipChildren(false);
             blk.setClipToPadding(false);
@@ -5882,9 +5886,11 @@ public class IptvActivity extends Activity {
         final boolean cameBack = backing;
         final boolean likeOn = Extras.on(Profiles.prefs(this), "x_similar") && !Charts.kid && !Profiles.kid(this);
         final boolean[] likeAsked = {!likeOn};
-        // Asked once the rows above it are in (the lookup's, and a series' episodes): read from the stick only.
+        final boolean[] setsDone = {false};
+        // Asked once the rows above it are in (the lookup's, Part of and Connections, and a series' episodes): read
+        // from the stick only.
         final Runnable likeRow = () -> {
-            if (likeAsked[0] || !built[0] || (series && (episodes == null || !episodesFor.equals(x.key())))) return;
+            if (likeAsked[0] || !built[0] || !setsDone[0] || (series && (episodes == null || !episodesFor.equals(x.key())))) return;
             likeAsked[0] = true;
             final int pageGen = gen;
             final Charts.Info details = matchInfo;
@@ -5903,7 +5909,7 @@ public class IptvActivity extends Activity {
                 main.post(() -> {
                     // With none of its own, the row still comes for its "More in Encore" card (Encore has the whole catalogue).
                     if (pageGen != gen) return;
-                    showLike(likeBlock, aboutBlock.getVisibility() == View.VISIBLE, x, similar, cameBack);
+                    showLike(likeBlock, aboutBlock.getVisibility() == View.VISIBLE || setsBlock.getVisibility() == View.VISIBLE, x, similar, cameBack);
                 });
             });
         };
@@ -5925,7 +5931,7 @@ public class IptvActivity extends Activity {
                     + (genres.isEmpty() ? "" : "   ·   " + genres));
             if (details != null && !details.age.isEmpty() && ageBox.getChildCount() == 0) ageBox.addView(Kit.badge(this, details.age));
             List<String> f = new ArrayList<>();
-            String year = m != null && !m[1].isEmpty() ? m[1] : x.year;
+            String year = released(m, x);
             if (!year.isEmpty()) f.add(year);
             if (details != null && details.minutes > 0) f.add(details.minutes + " min");
             facts.setText(f.isEmpty() ? " " : TextUtils.join("   ·   ", f));
@@ -5940,7 +5946,8 @@ public class IptvActivity extends Activity {
             if (built[0] || (m == null && !matchTried)) return;
             built[0] = true;
             // Cast and crew as round faces with their initials (the catalogue gives no photos); each opens the person's page.
-            if (details != null && !details.people.isEmpty()) {
+            // Not on a child's profile, nor with Follow people off: as on Encore's pages.
+            if (details != null && !details.people.isEmpty() && peopleOn()) {
                 TextView h = rowHeading("Cast & Crew");
                 peopleBlock.addView(h);
                 HorizontalScrollView hs = Kit.strip(this);
@@ -5985,6 +5992,13 @@ public class IptvActivity extends Activity {
                     });
                 });
             }
+            if (details != null && m != null) whereToWatch(watchBlock, m, details);
+            // Part of and Connections: asked now (once a visit), drawn under About when they come; then More Like This.
+            if (details != null && m != null && !details.imdbId.isEmpty()) setsAndConnections(setsBlock, m, details, () -> {
+                setsDone[0] = true;
+                likeRow.run();
+            });
+            else setsDone[0] = true;
             // About: the whole story (the picture's lines cut it short) and the plain facts beside it.
             if (!plot.isEmpty() || details != null) {
                 TextView h = rowHeading("About");
@@ -6015,7 +6029,7 @@ public class IptvActivity extends Activity {
                 List<String> plain = new ArrayList<>();
                 if (details != null && !details.age.isEmpty()) plain.add("Rated " + details.age);
                 if (details != null && details.minutes > 0) plain.add(details.minutes + " minutes");
-                String yr = m != null && !m[1].isEmpty() ? m[1] : x.year;
+                String yr = released(m, x);
                 if (!yr.isEmpty()) plain.add("Released " + yr);
                 if (!x.lang.isEmpty()) plain.add(capitalised(java.util.Collections.singletonList(x.lang)));
                 if (details != null) for (String[] who : details.people) if ("Director".equals(who[1])) {
@@ -6242,6 +6256,272 @@ public class IptvActivity extends Activity {
                 else startActivity(MainActivity.likeIntent(this, t));
             });
         });
+    }
+
+    // ---- what Encore knows of a title: release month, where to watch, what it is part of -------------------
+
+    /** "March 2024" when Encore's catalogue knows the month (as its own pages say it), else the year; "" if neither. */
+    private static String released(String[] m, Xtream.Item x) {
+        String year = m != null && !m[1].isEmpty() ? m[1] : x.year;
+        return m == null ? year : Charts.released(m[3], year);
+    }
+
+    /** Cast and the people followed show only with Follow people on, and never on a child's profile (as in Encore). */
+    private boolean peopleOn() {
+        return Extras.on(Profiles.prefs(this), "x_people") && !Charts.kid && !Profiles.kid(this);
+    }
+
+    /** A child's profile, by either of the two ways it is known (this screen's, and Encore's when it set it). */
+    private boolean kidNow() {
+        return Charts.kid || Profiles.kid(this);
+    }
+
+    /**
+     * The word that tells MainActivity a start is this app's own (its likeIntent carries it): another app cannot
+     * open Encore's pages this way. Read from that intent, so it stays MainActivity's alone.
+     */
+    private String ownWord() {
+        return MainActivity.likeIntent(this, new String[0]).getStringExtra("own_word");
+    }
+
+    /** A start of Encore (MainActivity) on one of its pages: `extra` names the page, with this app's own word. */
+    private Intent encoreIntent(String extra, String[] payload) {
+        return new Intent(this, MainActivity.class).putExtra(extra, payload).putExtra("own_word", ownWord())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    /**
+     * Opens Encore on the title page of `item` (Watch Next's entry {title, year, tomato, id, ...}), "open_title".
+     * Back there comes back here, as from a cast face (Today.backToIptv).
+     */
+    private void openInEncore(String[] item) {
+        startActivity(encoreIntent("open_title", item));
+    }
+
+    /**
+     * Opens Encore on a collection's page, "open_collection": a series, universe, character or studio as Franchise
+     * gives it ({kind, Wikidata id, name, count, word}), or a connection as {"connection", kind, label, key}.
+     */
+    private void openCollectionInEncore(String[] c) {
+        startActivity(encoreIntent("open_collection", c));
+    }
+
+    /** Opens Encore's own search on `words` ("open_search", the words as the one string of the array). */
+    private void searchEncore(String words) {
+        startActivity(encoreIntent("open_search", new String[]{words}));
+    }
+
+    /** A small capsule of words on a title page (Part of, Connections), as a season's. */
+    private TextView pill(String words, Runnable press) {
+        TextView p = button(words, press);
+        p.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        p.setPadding(px(16), px(7), px(16), px(7));
+        p.setMaxWidth(px(420));
+        p.setEllipsize(TextUtils.TruncateAt.END);
+        return p;
+    }
+
+    /** One line of capsules under its heading, in `block`. */
+    private void pillRow(LinearLayout block, String heading, List<String> words, List<Runnable> does) {
+        TextView h = rowHeading(heading);
+        block.addView(h);
+        HorizontalScrollView hs = Kit.strip(this);
+        LinearLayout line = new LinearLayout(this);
+        line.setClipChildren(false);
+        line.setClipToPadding(false);
+        line.setPadding(0, px(4), px(20), px(10));
+        hs.addView(line);
+        for (int i = 0; i < words.size(); i++) line.addView(pill(words.get(i), does.get(i)));
+        block.addView(hs);
+        head(h, hs);
+    }
+
+    /**
+     * Where to Watch, as on Encore's page: each service with its logo and how (included, rent, buy). OK opens the
+     * service's app where it is on this TV; Netflix while the VPN is off opens the title in Encore instead, whose
+     * page asks about the VPN first. A service whose app is missing is listed, quiet, and cannot be chosen.
+     */
+    private void whereToWatch(LinearLayout block, final String[] m, Charts.Info details) {
+        List<String[]> ordered = new ArrayList<>();
+        for (String kindOf : new String[]{"STREAM", "RENT", "BUY"}) for (String[] o : details.offers) if (o[1].equals(kindOf)) ordered.add(o);
+        if (ordered.isEmpty()) return;
+        TextView h = rowHeading("Where to Watch");
+        block.addView(h);
+        HorizontalScrollView hs = Kit.strip(this);
+        LinearLayout line = new LinearLayout(this);
+        line.setClipChildren(false);
+        line.setClipToPadding(false);
+        line.setPadding(0, px(4), px(20), px(10));
+        hs.addView(line);
+        int n = 0;
+        for (final String[] o : ordered) {
+            if (n++ >= 8) break;
+            final Intent i = o[2].isEmpty() ? null : offerIntent(o[2]);
+            final String pkg = i == null ? null : appFor(i);
+            Runnable press = pkg == null ? null : () -> {
+                if (MainActivity.NEEDS_VPN.contains(pkg) && !Vpn.on(this)) {
+                    openInEncore(m);                     // its Where to Watch asks about the VPN first
+                    return;
+                }
+                Charts.started(Profiles.prefs(this), m);
+                try {
+                    startActivity(i);
+                } catch (Exception e) {
+                    notice("Could not open " + o[0]);
+                }
+            };
+            line.addView(offerCard(o[0], o.length > 3 ? o[3] : "", "STREAM".equals(o[1]) ? "Included" : "RENT".equals(o[1]) ? "Rent" : "Buy", press));
+        }
+        block.addView(hs);
+        head(h, hs);
+        block.setVisibility(View.VISIBLE);
+    }
+
+    /** A service under Where to Watch: its logo, its name and how; quiet and not selectable when `press` is null. */
+    private View offerCard(String name, String icon, String how, final Runnable press) {
+        final LinearLayout c = new LinearLayout(this);
+        c.setGravity(Gravity.CENTER_VERTICAL);
+        c.setPadding(px(icon.isEmpty() ? 18 : 12), px(10), px(18), px(10));
+        c.setBackground(idle(c, 14));
+        if (!icon.isEmpty()) {
+            ImageView logo = new ImageView(this);
+            logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            logo.setBackground(shape(8, 0x1FFFFFFF, 0));
+            Kit.clip(logo, px(8));
+            if (press == null) logo.setImageAlpha(115);
+            IptvStore.picture(icon, logo, px(36));
+            LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(px(36), px(36));
+            il.setMarginEnd(px(12));
+            c.addView(logo, il);
+        }
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        TextView n = text(name, 14, press != null ? 0xFFFFFFFF : 0x80FFFFFF);
+        n.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        n.setSingleLine(true);
+        words.addView(n);
+        TextView hw = text(press != null ? how : how + "   ·   app not on this TV", 12, press != null ? 0xA6FFFFFF : 0x73FFFFFF);
+        hw.setSingleLine(true);
+        hw.setPadding(0, px(2), 0, 0);
+        words.addView(hw);
+        c.addView(words);
+        if (press != null) {
+            c.setFocusable(true);
+            c.setClickable(true);
+            c.setOnClickListener(v -> press.run());
+            c.setOnFocusChangeListener((v, f) -> {
+                c.setBackground(f ? lit(c, 14, Ui.FOCUS) : idle(c, 14));
+                c.animate().scaleX(f ? 1.05f : 1f).scaleY(f ? 1.05f : 1f).setDuration(Ui.FOCUS_MS).start();
+            });
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMarginEnd(px(12));
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    /** The app a where-to-watch link opens on this TV, or null when only the browser or Amazon's link helper would. */
+    private String appFor(Intent i) {
+        android.content.pm.ResolveInfo r = getPackageManager().resolveActivity(i, 0);
+        if (r == null || r.activityInfo == null) return null;
+        String pkg = r.activityInfo.packageName;
+        return "android".equals(pkg) || "com.amazon.cloud9".equals(pkg) || "com.amazon.tv.intentsupport".equals(pkg) ? null : pkg;
+    }
+
+    /** The intent a where-to-watch link stands for, limited to an ordinary activity start (as Encore's); null if unreadable. */
+    private static Intent offerIntent(String link) {
+        try {
+            Intent i = Intent.parseUri(link, Intent.URI_INTENT_SCHEME);
+            i.setComponent(null);
+            i.setSelector(null);
+            i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);       // set, not added: no flag of the link's own reaches the app
+            i.setClipData(null);
+            return i;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Part of (its series, its universe, a character, one studio) and Connections, each a line of capsules opening
+     * that page in Encore; asked of Wikidata off the main thread, drawn into `block` when they come (nothing if
+     * nothing came), then `done` runs. A child's profile: only a studio for children, and only the connections
+     * whose lists hold a title for children, as on Encore's pages.
+     */
+    private void setsAndConnections(final LinearLayout block, final String[] m, final Charts.Info details, final Runnable done) {
+        final int pageGen = gen;
+        final boolean kid = kidNow();
+        final SharedPreferences p = Profiles.prefs(this);
+        final String imdb = details.imdbId, tmdb = details.tmdbId;
+        final boolean show = m[3].startsWith("ts");
+        Ui.work(() -> {
+            Franchise.Links sets = null;
+            Connections.Facts conns = null;
+            try {
+                sets = Franchise.linksFor(p, Franchise.linksKey(imdb, m[3]), imdb, tmdb, m[0], show);
+            } catch (Exception e) {
+                Log.w(TAG, "sets failed: " + e.getClass().getSimpleName());
+            }
+            try {
+                conns = Connections.of(p, imdb);
+                if (conns != null && kid) Connections.capsules(p, conns, true);   // which lists hold a title for children
+            } catch (Exception e) {
+                Log.w(TAG, "connections failed: " + e.getClass().getSimpleName());
+            }
+            final List<String[]> partOf = partOfCapsules(sets, kid);
+            final List<Connections.Connection> caps = conns == null ? new ArrayList<Connections.Connection>() : Connections.shown(conns, kid, false);
+            main.post(() -> {
+                if (pageGen != gen) return;
+                List<String> words = new ArrayList<>();
+                List<Runnable> does = new ArrayList<>();
+                for (final String[] c : partOf) {
+                    words.add(Franchise.word(c) + ": " + c[2] + "  ›");
+                    does.add(() -> openCollectionInEncore(c));
+                }
+                if (!words.isEmpty()) pillRow(block, "Part of", words, does);
+                words = new ArrayList<>();
+                does = new ArrayList<>();
+                for (final Connections.Connection c : caps) {
+                    if (words.size() >= 4) break;
+                    words.add(c.label + "  ›");
+                    does.add(() -> openCollectionInEncore(new String[]{"connection", c.kind, c.label, c.key}));
+                }
+                if (!words.isEmpty()) pillRow(block, "Connections", words, does);
+                if (block.getChildCount() > 0) block.setVisibility(View.VISIBLE);
+                done.run();
+            });
+        });
+    }
+
+    /**
+     * The Part of capsules for a page with no series row of its own (the IPTV title page), three at most: the
+     * series, the bigger universe unless it has the series' own name, a character or work several titles share,
+     * one studio (which is always kept). A child's profile: only a studio for children (Encore's rule).
+     */
+    static List<String[]> partOfCapsules(Franchise.Links sets, boolean kid) {
+        List<String[]> out = new ArrayList<>();
+        if (sets == null) return out;
+        if (!kid) {
+            String[] row = sets.row(), wide = sets.also();
+            if (row != null) out.add(row);
+            if (wide != null && (row == null || !Franchise.plain(row[2]).equals(Franchise.plain(wide[2])))) out.add(wide);
+            if (sets.extra != null) out.add(sets.extra);
+        }
+        boolean studio = false;
+        for (String[] st : sets.studios) {
+            if (kid && !familyStudio(st[1])) continue;
+            out.add(st);
+            studio = true;
+            break;
+        }
+        while (out.size() > 3) out.remove(studio ? out.size() - 2 : out.size() - 1);
+        return out;
+    }
+
+    /** A studio Encore counts as one for children (Franchise.STUDIOS marks them). */
+    static boolean familyStudio(String id) {
+        for (String[] s : Franchise.STUDIOS) if (s[0].equals(id)) return "1".equals(s[2]);
+        return false;
     }
 
     /** The wide picture of the title page now showing, for the lookup to fill; and the address the lookup found. */
