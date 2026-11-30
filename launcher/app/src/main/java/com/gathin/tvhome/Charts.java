@@ -2068,7 +2068,16 @@ final class Charts {
             final String text = savedLists(p);
             final Map<String, List<String[]>> got = parseLists(text);
             a.runOnUiThread(() -> {
-                if (gen != generation || got.isEmpty()) return;
+                if (gen != generation) return;
+                if (got.isEmpty()) {
+                    // The saved lists are gone (the app stopped before their file was written, or the cache was
+                    // cleared) though their date looks fresh: fetch them now rather than show empty rows for an hour.
+                    if (cache.isEmpty() && fetchedAt != 0) {
+                        fetchedAt = 0;
+                        update(a, false);
+                    }
+                    return;
+                }
                 boolean was = cache.isEmpty();
                 for (Map.Entry<String, List<String[]>> e : got.entrySet()) cache.putIfAbsent(e.getKey(), e.getValue());
                 java.io.File f = Connections.Kept.file(listsFile(who));

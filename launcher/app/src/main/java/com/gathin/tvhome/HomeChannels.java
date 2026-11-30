@@ -163,6 +163,12 @@ final class HomeChannels {
                 if (any) MAIN.post(logosArrived);
             });
         }
+        // Lite keeps Home light: no daily logo check (a tile just added still gets its logo) and no game line.
+        if (MainActivity.lite(Profiles.prefs(c))) {
+            if (ticking != null) MAIN.removeCallbacks(ticking);
+            games.clear();
+            return out;
+        }
         // Logos due a check (once a day), and the games (every few minutes), off the main thread.
         Ui.work(() -> {
             boolean any = ChannelLogos.refresh(app, chans, null);

@@ -1856,7 +1856,9 @@ final class Today {
         boolean keep = was != null && key.equals(underGrid) && Charts.keepsBack(keptSince, now);
         if (keep && !sameTitles(was, fresh)) picksStale = key;
         if (!keep) keptSince = now;
-        List<String[]> shown = keep ? was : fresh;
+        // A title marked on this visit (say from its page, then Back) keeps its place, dimmed, though the fresh
+        // recommendations no longer hold it: the cards do not shift under the selector.
+        List<String[]> shown = keep ? was : Kit.keepPlaces(was, fresh, markedHere);
         picksShown.put(key, shown);
         return shown;
     }

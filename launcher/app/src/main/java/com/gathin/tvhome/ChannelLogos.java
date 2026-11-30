@@ -215,7 +215,8 @@ final class ChannelLogos {
                 if (!due(checked, ch, now, t, free)) continue;
                 Bitmap got = best(c, ch, index);
                 if (got != null) any |= keep(c, ch, got);
-                checked.put(ch[0], t);
+                // Nothing found (offline, a host down): try again in an hour rather than showing initials all day.
+                checked.put(ch[0], got != null ? t : t - DAY + 3_600_000L);
             }
             writeChecked(c, checked);
             return any;

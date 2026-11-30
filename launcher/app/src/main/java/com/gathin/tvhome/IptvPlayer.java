@@ -1095,11 +1095,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             endScreen = true;
             showControls(false);
             showAsk();
-        } else if (looking && mayAsk) {
-            endScreen = true;
-            showControls(false);
-            main.postDelayed(leave, 3000);
-        } else finish();
+        } else finish();    // still being looked up: leave now; the ask-later card asks next time (watchedEnough queued it)
     }
 
     // ---- live TV: now and next ---------------------------------------------------------------------------------
@@ -1110,7 +1106,13 @@ public class IptvPlayer extends Activity implements Player.Listener {
     private void loadNowNext(final Entry e) {
         if (e.item == null) return;
         Ui.work(() -> {
-            final List<IptvDb.Show> shows = Xtream.schedule(this, e.item.id, false);
+            List<IptvDb.Show> got = null;
+            try {
+                got = Xtream.schedule(this, e.item.id, false);
+            } catch (Exception ex) {                      // a busy database: no Now/Next line, never a crash
+                Log.w(TAG, "now/next: " + ex.getClass().getSimpleName());
+            }
+            final List<IptvDb.Show> shows = got;
             main.post(() -> {
                 if (now != e) return;
                 nowNext = shows;
