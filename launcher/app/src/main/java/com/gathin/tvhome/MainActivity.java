@@ -65,6 +65,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     static java.lang.ref.WeakReference<MainActivity> instance;
     /** Set when an app is opened from here, so coming back lands on the Resume button. */
     static boolean launchedApp;
+    /** The last app was opened with the Resume button (not its tile). */
+    static boolean fromResume;
     private static final long MINUTE_MS = 60_000L;
     private String liveTvPkg;
 
@@ -326,6 +328,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 final Intent go = last;
                 vpnGate(pkg, Profiles.prefs(this).getString("last_app_label", ""), () -> {
                     launchedApp = true;
+                    fromResume = true;           // Home comes back to this button, where the app was opened
                     open(go);
                 });
             }
@@ -509,8 +512,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 focusTile(lastFocused);
                 return;
             }
-            // Back from an app: the selector stays on the tile it was opened from (Resume is one Up away).
+            // Back from an app: the selector returns to where the app was opened from, its tile (Resume is one
+            // Up away) or the Resume button itself.
+            boolean viaResume = launchedApp && fromResume;
             launchedApp = false;
+            fromResume = false;
+            if (viaResume && btnResume.getVisibility() == View.VISIBLE) {
+                btnResume.requestFocus();
+                return;
+            }
             View focused = getCurrentFocus();
             RecyclerView.ViewHolder fh = focused != null ? grid.findContainingViewHolder(focused) : null;
             if (fh != null) {
