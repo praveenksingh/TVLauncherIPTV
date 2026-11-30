@@ -47,6 +47,8 @@ final class ProfileFile {
             "iptv_fav",          // favourites
             "iptv_seen",         // where each title was left: Continue Watching
             "iptv_quick_lang", "iptv_audio_lang", "iptv_sub_lang", "iptv_previews", "iptv_scores_fill",
+            "iptv_picture",      // the picture type chosen for films and live TV
+            "iptv_ask", "iptv_asked", // "did you like it?" still to ask, and already answered
             "home_channels",     // channels pinned on the home screen
             // The home screen's look and layout
             "dock", "grid_order", "hidden_extra", "to_home", "to_utilities", "wallpaper_folder", "wallpaper_mode",
@@ -59,6 +61,7 @@ final class ProfileFile {
             "country_", "topic_", "src_",                // Prelude's countries, topics and chosen papers
             "iptv_order",                                // each IPTV list's sort order
             "iptv_track_", "iptv_skips_", "iptv_intro_", // per title: chosen audio and subtitles, skip marks
+            "iptv_look_",                                // per series/film: subtitle size and timing, picture type
             "ch_plays_",                                 // how often each home channel was played (its order)
             "x_",                                        // Extras switches and the theme
     };
