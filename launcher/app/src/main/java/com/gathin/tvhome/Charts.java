@@ -754,6 +754,7 @@ final class Charts {
             c.setRequestProperty("Accept", "application/sparql-results+json");
             // Wikidata asks every program to say what it is; nothing about the viewer is sent.
             c.setRequestProperty("User-Agent", "tvhome-launcher/2.0 (Android TV home screen; looks up the language of films)");
+            c.setUseCaches(true);           // a public question: may be answered from the web cache (Kit.netCache)
             Franchise.busy(c);                      // 429: quiet for a while, shared with the other Wikidata lookups
             JSONArray rows;
             try (InputStream in = c.getInputStream()) {

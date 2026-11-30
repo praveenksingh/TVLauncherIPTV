@@ -780,6 +780,7 @@ final class Connections {
             c.setRequestProperty("Accept", "text/csv");
             // Wikidata asks every program to say what it is; nothing about the viewer is sent.
             c.setRequestProperty("User-Agent", "tvhome-launcher/2.0 (Android TV home screen; looks up connections between films)");
+            c.setUseCaches(true);           // a public question: may be answered from the web cache (Kit.netCache)
             if (!get) {
                 c.setDoOutput(true);
                 c.setRequestMethod("POST");

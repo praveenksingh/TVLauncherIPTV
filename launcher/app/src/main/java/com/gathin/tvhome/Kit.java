@@ -208,6 +208,12 @@ final class Kit {
      * IPTV provider's own host, which may well be a server at home).
      */
     static java.net.HttpURLConnection openPicture(String address, int connectMs, int readMs, String agent, String trusted) throws IOException {
+        return openPicture(address, connectMs, readMs, agent, trusted, false);
+    }
+
+    /** As above; `cache`: the answer may come from, and goes to, the stick's web cache (see netCache). */
+    static java.net.HttpURLConnection openPicture(String address, int connectMs, int readMs, String agent, String trusted,
+                                                  boolean cache) throws IOException {
         java.net.URL url = new java.net.URL(address);
         for (int hop = 0; hop < 5; hop++) {
             String scheme = url.getProtocol();
@@ -215,6 +221,7 @@ final class Kit {
             if (!url.getHost().equalsIgnoreCase(trusted == null ? "" : trusted) && homeHost(url.getHost())) throw new IOException("home network address");
             java.net.HttpURLConnection c = (java.net.HttpURLConnection) url.openConnection();
             c.setInstanceFollowRedirects(false);
+            c.setUseCaches(cache);
             c.setConnectTimeout(connectMs);
             c.setReadTimeout(readMs);
             if (agent != null) c.setRequestProperty("User-Agent", agent);
@@ -225,6 +232,31 @@ final class Kit {
             url = new java.net.URL(url, next);
         }
         throw new IOException("too many redirects");
+    }
+
+    /**
+     * The stick's web cache (32 MB in the cache folder): an answer the server says may be kept is not fetched
+     * again while fresh (pictures, Wikidata), and Weather.get's always-asked answers are checked with
+     * If-Modified-Since / ETag, so an unchanged one is not sent whole. Nothing
+     * uses it unless it asks (setUseCaches(true)): only public, account-free addresses do (Wikidata's GET
+     * questions, the weather, ESPN, Yahoo's prices and news feeds through Weather.get, and Encore's posters and
+     * news pictures). The IPTV provider, its pictures and its video, OpenSubtitles and everything else are never
+     * kept. The default is switched off at once, on the main thread, before any connection is made.
+     */
+    static void netCache(final java.io.File cacheDir) {
+        try {
+            new java.net.URL("http://127.0.0.1/").openConnection().setDefaultUseCaches(false);   // opens nothing
+        } catch (IOException e) {
+            return;                                  // not switched off: then no cache is installed either
+        }
+        Ui.work(() -> {
+            try {
+                if (android.net.http.HttpResponseCache.getInstalled() == null)
+                    android.net.http.HttpResponseCache.install(new java.io.File(cacheDir, "http"), 32L << 20);
+            } catch (Exception e) {
+                android.util.Log.w("Kit", "web cache: " + e.getClass().getSimpleName());
+            }
+        });
     }
 
     /** A sideways-scrolling row with no scroll bar that lets selected pieces grow past its edges. */

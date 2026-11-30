@@ -180,6 +180,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             }, new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF));
         }
         super.onCreate(savedInstanceState);
+        Kit.netCache(getCacheDir());          // public answers kept on the stick (once per run; see Kit.netCache)
         // The Home cover mirrors this screen from now on, not only after its first onResume: a rebuild while the
         // launcher is behind an app (IPTV's "Received setup") makes a new screen that is not resumed until it shows,
         // and the cover went on mirroring (and passing keys to) the destroyed one meanwhile.

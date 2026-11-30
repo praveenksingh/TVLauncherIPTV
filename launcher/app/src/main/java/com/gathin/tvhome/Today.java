@@ -2716,7 +2716,8 @@ final class Today {
 
     /** Fetches and decodes one picture (off the main thread); null when it could not be read. */
     private static Bitmap fetchPicture(String address, int targetPx) throws Exception {
-        HttpURLConnection c = Kit.openPicture(address, 8000, 10000, "Mozilla/5.0 (Linux; Android TV) tvhome", null);   // never from an address at home
+        // Never from an address at home; kept in the web cache (Kit.netCache), so the next visit reads it from the stick.
+        HttpURLConnection c = Kit.openPicture(address, 8000, 10000, "Mozilla/5.0 (Linux; Android TV) tvhome", null, true);
         java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
         try (InputStream in = c.getInputStream()) {
             byte[] chunk = new byte[8192];
