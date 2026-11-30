@@ -509,12 +509,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 focusTile(lastFocused);
                 return;
             }
-            if (launchedApp && btnResume.getVisibility() == View.VISIBLE) {
-                // Back from an app: land on Resume, so one press of OK returns to it.
-                launchedApp = false;
-                btnResume.requestFocus();
-                return;
-            }
+            // Back from an app: the selector stays on the tile it was opened from (Resume is one Up away).
             launchedApp = false;
             View focused = getCurrentFocus();
             RecyclerView.ViewHolder fh = focused != null ? grid.findContainingViewHolder(focused) : null;
