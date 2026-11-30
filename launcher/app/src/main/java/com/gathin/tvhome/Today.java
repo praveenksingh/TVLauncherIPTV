@@ -498,7 +498,10 @@ final class Today {
         // Once for the window (a listener per page opened would pile up there): the hint follows the selector.
         if (!hintWatching) {
             hintWatching = true;
-            a.getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) -> hintMenu(now));
+            a.getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) -> {
+                hintMenu(now);
+                leftRow(now);
+            });
         }
         // Where the keys lead from here: filled in by every render (see wayHint()).
         way = keyHint(Glyph.KEY_DPAD, "");
@@ -848,6 +851,7 @@ final class Today {
         if (page == null) return;
         int y = scroll.getScrollY(), focusAt = items.indexOf(page.findFocus());
         String wantKey = keyOf(page.findFocus());
+        underGrid = place == null ? gridOf(page.findFocus()) : null;     // its row keeps its titles (see picksRow)
         // How far down the screen the selected thing is: drawn again, it stays at that height even when something
         // above it grew or shrank (a title joined the Liked row), so the page does not shift under the selector.
         int topWas = topInScroll(page.findFocus());
@@ -1034,7 +1038,7 @@ final class Today {
                     // Films and series apart, each with its own row of pictures; then the viewer's own lists.
                     if (hasPicks) {
                         String why = Charts.because(p.getString("picks_why", ""), p.getString("picks_follow", ""));
-                        List<String[]> pf = unwatched(unmarkedPicks(Charts.picksOf(false))), ps = unwatched(unmarkedPicks(Charts.picksOf(true)));
+                        List<String[]> pf = picksRow("picks_f", false), ps = picksRow("picks_s", true);
                         if (!pf.isEmpty()) pictureBlock("Recommended Films", why, pf, "picks_f", null, 10);
                         if (!ps.isEmpty()) pictureBlock("Recommended Series", why, ps, "picks_s", null, 10);
                     }
@@ -1565,14 +1569,14 @@ final class Today {
         unfollowedHere.clear();
         markedHere.clear();
         ownShown.clear();
-        Charts.held.clear();
+        picksShown.clear();
+        picksStale = null;
     }
 
     /** Before a mark on `id`: it keeps its place in every list on this visit (see markedHere). */
     private void holdPlace(String id) {
         if (id == null) return;
         markedHere.add(id);
-        Charts.held.add(id);
     }
 
     /** As Library.unwatched, but a title marked on this visit stays (dimmed). */
@@ -1590,6 +1594,76 @@ final class Today {
         List<String[]> out = new ArrayList<>();
         for (String[] t : titles) if (markedHere.contains(t[3]) || Library.flags(a.prefs(), t[3]) == 0) out.add(t);
         return out;
+    }
+
+    /**
+     * A row of recommendations as drawn now: `key` is its grid ("picks_f", "picks_s"). Fresh recommendations
+     * (after a mark here or in the IPTV player) show at once, except in the row under the selector: that one
+     * keeps the titles at their places until the selector leaves it (see leftRow), MOST_WAIT_MS at most.
+     */
+    private List<String[]> picksRow(String key, boolean series) {
+        List<String[]> fresh = unwatched(unmarkedPicks(Charts.picksOf(series))), was = picksShown.get(key);
+        long now = System.currentTimeMillis();
+        boolean keep = was != null && key.equals(underGrid) && Charts.keepsBack(keptSince, now);
+        if (keep && !sameTitles(was, fresh)) picksStale = key;
+        if (!keep) keptSince = now;
+        List<String[]> shown = keep ? was : fresh;
+        picksShown.put(key, shown);
+        return shown;
+    }
+
+    /** Each recommendations row as last drawn on this visit, by its grid (see picksRow). */
+    private final Map<String, List<String[]>> picksShown = new HashMap<>();
+    /** The grid the selector was in when the page was last drawn, else null. */
+    private String underGrid;
+    /** When the row under the selector began keeping its titles. */
+    private long keptSince;
+    /** The row keeping titles that are no longer the fresh ones: drawn again once the selector leaves it. */
+    private String picksStale;
+
+    /** True when two lists hold the same titles in the same order. */
+    static boolean sameTitles(List<String[]> x, List<String[]> y) {
+        if (x == null || y == null) return x == y;
+        if (x.size() != y.size()) return false;
+        for (int i = 0; i < x.size(); i++) if (!x.get(i)[3].equals(y.get(i)[3])) return false;
+        return true;
+    }
+
+    /** The grid a selected card or "All" card is in ("picks_f", "top0_1"...), or null. */
+    private static String gridOf(View v) {
+        Object g = v == null ? null : v.getTag(R.id.still_id);
+        return g instanceof String ? (String) g : null;
+    }
+
+    /** The selector moved to `now`: a recommendations row it left that kept old titles shows the fresh ones. */
+    private void leftRow(View now) {
+        if (picksStale == null || page == null || now == null || picksStale.equals(gridOf(now))) return;
+        if (!inPage(now)) return;
+        picksStale = null;
+        later.post(() -> {
+            if (page != null && open == null && detail == null && newsOpen == null) render();
+        });
+    }
+
+    /**
+     * Fresh recommendations came (MainActivity.picksChanged): the You count is asked again, and Encore's main
+     * page is drawn again when its recommendation rows would change. A title's page or a list page is left as it
+     * is (the main page is drawn afresh when Back returns to it).
+     */
+    void picksCame() {
+        youAsked = false;
+        if (page == null || mode != MOVIES || open != null || detail != null || newsOpen != null) return;
+        String[] keys = {"picks_f", "picks_s"};
+        String under = gridOf(page.findFocus());
+        boolean differs = false;
+        for (int i = 0; i < keys.length; i++) {
+            List<String[]> was = picksShown.get(keys[i]), fresh = unwatched(unmarkedPicks(Charts.picksOf(i == 1)));
+            if (was == null ? fresh.isEmpty() : sameTitles(was, fresh)) continue;
+            // The row under the selector would keep its titles anyway: it is drawn again when the selector leaves.
+            if (was != null && keys[i].equals(under)) picksStale = keys[i];
+            else differs = true;
+        }
+        if (differs) render();
     }
 
     /**

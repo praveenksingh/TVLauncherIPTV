@@ -545,29 +545,18 @@ final class Charts {
         restored = false;
         generation++;
         fetching = false;             // the refresh under way is dropped; the new profile's may start at once
-        // The titles held in place were the last profile's; held belongs to the main thread (an import may call
-        // this from its own).
+        // A fresh list waiting for the last profile's marks to stop is not this profile's.
         android.os.Looper main = android.os.Looper.getMainLooper();
-        if (main == null || android.os.Looper.myLooper() == main) forgetHeld();
-        else new android.os.Handler(main).post(Charts::forgetHeld);
-    }
-
-    /** No title is held any more, and the recommendations kept back for the last profile are dropped. */
-    private static void forgetHeld() {
-        held.clear();
-        waiting = null;
-        waitingFor = null;
+        if (main == null || android.os.Looper.myLooper() == main) dropSoon();
+        else new android.os.Handler(main).post(Charts::dropSoon);
     }
 
     /**
-     * Encore was left (closed, or switched to the Daily Brief; main thread): its marks hold nothing in place any
-     * more, and recommendations kept back meanwhile go in, for You, Home's row and the IPTV app too. A return
-     * to the page within its keep time used to keep the old list (marked titles in it) for good. The titles
-     * marked there leave the list showing now, even when no fresh one has come (no network).
+     * Encore was left (closed, or switched to the Daily Brief; main thread): the titles marked there leave the
+     * list showing now, even when no fresh one has come (no network). Encore's own rows held nothing back from
+     * You, Home's row or the IPTV app meanwhile (see refreshPicks); this only tidies up.
      */
     static void release(SharedPreferences p) {
-        held.clear();
-        settled();
         List<String[]> now = cache.get(PICKS);
         if (now != null) cache.put(PICKS, unmarked(p, now));
     }
@@ -584,58 +573,23 @@ final class Charts {
     private static List<String[]> unmarked(SharedPreferences p, List<String[]> titles) {
         if (titles == null) return null;
         List<String[]> kept = new ArrayList<>();
-        for (String[] t : titles) if (Library.flags(p, t[3]) == 0 || held.contains(t[3])) kept.add(t);
+        for (String[] t : titles) if (Library.flags(p, t[3]) == 0) kept.add(t);
         return kept;
     }
 
     /**
-     * Titles marked on the open Encore page (main thread only): they stay in the recommendations, at their places,
-     * until the page is left, so a like or a watched never takes the picture away from under the selector.
+     * The longest a row under the selector on Encore keeps the titles it showed while fresh recommendations came
+     * (see Today.picksRow): an Encore page left open (say, the TV switched off) shows the fresh ones after this.
      */
-    static final java.util.Set<String> held = new java.util.HashSet<>();
-
-    /**
-     * Fresh recommendations as they may be shown now. While titles are held (marked on the open Encore page) the
-     * list showing stays as it is: a fresh one would bring a 51st title and move the cards around the one just
-     * marked. The fresh one waits until the page is left (see release), MOST_WAIT_MS at most.
-     */
-    private static List<String[]> picksKeeping(SharedPreferences p, List<String[]> fresh) {
-        List<String[]> now = cache.get(PICKS);
-        long t = System.currentTimeMillis();
-        if (waiting == null) waitingSince = t;
-        if (!held.isEmpty() && now != null && keepsBack(waitingSince, t)) {
-            waiting = unmarked(p, fresh);
-            waitingFor = p;
-            return now;
-        }
-        held.clear();                            // kept back long enough: what is held may leave the list now
-        waiting = null;
-        return unmarked(p, fresh);
-    }
-
-    /** Fresh recommendations kept back while titles were held (main thread only), and the settings they were for. */
-    private static List<String[]> waiting;
-    private static SharedPreferences waitingFor;
-    /** When the recommendations first began to be kept back (main thread only). */
-    private static long waitingSince;
-    /** The longest fresh recommendations are kept back on an Encore page left open (say, the TV switched off). */
     static final long MOST_WAIT_MS = 10 * 60_000L;
 
-    /** True while fresh recommendations, kept back since `since`, may still wait at `now`. */
+    /** True while a row kept since `since` may still keep its titles at `now`. */
     static boolean keepsBack(long since, long now) {
         return now - since < MOST_WAIT_MS;
     }
 
-    /** The recommendations, with the ones kept back put in once nothing is held any more (main thread). */
+    /** The recommendations as they are now. */
     private static List<String[]> settled() {
-        android.os.Looper main = android.os.Looper.getMainLooper();
-        boolean onMain = main != null && android.os.Looper.myLooper() == main;
-        if (waiting != null && onMain && !keepsBack(waitingSince, System.currentTimeMillis())) held.clear();
-        if (waiting != null && held.isEmpty() && onMain) {
-            cache.put(PICKS, unmarked(waitingFor, waiting));
-            waiting = null;
-            waitingFor = null;
-        }
         return cache.get(PICKS);
     }
 
@@ -710,7 +664,7 @@ final class Charts {
                 // Recommendations refreshed after a mark while this ran are newer: they stay. Else these, less
                 // anything marked meanwhile.
                 if (picksGen != picksWere) got.remove(PICKS);
-                else if (got.containsKey(PICKS)) got.put(PICKS, picksKeeping(p, got.get(PICKS)));
+                else if (got.containsKey(PICKS)) got.put(PICKS, unmarked(p, got.get(PICKS)));
                 if (!got.isEmpty()) cache.putAll(got);
                 // Only a refresh that brought a country's lists counts as one. The picks and people lists are made
                 // without the catalogue, so they used to stamp a failed refresh as done, and the charts said
@@ -902,13 +856,42 @@ final class Charts {
         return settled();
     }
 
-    /** Recomputes the recommendations in the background (after a title is liked, saved or marked watched). */
+    /**
+     * After a title is liked, saved or marked watched (on Encore, its quick menu, or the IPTV player): anything
+     * the viewer has just marked leaves the recommendations at once, for every screen that shows them, without
+     * waiting for the network. The fresh list (with new titles in its place) is worked out in the background
+     * once the marks have stopped for MARK_QUIET_MS, so a run of marks asks the catalogue once. Main thread.
+     */
     static void refreshPicks(final MainActivity a) {
-        final SharedPreferences p = a.prefs();
-        // At once: anything the viewer has just marked leaves the recommendations, without waiting for the
-        // network. The fresh list (with a new title in its place) follows a moment later.
         List<String[]> now = cache.get(PICKS);
-        if (now != null) cache.put(PICKS, unmarked(p, now));
+        if (now != null) cache.put(PICKS, unmarked(a.prefs(), now));
+        ++picksGen;                   // a refresh under way finds its list out of date: the coming one replaces it
+        soonFor = a;
+        if (soon == null) soon = new android.os.Handler(android.os.Looper.getMainLooper());
+        soon.removeCallbacks(SOON);
+        soon.postDelayed(SOON, MARK_QUIET_MS);
+    }
+
+    /** How long after the last mark the fresh recommendations are worked out. */
+    static final long MARK_QUIET_MS = 2000;
+    private static android.os.Handler soon;
+    /** The home screen the waiting refresh is for (main thread only). */
+    private static MainActivity soonFor;
+    private static final Runnable SOON = () -> {
+        MainActivity a = soonFor;
+        soonFor = null;
+        if (a != null && !a.isDestroyed()) recomputePicks(a);
+    };
+
+    /** A refresh waiting for the marks to stop is dropped (another profile is now active). */
+    private static void dropSoon() {
+        if (soon != null) soon.removeCallbacks(SOON);
+        soonFor = null;
+    }
+
+    /** Works the recommendations out again in the background; every screen showing them is told (picksChanged). */
+    private static void recomputePicks(final MainActivity a) {
+        final SharedPreferences p = a.prefs();
         final String who = Profiles.current(a)[0];
         final int gen = generation, mine = ++picksGen;
         Ui.work(() -> {
@@ -920,11 +903,10 @@ final class Charts {
             }
             a.runOnUiThread(() -> {
                 if (!stillFor(a, who, gen) || mine != picksGen) return;   // another profile's, or a newer one is coming
-                if (got.containsKey(PICKS)) got.put(PICKS, picksKeeping(p, got.get(PICKS)));
+                if (got.containsKey(PICKS)) got.put(PICKS, unmarked(p, got.get(PICKS)));
                 cache.putAll(got);
                 save(p);
-                // Kept back while titles are held: nothing new to draw, and a redraw would move the rows about.
-                if (waiting == null && a.today != null) a.today.render();
+                a.picksChanged();
             });
         });
     }
@@ -1551,10 +1533,10 @@ final class Charts {
             a.runOnUiThread(() -> {
                 if (!stillFor(a, who, gen)) return;        // begun under another profile: its titles are dropped
                 if (mine != picksGen) got.remove(PICKS);   // a newer list of recommendations is coming
-                else if (got.containsKey(PICKS)) got.put(PICKS, picksKeeping(p, got.get(PICKS)));
+                else if (got.containsKey(PICKS)) got.put(PICKS, unmarked(p, got.get(PICKS)));
                 cache.putAll(got);
                 save(p);
-                if (a.today != null) a.today.render();
+                a.picksChanged();
             });
         });
     }

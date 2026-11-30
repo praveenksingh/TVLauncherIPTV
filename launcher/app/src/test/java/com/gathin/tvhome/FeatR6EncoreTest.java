@@ -22,4 +22,23 @@ public class FeatR6EncoreTest {
         assertEquals("Next on IPTV   ·   S2 E4", Today.resumeWords("S2E4", IptvStore.UP_NEXT, 1));
         assertEquals("Next episode on IPTV", Today.resumeWords(null, IptvStore.UP_NEXT, 1));
     }
+
+    private static String[] t(String id) {
+        return new String[]{"Name " + id, "2020", "", id, "US"};
+    }
+
+    @Test
+    public void sameTitlesGoesByIdsInOrder() {
+        java.util.List<String[]> a = java.util.Arrays.asList(t("tm1"), t("ts2")), b = java.util.Arrays.asList(t("tm1"), t("ts2"));
+        assertEquals(true, Today.sameTitles(a, b));
+        assertEquals(false, Today.sameTitles(a, java.util.Arrays.asList(t("ts2"), t("tm1"))));
+        assertEquals(false, Today.sameTitles(a, java.util.Collections.singletonList(t("tm1"))));
+        assertEquals(true, Today.sameTitles(null, null));
+        assertEquals(false, Today.sameTitles(a, null));
+    }
+
+    @Test
+    public void freshRecommendationsWaitForTheMarksToStopBriefly() {
+        assertEquals(2000, Charts.MARK_QUIET_MS);
+    }
 }

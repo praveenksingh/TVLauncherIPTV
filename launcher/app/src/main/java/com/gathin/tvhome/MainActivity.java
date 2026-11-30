@@ -2027,6 +2027,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (btnTonight.getVisibility() != want) btnTonight.post(() -> btnTonight.setVisibility(want));
     }
 
+    /**
+     * Fresh recommendations came (Charts.refreshPicks, after a mark here or in the IPTV player): Encore and
+     * Home's Tonight button show them now. The IPTV screens read them when they are next drawn.
+     */
+    void picksChanged() {
+        if (today != null) today.picksCame();
+        updateTonight();
+    }
+
     private void updateTonight() {
         android.content.SharedPreferences p = prefs();
         int h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
