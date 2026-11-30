@@ -384,7 +384,16 @@ public class IptvActivity extends Activity {
             }
             final List<Xtream.Item> near = around;
             if (x != null) tunedFromHome = tune;              // only when a channel is actually tuned
-            if (x != null) main.post(() -> activate(x, near));
+            // From the home screen's Resume: the film (or the series' episode to watch next) plays at once from where
+            // it was left, over its title page, so Back from the player lands on that page, as from Continue Watching.
+            final boolean playNow = !tune && i.getBooleanExtra("play", false) && x != null && x.kind != Xtream.LIVE;
+            i.removeExtra("play");                           // once: a screen made again later never starts it again
+            if (playNow) main.post(() -> {
+                activate(x, null);
+                if (x.kind == Xtream.SERIES) playSeries(x);
+                else playFilm(x, false);
+            });
+            else if (x != null) main.post(() -> activate(x, near));
             else if (tune) notice("That channel is no longer in your provider's list");
         }
         // A search from the home screen: an ordinary start, from this app itself.
