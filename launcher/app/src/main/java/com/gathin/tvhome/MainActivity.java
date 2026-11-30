@@ -323,7 +323,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         btnResume.setOnClickListener(v -> {
             String pkg = Profiles.prefs(this).getString("last_app", "");
             // The IPTV player was last: straight back to what it played (a channel tunes at once; a film or an
-            // episode opens on its page, Play first).
+            // episode plays from where it was left, or the next episode).
             final IptvStore.Seen was = resumeIptv;
             if (was != null && pkg.equals(getPackageName())) {
                 vpnGate(pkg, Profiles.prefs(this).getString("last_app_label", ""), () -> {
@@ -332,6 +332,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     Intent go = new Intent(this, IptvActivity.class).putExtra("item", was.itemKey)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     if (was.dur <= 0) go.putExtra("tune", true);
+                    else go.putExtra("play", true);
                     open(go);
                 });
                 return;
@@ -714,6 +715,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             final String[] c = intent.getStringArrayExtra("open_collection");
             if (picker.isOpen()) picker.close();
             grid.postDelayed(() -> today.openCollectionFromOutside(c), 300);
+        }
+        // IPTV's "Search Encore for ..." under its own results: Encore's search on those words.
+        if (ownStart(intent) && intent.getStringArrayExtra("open_search") != null) {
+            final String[] w = intent.getStringArrayExtra("open_search");
+            if (picker.isOpen()) picker.close();
+            if (w.length > 0) grid.postDelayed(() -> search.show(w[0], true), 300);
         }
         // Everything below is for testing from a computer, and only through the Hooks door.
         if (!Kit.fromAdb(intent, HOOKS)) return;

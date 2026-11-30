@@ -2527,12 +2527,12 @@ public class IptvActivity extends Activity {
 
     /** Up to three of {key, name, kind "film"/"series", year, poster address or ""} still to ask about. */
     private List<String[]> askQueue() {
-        return new ArrayList<>();                                   // wired to IptvStore.toAsk(this) at merge
+        return IptvStore.toAsk(this);
     }
 
     /** `key` was answered (or skipped): it is not asked about again. */
     private void askDone(String key) {
-        // wired to IptvStore.asked(this, key) at merge
+        IptvStore.asked(this, key);
     }
 
     /**
@@ -6826,7 +6826,7 @@ public class IptvActivity extends Activity {
                 for (final Connections.Connection c : caps) {
                     if (words.size() >= 4) break;
                     words.add(c.label + "  ›");
-                    does.add(() -> openCollectionInEncore(new String[]{"connection", c.kind, c.label, c.key}));
+                    does.add(() -> startActivity(MainActivity.collectionIntent(this, c)));   // Encore's own connection form
                 }
                 if (!words.isEmpty()) pillRow(block, "Connections", words, does);
                 if (block.getChildCount() > 0) block.setVisibility(View.VISIBLE);
