@@ -1698,6 +1698,9 @@ public class IptvActivity extends Activity {
             if (!done && navView == null && e.getAction() == KeyEvent.ACTION_DOWN && e.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP
                     && capsule != null && capsule.isAttachedToWindow() && stack.isEmpty()) {
                 View f = root.findFocus();
+                // Not from Home's big picture (its Play and round buttons look and work as a title page's): Up
+                // there jumped to the capsule by surprise. The capsule is reached from it with Back.
+                if (f != null && heroView != null && heroView.isAttachedToWindow() && within(f, heroView)) return true;
                 if (f != null && f != capsule && android.view.FocusFinder.getInstance().findNextFocus(root, f, View.FOCUS_UP) == null) {
                     capsule.requestFocus();
                     return true;
@@ -3361,6 +3364,27 @@ public class IptvActivity extends Activity {
 
     private int shelfAt;
 
+    /**
+     * Puts the selector on item `at` of `rv` as soon as a layout has made it (a jump to a far place lays it out a
+     * frame or two later), trying for about half a second; then `otherwise`, if given. Given up when the screen
+     * changes, or when the viewer has already moved the selector somewhere of their own.
+     */
+    private void focusWhenBound(final RecyclerView rv, final int at, final Runnable otherwise) {
+        final int mine = gen;
+        final int[] tries = {0};
+        final Runnable[] look = new Runnable[1];
+        look[0] = () -> {
+            if (mine != gen || !rv.isAttachedToWindow()) return;
+            View now = root.findFocus();
+            if (now != null && now != capsule && !within(now, rv)) return;        // moved by hand meanwhile
+            RecyclerView.ViewHolder h = rv.findViewHolderForAdapterPosition(at);
+            if (h != null && h.itemView.requestFocus()) return;
+            if (++tries[0] < 12) rv.postDelayed(look[0], 40);
+            else if (otherwise != null) otherwise.run();
+        };
+        rv.post(look[0]);
+    }
+
     /** A whole list as a grid on a page of its own: what See all opens. */
     private void shelf(String heading, final java.util.concurrent.Callable<List<Xtream.Item>> source) {
         final int mine = gen;
@@ -3428,10 +3452,7 @@ public class IptvActivity extends Activity {
                 });
                 final int at = back ? Math.min(shelfAt, all.size() - 1) : 0;
                 if (at > 0) grid.scrollToPosition(at);
-                grid.post(() -> {
-                    RecyclerView.ViewHolder h = grid.findViewHolderForAdapterPosition(Math.max(0, at));
-                    if (h != null) h.itemView.requestFocus();
-                });
+                focusWhenBound(grid, Math.max(0, at), null);
             });
         });
     }
@@ -3956,10 +3977,9 @@ public class IptvActivity extends Activity {
                     if ((leftPos[kind] > 0 || (restore && leftPos[kind] == 0)) && leftPos[kind] < ids.length) {
                         final int at = leftPos[kind];
                         list.scrollToPosition(at);
-                        if (restore) list.post(() -> {
-                            RecyclerView.ViewHolder h = list.findViewHolderForAdapterPosition(at);
-                            if (h != null) h.itemView.requestFocus();
-                        });
+                        // Back from a title's page: the very poster it was opened from, once the jump has laid it out
+                        // (asked at once, it was often not there yet, and the selector was left on the categories).
+                        if (restore) focusWhenBound(list, at, toSide);
                     } else {
                         list.scrollToPosition(0);
                         if (held) list.post(() -> {
@@ -4237,7 +4257,9 @@ public class IptvActivity extends Activity {
                     if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) into.run();
                     return true;
                 });
-                h.name.setTag(at == picked[0] ? "first" : null);
+                // Coming Back to a poster, the category is not where the selector lands: taking it even for a moment
+                // slid the categories open (and the selector often stayed there). The poster takes it (see load).
+                h.name.setTag(at == picked[0] && !restore ? "first" : null);
             }
 
             @Override
@@ -4958,6 +4980,9 @@ public class IptvActivity extends Activity {
     /** A search box and its results; `only` is one kind, or -1 for channels, films and series together. */
     private void searchInto(LinearLayout col, final int only, int leftDp) {
         final int mine = gen;
+        // Back from a result's page: the results come again and Back's own return (returnTo) puts the selector on
+        // the one that was opened; taking it to the first result here sent it to the start instead.
+        final boolean[] cameBack = {backing};
         final boolean all = only < 0;
         final EditText box = field(all ? "Search channels, films and series" : only == Xtream.LIVE ? "Search channels"
                 : only == Xtream.MOVIES ? "Search films" : "Search series", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -5025,7 +5050,8 @@ public class IptvActivity extends Activity {
                             if (firstHit == null) firstHit = card;
                         }
                     }
-                    if (firstHit != null) firstHit.requestFocus();
+                    if (firstHit != null && !cameBack[0]) firstHit.requestFocus();
+                    cameBack[0] = false;                  // a new search typed after coming back starts on its first result
                 });
             });
         };
