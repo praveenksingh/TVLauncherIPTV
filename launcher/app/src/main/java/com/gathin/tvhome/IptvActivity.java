@@ -3302,6 +3302,11 @@ public class IptvActivity extends Activity {
 
     /** The card that ends a row: the size of a poster, in glass, opening the whole list. */
     private View seeAll(final Runnable open) {
+        return seeAll(open, "See all");
+    }
+
+    /** As above, with its own words under the arrow. */
+    private View seeAll(final Runnable open, String label) {
         final FrameLayout card = new FrameLayout(this);
         card.setFocusable(true);
         card.setClickable(true);
@@ -3312,9 +3317,10 @@ public class IptvActivity extends Activity {
         TextView arrow = text("\u203A", 30, 0xFFFFFFFF);
         arrow.setGravity(Gravity.CENTER);
         words.addView(arrow);
-        TextView say = text("See all", 14, 0xE6FFFFFF);
+        TextView say = text(label, 14, 0xE6FFFFFF);
         say.setGravity(Gravity.CENTER);
-        say.setSingleLine(true);
+        say.setMaxLines(2);                     // "More in Encore" is wider than the card: it wraps, never cut
+        say.setPadding(px(6), 0, px(6), 0);
         words.addView(say);
         card.addView(words, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
         card.setOnFocusChangeListener((v, f) -> {
@@ -5869,7 +5875,8 @@ public class IptvActivity extends Activity {
                 }
                 final List<Xtream.Item> similar = got;
                 main.post(() -> {
-                    if (pageGen != gen || similar.isEmpty()) return;
+                    // With none of its own, the row still comes for its "More in Encore" card (Encore has the whole catalogue).
+                    if (pageGen != gen) return;
                     showLike(likeBlock, aboutBlock.getVisibility() == View.VISIBLE, x, similar, cameBack);
                 });
             });
@@ -6170,11 +6177,45 @@ public class IptvActivity extends Activity {
             row.addView(c.itemView, lp);
             if (cameBack && likeLeft.equals(page + y.key())) back = c.itemView;
         }
+        // Last, Encore's own More like page for this title: the same idea across every service.
+        View enc = seeAll(() -> {
+            likeLeft = page + "encore";
+            moreInEncore(x);
+        }, "More in Encore");
+        row.addView(enc);
+        if (cameBack && likeLeft.equals(page + "encore")) back = enc;
         block.addView(hs);
         head(h, hs);
         block.setVisibility(View.VISIBLE);
         View now = root.findFocus();
         if (back != null && (now == null || "first".equals(now.getTag()))) back.requestFocus();
+    }
+
+    /**
+     * Opens Encore on its More like page for `x`, by the entry the lookup found, else found now by name and year.
+     * Back from that page comes back here, on the same card (Today.backToIptv).
+     */
+    private void moreInEncore(final Xtream.Item x) {
+        if (match != null && matchFor.equals(titleKey(x))) {
+            startActivity(MainActivity.likeIntent(this, match));
+            return;
+        }
+        notice("Finding " + x.clean + " in Encore\u2026");
+        final int pageGen = gen;
+        Ui.work(() -> {
+            String[] found = null;
+            try {
+                found = catalogueEntry(x);
+            } catch (Exception e) {
+                Log.w(TAG, "encore lookup failed: " + e.getClass().getSimpleName());
+            }
+            final String[] t = found;
+            main.post(() -> {
+                if (pageGen != gen || !inFront) return;          // the viewer has moved on meanwhile
+                if (t == null) notice("Encore does not know " + x.clean);
+                else startActivity(MainActivity.likeIntent(this, t));
+            });
+        });
     }
 
     /** The wide picture of the title page now showing, for the lookup to fill; and the address the lookup found. */

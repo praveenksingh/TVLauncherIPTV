@@ -454,6 +454,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             started.removeExtra("open_person");
             grid.postDelayed(() -> today.openPersonFromOutside(who), 500);
         }
+        // The same for the IPTV player's "More in Encore" card: the More like page, with no "Who's watching?".
+        if (firstShow && ownStart(started) && started.getStringArrayExtra("open_like") != null) {
+            firstShow = false;
+            final String[] t = started.getStringArrayExtra("open_like");
+            started.removeExtra("open_like");
+            grid.postDelayed(() -> today.openLikeFromOutside(t), 500);
+        }
         // Started by `--ez closepicker true` (testing from a computer): no "Who's watching?" this time.
         if (Kit.fromAdb(started, HOOKS) && started.getBooleanExtra("closepicker", false)) {
             started.removeExtra("closepicker");
@@ -597,6 +604,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     }
 
+    /**
+     * The start the IPTV player uses to open Encore's "More like" page for one title. `t` is Watch Next's entry
+     * for it ({title, year, tomato, id, country, ...}). Only this app's own start opens it (the word), never another app's.
+     */
+    static Intent likeIntent(Context c, String[] t) {
+        return new Intent(c, MainActivity.class).putExtra("open_like", t).putExtra("own_word", OWN_WORD)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
     private static boolean ownStart(Intent i) {
         return i != null && OWN_WORD.equals(i.getStringExtra("own_word"));
     }
@@ -626,6 +642,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             final String[] who = intent.getStringArrayExtra("open_person");
             if (picker.isOpen()) picker.close();
             grid.postDelayed(() -> today.openPersonFromOutside(who), 300);
+        }
+        // The IPTV player asking for Encore's More like page for one title: only its own start, never another app's.
+        if (ownStart(intent) && intent.getStringArrayExtra("open_like") != null) {
+            final String[] t = intent.getStringArrayExtra("open_like");
+            if (picker.isOpen()) picker.close();
+            grid.postDelayed(() -> today.openLikeFromOutside(t), 300);
         }
         // Everything below is for testing from a computer, and only through the Hooks door.
         if (!Kit.fromAdb(intent, HOOKS)) return;
