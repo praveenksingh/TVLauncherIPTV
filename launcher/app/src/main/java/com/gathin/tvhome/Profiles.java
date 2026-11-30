@@ -309,6 +309,28 @@ final class Profiles {
         return true;
     }
 
+    /**
+     * Once, after the Guest profile was removed (30 Nov): what a visitor left on the stick goes, off the main
+     * thread: its settings file (its history and lists), its PIN, and its saved Encore lists. Nothing reads them
+     * any more, but a visitor's history should not stay on the TV.
+     */
+    static void forgetGuest(final Context c) {
+        final Context app = c.getApplicationContext();
+        Ui.work(() -> {
+            SharedPreferences g = app.getSharedPreferences(GLOBAL, Context.MODE_PRIVATE);
+            if (g.getBoolean(GUEST_GONE, false)) return;
+            app.deleteSharedPreferences(file(GUEST));
+            java.io.File kept = new java.io.File(app.getCacheDir(), "kept");
+            String lists = Charts.listsFile(GUEST);
+            new java.io.File(kept, lists).delete();
+            new java.io.File(kept, lists + ".new").delete();
+            g.edit().remove("pin_" + GUEST).putBoolean(GUEST_GONE, true).apply();
+        });
+    }
+
+    /** The old guest's id, and the note that what it left has been deleted (see forgetGuest). */
+    static final String GUEST = "guest", GUEST_GONE = "guest_gone";
+
     /** What a picture setting is called in a list. */
     static String pictureName(String picture) {
         for (int i = 0; i < PICTURES.length; i++) if (PICTURES[i].equals(picture)) return "Photo " + (i + 1);

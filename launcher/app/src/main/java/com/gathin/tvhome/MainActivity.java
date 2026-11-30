@@ -193,6 +193,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         today = new Today(this);
         picker = new Profiles.Picker(this);
         Charts.kid = Profiles.kid(this);
+        Profiles.forgetGuest(this);          // once: a visitor's history left by the old Guest profile goes
         Charts.rebuild(Profiles.prefs(this));
         Ui.FOCUS = Extras.themeColor(Profiles.prefs(this));        // the theme's colour of focus light
         COLUMNS = Math.max(1, getResources().getInteger(R.integer.columns));

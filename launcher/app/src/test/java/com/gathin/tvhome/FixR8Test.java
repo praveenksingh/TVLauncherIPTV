@@ -77,4 +77,13 @@ public class FixR8Test {
         assertTrue(Kit.within(2400, 2500, 1000, 1000, 500));
         assertFalse(Kit.within(2600, 2700, 1000, 1000, 500));
     }
+
+    // ---- the old guest's files ----
+
+    @Test
+    public void theGuestFilesDeletedAreTheOnesItUsed() {
+        assertEquals("charts-guest.json", Charts.listsFile(Profiles.GUEST));
+        // The guest's card is gone from the list, so its id is never a profile of the family again.
+        assertEquals(null, Profiles.find(Profiles.decode("guest\tGuest\t0\t\t0"), Profiles.GUEST));
+    }
 }
