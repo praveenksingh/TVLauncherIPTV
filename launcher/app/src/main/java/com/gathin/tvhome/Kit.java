@@ -236,9 +236,100 @@ final class Kit {
         return hs;
     }
 
+    /** As strip(), but following the selector with one smooth glide (see Glide): Encore's rows. */
+    static HorizontalScrollView glidingStrip(Context c) {
+        HorizontalScrollView hs = strip(c);
+        ((Strip) hs).glide = new Glide(hs, true);
+        return hs;
+    }
+
+    /**
+     * Moves a scroller to keep the selector in view with one gliding animation instead of Android's own: a
+     * ScrollView jumps when a child is selected (scrollToChild uses scrollBy) and jumps again when asked to scroll
+     * within 250 ms of the last time, so a held key moved the page in bursts. Here each new request takes over
+     * from where the page is now, aiming at the place the last request was heading for plus the new distance, so
+     * a held key moves it steadily and never backwards. The place the page comes to rest is the same as before.
+     */
+    static final class Glide {
+        static final int MS = 220;
+        private final View v;
+        private final boolean across;
+        private android.animation.ValueAnimator run;
+        private int target;
+        private boolean moving;       // our own scrollTo: any other one (a page put back in place) stops the glide
+
+        Glide(View v, boolean across) {
+            this.v = v;
+            this.across = across;
+        }
+
+        /** Where the page is heading: the glide's end while one runs, else where it is. */
+        int base() {
+            return run != null ? target : across ? v.getScrollX() : v.getScrollY();
+        }
+
+        /** Glides by `delta` from base(), kept within `max`. */
+        void by(int delta, int max) {
+            int to = Math.max(0, Math.min(max, base() + delta));
+            int from = across ? v.getScrollX() : v.getScrollY();
+            if (run != null) run.cancel();
+            run = null;
+            if (to == from) return;
+            target = to;
+            final android.animation.ValueAnimator an = android.animation.ValueAnimator.ofInt(from, to).setDuration(MS);
+            an.setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f));
+            an.addUpdateListener(x -> {
+                if (run != an) return;
+                moving = true;
+                int at = (Integer) x.getAnimatedValue();
+                if (across) v.scrollTo(at, v.getScrollY());
+                else v.scrollTo(v.getScrollX(), at);
+                moving = false;
+            });
+            an.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(android.animation.Animator x) {
+                    if (run == an) run = null;
+                }
+            });
+            run = an;
+            an.start();
+        }
+
+        /** Someone else set the scroll: the glide gives way. */
+        void otherScroll() {
+            if (moving || run == null) return;
+            android.animation.ValueAnimator an = run;
+            run = null;
+            an.cancel();
+        }
+    }
+
+    /** Glide's version of ScrollView's own sum: how far to move so `r` (in content coordinates) shows, from `at`. */
+    static int deltaToShow(int start, int end, int at, int size, int content, int fade) {
+        int screenStart = at, screenEnd = at + size, d = 0;
+        if (start > 0) screenStart += fade;
+        if (end < content) screenEnd -= fade;
+        if (end > screenEnd && start > screenStart) {
+            d = end - start > size ? start - screenStart : end - screenEnd;
+            d = Math.min(d, content - screenEnd);
+        } else if (start < screenStart && end < screenEnd) {
+            d = end - start > size ? -(screenEnd - end) : -(screenStart - start);
+            d = Math.max(d, -at);
+        }
+        return d;
+    }
+
     /** A plain up-and-down scroller whose Up and Down always reach the next thing, however long its page is. */
     static ScrollView scroller(Context c) {
         return new Scroller(c);
+    }
+
+    /** A scroller that glides to the selected thing (see Glide): Encore's page. */
+    static ScrollView glidingPage(Context c) {
+        Scroller s = new Scroller(c);
+        s.glide = new Glide(s, false);
+        return s;
     }
 
     /**
@@ -249,9 +340,61 @@ final class Kit {
      */
     static final class Strip extends HorizontalScrollView {
         private View only;               // while choosing: the one card Android's search may see
+        Glide glide;                     // set: the row glides to the selected card (glidingStrip)
 
         Strip(Context c) {
             super(c);
+        }
+
+        private int range() {
+            return getChildCount() == 0 ? 0 : Math.max(0, getChildAt(0).getWidth() - (getWidth() - getPaddingLeft() - getPaddingRight()));
+        }
+
+        private boolean glideTo(android.graphics.Rect r) {
+            int d = deltaToShow(r.left, r.right, glide.base(), getWidth(), getChildCount() == 0 ? 0 : getChildAt(0).getRight(),
+                    getHorizontalFadingEdgeLength());
+            if (d != 0) glide.by(d, range());
+            return d != 0;
+        }
+
+        @Override
+        public void requestChildFocus(View child, View focused) {
+            if (glide == null || focused == null || !isLaidOut()) {
+                super.requestChildFocus(child, focused);
+                return;
+            }
+            android.graphics.Rect r = new android.graphics.Rect();
+            focused.getDrawingRect(r);
+            offsetDescendantRectToMyCoords(focused, r);
+            settle = true;                  // Android's own jump to the card is left out: the glide does it
+            try {
+                super.requestChildFocus(child, focused);
+            } finally {
+                settle = false;
+            }
+            glideTo(r);
+        }
+
+        @Override
+        public boolean requestChildRectangleOnScreen(View child, android.graphics.Rect rect, boolean immediate) {
+            if (glide == null || immediate) return super.requestChildRectangleOnScreen(child, rect, immediate);
+            android.graphics.Rect r = new android.graphics.Rect(rect);
+            r.offset(child.getLeft() - child.getScrollX(), child.getTop() - child.getScrollY());
+            return glideTo(r);
+        }
+
+        private boolean settle;
+
+        @Override
+        protected int computeScrollDeltaToGetChildRectOnScreen(android.graphics.Rect rect) {
+            return settle ? 0 : super.computeScrollDeltaToGetChildRectOnScreen(rect);
+        }
+
+        @Override
+        public void scrollTo(int x, int y) {
+            // Not for a layout's own call with the place it already has: only a real move elsewhere stops the glide.
+            if (glide != null && (x != getScrollX() || y != getScrollY())) glide.otherScroll();
+            super.scrollTo(x, y);
         }
 
         /** The card a Left or Right press leads to from `focused`, or null when there is none (or the caller set one). */
@@ -279,9 +422,61 @@ final class Kit {
     /** The same for Up and Down on a long list (Settings' categories, a long page): see Strip. */
     static final class Scroller extends ScrollView {
         private View only;
+        Glide glide;                     // set: the page glides to the selected thing (glidingPage)
 
         Scroller(Context c) {
             super(c);
+        }
+
+        private int range() {
+            return getChildCount() == 0 ? 0 : Math.max(0, getChildAt(0).getHeight() - (getHeight() - getPaddingTop() - getPaddingBottom()));
+        }
+
+        private boolean glideTo(android.graphics.Rect r) {
+            int d = deltaToShow(r.top, r.bottom, glide.base(), getHeight(), getChildCount() == 0 ? 0 : getChildAt(0).getBottom(),
+                    getVerticalFadingEdgeLength());
+            if (d != 0) glide.by(d, range());
+            return d != 0;
+        }
+
+        @Override
+        public void requestChildFocus(View child, View focused) {
+            if (glide == null || focused == null || !isLaidOut()) {
+                super.requestChildFocus(child, focused);
+                return;
+            }
+            android.graphics.Rect r = new android.graphics.Rect();
+            focused.getDrawingRect(r);
+            offsetDescendantRectToMyCoords(focused, r);
+            settle = true;                  // Android's own jump to the thing is left out: the glide does it
+            try {
+                super.requestChildFocus(child, focused);
+            } finally {
+                settle = false;
+            }
+            glideTo(r);
+        }
+
+        @Override
+        public boolean requestChildRectangleOnScreen(View child, android.graphics.Rect rect, boolean immediate) {
+            if (glide == null || immediate) return super.requestChildRectangleOnScreen(child, rect, immediate);
+            android.graphics.Rect r = new android.graphics.Rect(rect);
+            r.offset(child.getLeft() - child.getScrollX(), child.getTop() - child.getScrollY());
+            return glideTo(r);
+        }
+
+        private boolean settle;
+
+        @Override
+        protected int computeScrollDeltaToGetChildRectOnScreen(android.graphics.Rect rect) {
+            return settle ? 0 : super.computeScrollDeltaToGetChildRectOnScreen(rect);
+        }
+
+        @Override
+        public void scrollTo(int x, int y) {
+            // Not for a layout's own call with the place it already has: only a real move elsewhere stops the glide.
+            if (glide != null && (x != getScrollX() || y != getScrollY())) glide.otherScroll();
+            super.scrollTo(x, y);
         }
 
         @Override

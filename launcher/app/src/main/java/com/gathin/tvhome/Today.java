@@ -515,7 +515,7 @@ final class Today {
         pinned.setOrientation(LinearLayout.VERTICAL);
         column.addView(pinned, new LinearLayout.LayoutParams(-1, -2));
 
-        scroll = new ScrollView(a);
+        scroll = Kit.glidingPage(a);           // follows the selector in one smooth glide, a held key steadily
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFocusable(false);
         // The pictures are cut off at the top of the scrolling area, just under the header (and a See all page's
@@ -752,10 +752,22 @@ final class Today {
         update(a, true);
     }
 
+    /** False from a direction key until the next frame (see onKey). */
+    private boolean moveDrawn = true;
+    private final android.view.Choreographer.FrameCallback moveFrame = t -> moveDrawn = true;
+
     /** Every key while the page is open. */
     boolean onKey(KeyEvent e) {
         if (quick != null) return quickKey(e);
         if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+        // A held direction key: a repeat that comes before the last move has been drawn is let go, so the selector
+        // moves steadily, one step a frame at most, instead of running ahead of the page and catching up in bursts.
+        int k = e.getKeyCode();
+        if (k == KeyEvent.KEYCODE_DPAD_DOWN || k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            if (e.getRepeatCount() > 0 && !moveDrawn) return true;
+            moveDrawn = false;
+            android.view.Choreographer.getInstance().postFrameCallback(moveFrame);
+        }
         keyForWarm();
         // A key pressed: from now on only the viewer moves the selector. A place kept for the next drawing (from
         // Back, or from opening the page again) is dropped, so no later drawing can send the selector there.
@@ -2139,7 +2151,8 @@ final class Today {
         t.addOnLayoutChangeListener((v, x0, y0, x1, y1, ox0, oy0, ox1, oy1) -> roll.run());
         card.setOnFocusChangeListener((v, f) -> {
             rim.setVisibility(f ? View.VISIBLE : View.INVISIBLE);
-            card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).start();
+            // On a layer while it grows: the picture and its name are drawn once, not again on every frame.
+            card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).withLayer().start();
             t.setTextColor(f ? 0xFFFFFFFF : quiet[0]);
             mk.setTextColor(f ? 0xFFFFFFFF : quiet[0]);
             if (f) warmSoon(card, item);
@@ -2244,7 +2257,8 @@ final class Today {
         card.setOnFocusChangeListener((v, f) -> {
             g.setColor(f ? 0xFFFFFFFF : 0x1FFFFFFF);
             box.setTextColor(f ? 0xFF16161C : 0xE6FFFFFF);
-            card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).start();
+            // On a layer while it grows: the picture and its name are drawn once, not again on every frame.
+            card.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f).setDuration(Ui.FOCUS_MS).withLayer().start();
             if (f) keepInView(card, about);
             aboutFollows(card, about, f);
             if (f) {
@@ -3197,7 +3211,7 @@ final class Today {
             });
         }
         if (t == null || t.isEmpty() || liked < 3) return;
-        HorizontalScrollView hs = Kit.strip(a);
+        HorizontalScrollView hs = Kit.glidingStrip(a);
         LinearLayout row = new LinearLayout(a);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(px(2), px(14), px(20), px(4));
@@ -3742,7 +3756,7 @@ final class Today {
 
     /** A row that scrolls sideways inside the page; returns the row to put things in. */
     private LinearLayout sideways() {
-        android.widget.HorizontalScrollView hs = Kit.strip(a);
+        android.widget.HorizontalScrollView hs = Kit.glidingStrip(a);
         LinearLayout row = new LinearLayout(a);
         row.setClipChildren(false);
         row.setClipToPadding(false);
@@ -5279,7 +5293,7 @@ final class Today {
         final TextView keys = text("", 11, 0x99FFFFFF);
         headRow.addView(keys);
         body.addView(headRow);
-        HorizontalScrollView hs = Kit.strip(a);
+        HorizontalScrollView hs = Kit.glidingStrip(a);
         LinearLayout row = new LinearLayout(a);
         row.setClipChildren(false);
         row.setPadding(px(2), px(2), px(20), px(6));
