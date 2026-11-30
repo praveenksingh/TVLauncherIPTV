@@ -126,6 +126,7 @@ final class SearchOverlay {
         };
         top.setBackground(field.apply(true));
         box.setOnFocusChangeListener((v, f) -> top.setBackground(field.apply(f)));
+        top.addView(phoneChip(), new LinearLayout.LayoutParams(-2, px(34)));
         LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-1, -2);
         tl.setMargins(px(4), px(4), px(4), px(6));
         pane.addView(top, tl);
@@ -197,6 +198,33 @@ final class SearchOverlay {
                 if (imm != null) imm.showSoftInput(box, 0);
             }, 260);
         }
+    }
+
+    /**
+     * "Type on phone" at the right end of the box (Right from the end of the words reaches it): a phone on the same
+     * Wi-Fi types the words, they land in the box and search as if typed here.
+     */
+    private TextView phoneChip() {
+        final TextView chip = text("Type on phone", 12, 0xD9FFFFFF);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(px(12), 0, px(12), 0);
+        chip.setFocusable(true);
+        chip.setClickable(true);
+        final java.util.function.Function<Boolean, Drawable> look = on -> {
+            GradientDrawable g = new GradientDrawable();
+            g.setCornerRadius(px(17));
+            g.setColor(on ? 0xF2FFFFFF : 0x1FFFFFFF);
+            return g;
+        };
+        chip.setBackground(look.apply(false));
+        chip.setOnFocusChangeListener((v, f) -> {
+            chip.setBackground(look.apply(f));
+            chip.setTextColor(f ? 0xFF16161C : 0xD9FFFFFF);
+        });
+        final EditText into = box;
+        chip.setOnClickListener(v -> PhoneType.open(a, onlyNext ? "Search Encore" : "Search films and series",
+                new PhoneType.Box[]{new PhoneType.Box(into, "Search for", PhoneType.TEXT)}, null));
+        return chip;
     }
 
     void close() {

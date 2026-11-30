@@ -1541,7 +1541,11 @@ final class Sheet {
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, px(42));
         sl.topMargin = px(10);
         rows.addView(box, sl);
-        blurb("Type, or hold the microphone button on the remote and say it. Press Next on the keyboard when done.");
+        // A long code is quicker from a phone: its words land in the box and go on as if Next was pressed.
+        option(rows, "Type on phone", false, Ui.CYAN, () -> PhoneType.open(a, heading,
+                new PhoneType.Box[]{new PhoneType.Box(box, hint, PhoneType.TEXT)}, null));
+        blurb("Type, or hold the microphone button on the remote and say it. Press Next on the keyboard when done. "
+                + "Or press Back, then Down to Type on phone.");
         focus(box);
         // The keyboard comes up by itself, so the remote's microphone button can dictate straight away
         // (Fire TV's keyboard takes speech while a text box is being edited).
@@ -1628,6 +1632,8 @@ final class Sheet {
         });
         option(rows, go, false, Ui.GREEN, submit);
         option(rows, "Cancel", false, Ui.GREEN, leave);
+        option(rows, "Type on phone", false, Ui.GREEN, () -> PhoneType.open(a, heading,
+                new PhoneType.Box[]{PhoneType.Box.of(box, "Their name")}, null));
         places.remove(pageKey());                     // always opens on the box, even after leaving from a button
         focus(box);
         // The keyboard comes up by itself, so the remote's microphone button can dictate straight away. Not when
@@ -1695,6 +1701,8 @@ final class Sheet {
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, px(42));
         sl.topMargin = px(7);
         rows.addView(search, sl);
+        option(rows, "Type on phone", false, Ui.CYAN, () -> PhoneType.open(a, "Weather place",
+                new PhoneType.Box[]{new PhoneType.Box(search, "City", PhoneType.TEXT)}, null));
         if (results != null) {
             label(rows, results.isEmpty() ? "NO PLACES FOUND" : "RESULTS");
             for (Weather.Place pl : results) {

@@ -753,7 +753,8 @@ public class IptvActivity extends Activity {
             // tabs (Back draws the tab afresh).
             // Signed out meanwhile: the sign-in screen is left as it is (what was typed in it stays), and nothing is said.
             if (!Xtream.signedIn(IptvActivity.this)) again = done = false;
-            if (again && stack.isEmpty() && current != null && !(root.findFocus() instanceof EditText)) redrawDue = true;
+            // Nor while a phone is typing into the Search tab (Type on phone): the words would land in a box that is gone.
+            if (again && stack.isEmpty() && current != null && !(root.findFocus() instanceof EditText) && !PhoneType.showing()) redrawDue = true;
             // A drop-down only puts it off until it closes. Behind the player nothing is drawn: coming back does it.
             if (redrawDue && inFront && stack.isEmpty() && current != null && menuView == null && !(root.findFocus() instanceof EditText)) {
                 rebuild();
@@ -1913,14 +1914,16 @@ public class IptvActivity extends Activity {
         col.addView(say);
         final EditText key = field(OpenSubs.ready(this) ? "Your key is saved (type a new one to change it)" : "API key", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         key.setTag("first");
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(520), px(48));
+        // The box, and beside it Type on phone: the key is long, and a phone can paste it.
+        LinearLayout keyRow = new LinearLayout(this);
+        keyRow.setGravity(Gravity.CENTER_VERTICAL);
+        keyRow.setClipChildren(false);
+        keyRow.addView(key, new LinearLayout.LayoutParams(px(520), px(48)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.bottomMargin = px(10);
-        col.addView(key, lp);
+        col.addView(keyRow, lp);
         final TextView state = text(OpenSubs.ready(this) ? OpenSubs.leftWords(this) : "", 13, 0xD9FFFFFF);
-        LinearLayout acts = new LinearLayout(this);
-        acts.setClipChildren(false);
-        acts.setPadding(0, px(10), 0, px(14));
-        acts.addView(button("Save and check", () -> {
+        final Runnable save = () -> {
             String k = key.getText().toString().trim();
             if (k.isEmpty() && !OpenSubs.ready(this)) {
                 state.setText("Type the API key first.");
@@ -1934,7 +1937,15 @@ public class IptvActivity extends Activity {
                 final String said = OpenSubs.check(this);
                 main.post(() -> state.setText(said));
             });
-        }));
+        };
+        TextView phone = button("Type on phone", () -> PhoneType.open(this, "OpenSubtitles API key",
+                new PhoneType.Box[]{new PhoneType.Box(key, "API key", PhoneType.SECRET)}, save));
+        ((LinearLayout.LayoutParams) phone.getLayoutParams()).setMarginStart(px(12));
+        keyRow.addView(phone);
+        LinearLayout acts = new LinearLayout(this);
+        acts.setClipChildren(false);
+        acts.setPadding(0, px(10), 0, px(14));
+        acts.addView(button("Save and check", save));
         acts.addView(button("Remove my key", () -> {
             OpenSubs.forget(this);
             key.setHint("API key");
@@ -1942,7 +1953,8 @@ public class IptvActivity extends Activity {
         }));
         col.addView(acts);
         col.addView(state);
-        TextView tip = text("Typing is quicker with the Fire TV app on a phone: its keyboard appears when a box here is selected, and it can paste.", 12, 0x99FFFFFF);
+        TextView tip = text("Long key? Type on phone shows a code: scan it with a phone on the same Wi-Fi, paste the key there and press Send. "
+                + "The key is saved and checked straight away.", 12, 0x99FFFFFF);
         tip.setPadding(0, px(18), px(300), 0);
         col.addView(tip);
     }
@@ -1967,7 +1979,7 @@ public class IptvActivity extends Activity {
         LinearLayout acts = new LinearLayout(this);
         acts.setClipChildren(false);
         acts.setPadding(0, px(10), 0, px(14));
-        acts.addView(button("Sign in", () -> {
+        final Runnable signIn = () -> {
             problem.setTextColor(0xD9FFFFFF);
             problem.setText("Checking with your provider…");
             final String s = server.getText().toString(), u = user.getText().toString(), p = pass.getText().toString();
@@ -1986,14 +1998,33 @@ public class IptvActivity extends Activity {
                     fetchIfDue();
                 });
             });
-        }));
+        };
+        acts.addView(button("Sign in", signIn));
+        // All three boxes on the phone at once; Send there signs in here.
+        acts.addView(button("Type on phone", () -> PhoneType.open(this, "Sign in to IPTV", new PhoneType.Box[]{
+                PhoneType.Box.of(server, "Server address"), PhoneType.Box.of(user, "Username"), PhoneType.Box.of(pass, "Password")}, signIn)));
         // A TV in the same home that is already set up can hand everything over: nothing to type here.
         acts.addView(button("Receive from another TV", () -> go(this::receiveSetup)));
         col.addView(acts);
         col.addView(problem);
-        TextView tip = text("Typing is quicker with the Fire TV app on a phone: its keyboard appears when a box here is selected, and it can paste.", 12, 0x99FFFFFF);
+        TextView tip = text("Typing is quicker on a phone: Type on phone shows a code to scan with a phone on the same Wi-Fi, and Send there signs in here.", 12, 0x99FFFFFF);
         tip.setPadding(0, px(18), px(300), 0);
         col.addView(tip);
+    }
+
+    /**
+     * `box` (`width` wide) with a Type on phone button beside it (Right from the box reaches it). The phone's words
+     * land in the box, then its keyboard's action runs (Search), as if typed here.
+     */
+    private LinearLayout phoneRow(EditText box, int width, String title, String label) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setClipChildren(false);
+        row.addView(box, new LinearLayout.LayoutParams(width, px(48)));
+        TextView phone = button("Type on phone", () -> PhoneType.open(this, title, new PhoneType.Box[]{new PhoneType.Box(box, label, PhoneType.TEXT)}, null));
+        ((LinearLayout.LayoutParams) phone.getLayoutParams()).setMarginStart(px(12));
+        row.addView(phone);
+        return row;
     }
 
     private EditText field(String hint, int type) {
@@ -3002,9 +3033,9 @@ public class IptvActivity extends Activity {
         LinearLayout col = page("Add a team", "Type a team, then pick it   \u00B7   Back: done");
         final LinearLayout body = scrolling(col, 14);
         final EditText box = field("Team or city, for example Knicks, Arsenal, Gonzaga", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(px(640), -2);
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-2, -2);
         bl.bottomMargin = px(14);
-        body.addView(box, bl);
+        body.addView(phoneRow(box, px(640), "Add a team", "Team or city"), bl);
         box.setTag("first");
         final LinearLayout found = new LinearLayout(this);
         found.setOrientation(LinearLayout.VERTICAL);
@@ -4927,9 +4958,9 @@ public class IptvActivity extends Activity {
         box.setText(all ? lastSearch : sectionSearch[only]);
         box.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         box.setTag("first");
-        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(px(560), px(48));
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-2, -2);
         bl.setMargins(px(leftDp), px(all ? 4 : 18), 0, 0);
-        col.addView(box, bl);
+        col.addView(phoneRow(box, px(560), "Search", "Search for"), bl);
         final TextView tip = text("Press OK to type, or hold the microphone button on the remote and say it.", 12, 0x99FFFFFF);
         tip.setPadding(px(leftDp + 2), px(10), 0, px(4));
         col.addView(tip);
