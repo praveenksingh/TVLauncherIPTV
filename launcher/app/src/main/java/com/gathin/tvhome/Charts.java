@@ -114,6 +114,15 @@ final class Charts {
             {"g_fnt", "Fantasy", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"fnt\"]}", "0", ""},
             {"g_ani", "Animation", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"ani\"]}", "0", ""},
             {"g_fml", "Family", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"fml\"]}", "0", ""},
+            // The rest of the source's genres, so every one has a list (off until switched on; the Genres shelf
+            // opens any of them). Its "Made in Europe" is called European here, as in the recommendations line.
+            {"g_hst", "History", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"hst\"]}", "0", ""},
+            {"g_msc", "Music", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"msc\"]}", "0", ""},
+            {"g_rly", "Reality", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"rly\"]}", "0", ""},
+            {"g_spt", "Sport", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"spt\"]}", "0", ""},
+            {"g_war", "War", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"war\"]}", "0", ""},
+            {"g_wsn", "Western", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"wsn\"]}", "0", ""},
+            {"g_eur", "European", "genre", "Made in Europe", "sortBy: POPULAR, filter: {%P genres: [\"eur\"]}", "0", ""},
     };
     static {
         CATS = BASE;
@@ -141,6 +150,18 @@ final class Charts {
                     "sortBy: POPULAR, filter: {%P genres: [" + gs + "], ageCertifications: [\"G\", \"PG\", \"TV-G\", \"TV-PG\", \"TV-Y7\"]}", "1", ""});
         }
         CATS = rows.toArray(new String[0][]);
+    }
+
+    /**
+     * The Genres shelf: every genre list in `cats` (switched on or not), by name, as indexes into `cats`. A
+     * child's profile gets none: genre lists are not rated for children.
+     */
+    static List<Integer> genreShelf(String[][] cats, boolean kid) {
+        List<Integer> out = new ArrayList<>();
+        if (kid) return out;
+        for (int i = 0; i < cats.length; i++) if ("genre".equals(cats[i][2])) out.add(i);
+        java.util.Collections.sort(out, (x, y) -> cats[x][1].compareTo(cats[y][1]));
+        return out;
     }
 
     /** Mood buttons: {name, list arguments}. Each press gives five picks drawn from the forty most popular. */
@@ -857,11 +878,7 @@ final class Charts {
         out.put(PICKS, picks);
         // The line over the picks says only what is true of them: the genres asked for, and who followed is in them.
         List<String> names = new ArrayList<>(), follow = new ArrayList<>();
-        for (String g : genres) {
-            String name = g;
-            for (String[] known : GENRES) if (known[0].equals(g)) name = known[1];
-            names.add(name);
-        }
+        for (String g : genres) names.add(genreName(g) == null ? g : genreName(g));
         for (String[] t : picks) {
             List<String> w = why.get(t[3]);
             if (w != null) for (String n : w) if (!follow.contains(n)) follow.add(n);

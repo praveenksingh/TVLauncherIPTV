@@ -1079,13 +1079,17 @@ final class Today {
                         if (rest != null && rest.isEmpty()) continue;          // nothing left to show: not drawn (see above)
                         blocks.add(new Object[]{cat, i, rest});
                     }
-                    if (blocks.isEmpty()) continue;
+                    // Genres also open with a shelf of every genre, so the ones without a list here are a press away.
+                    final List<Integer> shelf = "genre".equals(group) && c == Charts.mainCountry(p)
+                            ? Charts.genreShelf(Charts.CATS, Charts.kid) : new ArrayList<Integer>();
+                    if (blocks.isEmpty() && shelf.isEmpty()) continue;
                     any = true;
                     String groupHead = "kid".equals(group) ? "FOR " + Profiles.current(a)[1].toUpperCase(Locale.US)
                             : "smart".equals(group) ? "SMART PICKS" : "GENRES";
                     addJump(jumps, "kid".equals(group) ? "For " + Profiles.current(a)[1] : "smart".equals(group) ? "Smart picks" : "Genres", groupHead);
                     sections.add(() -> heading("kid".equals(group) ? "FOR " + Profiles.current(a)[1].toUpperCase(Locale.US)
                             : "smart".equals(group) ? "SMART PICKS" : "GENRES", Charts.COUNTRIES[c], null));
+                    if (!shelf.isEmpty()) sections.add(() -> genreShelf(c, shelf));
                     // Two blocks to a section, so each step of the build stays small.
                     for (int i = 0; i < blocks.size(); i += 2) {
                         final List<Object[]> pair = blocks.subList(i, Math.min(i + 2, blocks.size()));
@@ -1256,6 +1260,23 @@ final class Today {
         for (int i = 0; i < barPills.size(); i++) ((View) barPills.get(i)[0]).setAlpha(i == at ? 1f : 0.6f);
     }
 
+    /** A list's heading row (its See all): {country, list}. A mood tile and a genre pill are content, not headings. */
+    static boolean seeAllRow(Object tag) {
+        return tag instanceof int[] && ((int[]) tag).length == 2 && ((int[]) tag)[0] != -3;
+    }
+
+    /** What a genre pill's tag ends with, so it is told apart from the same list's See all (Back finds the pill). */
+    static final int SHELF = 1;
+
+    /**
+     * One row of capsules, every genre by name: OK opens that genre's full list, as its See all would, whether
+     * or not the viewer has its list on the page. Nothing is fetched until one is pressed.
+     */
+    private void genreShelf(int c, List<Integer> shelf) {
+        LinearLayout row = sideways();
+        for (int i : shelf) row.addView(capsule(Charts.CATS[i][1], 13, 0xFFFFFFFF, 0f, 16, 8, 20, new int[]{c, i, SHELF}, false));
+    }
+
     /** A larger selectable tile: a name and, when given, a quiet second line. `tag` says what OK does. */
     private View tile(String name, String sub, Object tag) {
         final LinearLayout c = new LinearLayout(a);
@@ -1421,7 +1442,7 @@ final class Today {
                 View top = v;
                 while (top != null && top.getParent() != body) top = top.getParent() instanceof View ? (View) top.getParent() : null;
                 // The first title under the heading (not the heading's own See all, which sits inside it).
-                boolean list = v.getTag() instanceof int[] && ((int[]) v.getTag())[0] != -3;     // a mood tile is content
+                boolean list = seeAllRow(v.getTag());
                 if (top != null && body.indexOfChild(top) > at && !list) {
                     first = v;
                     break;
