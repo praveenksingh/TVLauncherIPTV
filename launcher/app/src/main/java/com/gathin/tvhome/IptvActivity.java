@@ -1190,7 +1190,7 @@ public class IptvActivity extends Activity {
         for (java.util.Map.Entry<TextView, Xtream.Item> e : rowNames.entrySet()) {
             if (e.getValue() == null || !e.getValue().id.equals(x.id) || !e.getKey().isAttachedToWindow()) continue;
             boolean dead = IptvStore.dead(this, x.id);
-            e.getKey().setText(x.name + (IptvStore.favourite(this, x.key()) ? "   ♥" : "") + (dead ? "   \u00B7  not working today" : ""));
+            e.getKey().setText(x.name + (IptvStore.favourite(this, x.key()) ? "   \u2605" : "") + (dead ? "   \u00B7  not working today" : ""));
             e.getKey().setAlpha(dead ? 0.5f : 1f);
         }
     }
@@ -3545,7 +3545,7 @@ public class IptvActivity extends Activity {
 
     /** One row or card in a list, with the parts a binder fills in. */
     private static final class Cell extends RecyclerView.ViewHolder {
-        TextView name, sub, number, blank, score;
+        TextView name, sub, number, blank, score, marks;
         ImageView picture;
         View frame;
 
@@ -3886,7 +3886,7 @@ public class IptvActivity extends Activity {
                 } else {
                     // A channel whose preview failed today says so, quietly, so it can be skipped.
                     boolean dead = IptvStore.dead(IptvActivity.this, x.id);
-                    h.name.setText(x.name + (IptvStore.favourite(IptvActivity.this, x.key()) ? "   ♥" : "") + (dead ? "   \u00B7  not working today" : ""));
+                    h.name.setText(x.name + (IptvStore.favourite(IptvActivity.this, x.key()) ? "   \u2605" : "") + (dead ? "   \u00B7  not working today" : ""));
                     h.name.setAlpha(dead ? 0.5f : 1f);
                     rowNames.put(h.name, x);
                     h.number.setText(String.valueOf(x.num));
@@ -4309,8 +4309,17 @@ public class IptvActivity extends Activity {
         final TextView n = text("", 13, 0xD9FFFFFF);
         n.setSingleLine(true);
         n.setEllipsize(TextUtils.TruncateAt.END);
-        n.setPadding(px(2), px(8), px(2), 0);
-        card.addView(n);
+        // The name and its marks (favourite, watched, liked, on the watchlist) side by side, as on Encore's
+        // posters: a long name is cut short, never the marks. The line is as wide as its words, so the name only
+        // gives way (its weight) when both do not fit.
+        final TextView mk = text("", 13, 0xD9FFFFFF);
+        mk.setSingleLine(true);
+        LinearLayout nameLine = new LinearLayout(this);
+        nameLine.setGravity(Gravity.CENTER_VERTICAL);
+        nameLine.setPadding(px(2), px(8), px(2), 0);
+        nameLine.addView(n, new LinearLayout.LayoutParams(-2, -2, 1f));
+        nameLine.addView(mk, new LinearLayout.LayoutParams(-2, -2));
+        card.addView(nameLine, new LinearLayout.LayoutParams(-2, -2));
         final TextView s = text("", 11, 0x99FFFFFF);
         s.setSingleLine(true);
         s.setEllipsize(TextUtils.TruncateAt.END);
@@ -4319,6 +4328,7 @@ public class IptvActivity extends Activity {
         card.setPadding(px(5), px(5), px(5), px(4));
         final Cell c = new Cell(card);
         c.name = n;
+        c.marks = mk;
         c.sub = s;
         c.picture = pic;
         c.blank = blank;
@@ -4340,6 +4350,7 @@ public class IptvActivity extends Activity {
             // Selected: the poster comes forward on a pool of light in its own colour, with a bright edge.
             edge.setAlpha(f ? 255 : 0);
             n.setTextColor(f ? 0xFFFFFFFF : 0xD9FFFFFF);
+            mk.setTextColor(f ? 0xFFFFFFFF : 0xD9FFFFFF);
             card.animate().scaleX(f ? 1.07f : 1f).scaleY(f ? 1.07f : 1f).setDuration(Ui.FOCUS_MS).start();
             card.setElevation(f ? px(12) : 0);
             if (!f) {
@@ -4705,7 +4716,7 @@ public class IptvActivity extends Activity {
             else if (row == IptvStore.Q_FAV) {
                 notice(IptvStore.favouriteNotice(IptvStore.toggleFavourite(this, x.key())));
                 if (after != null) after.run();
-            } else quickMark(x, known, row, IptvStore.alreadyOn(flags, row));
+            } else quickMark(x, known, row, IptvStore.alreadyOn(flags, row), after);
         });
     }
 
@@ -4713,9 +4724,9 @@ public class IptvActivity extends Activity {
      * Switches one of Encore's marks on `x` from the quick menu. A title not known by its exact year is first found
      * in Watch Next's source (the network; a moment). `offeredOn`: the row said the mark was on ("Remove …").
      */
-    private void quickMark(final Xtream.Item x, String[] known, final int flag, final boolean offeredOn) {
+    private void quickMark(final Xtream.Item x, String[] known, final int flag, final boolean offeredOn, final Runnable after) {
         if (known != null) {
-            markTitle(x, known, flag, Charts.knownInfo(known[3]));
+            markTitle(x, known, flag, Charts.knownInfo(known[3]), after);
             return;
         }
         final int mine = gen;
@@ -4744,7 +4755,7 @@ public class IptvActivity extends Activity {
                 if (m == null) notice(offline ? "Could not reach Encore's catalogue. Try again in a moment." : "This title was not found in Encore's catalogue");
                 else if (!quickSwitches(offeredOn, Library.flags(Profiles.prefs(this), m[3]), flag))
                     notice(IptvStore.markNotice(flag, 0, Library.flags(Profiles.prefs(this), m[3]), false));   // already as the row asked: say so
-                else markTitle(x, m, flag, i);
+                else markTitle(x, m, flag, i, after);
             });
         });
     }
@@ -4760,7 +4771,7 @@ public class IptvActivity extends Activity {
      * Switches mark `flag` on Watch Next's entry `m` for `x` and says what it did; watched leaves Continue Watching.
      * `details` (null when not known) are kept with the mark, as a title page keeps them.
      */
-    private void markTitle(Xtream.Item x, String[] m, int flag, Charts.Info details) {
+    private void markTitle(Xtream.Item x, String[] m, int flag, Charts.Info details, Runnable then) {
         SharedPreferences p = Profiles.prefs(this);
         int before = Library.flags(p, m[3]);
         Library.toggle(p, m, details == null ? "" : details.genreCodes, flag, peopleOf(details), details == null ? 0 : details.minutes);
@@ -4768,10 +4779,12 @@ public class IptvActivity extends Activity {
         boolean left = flag == Library.WATCHED && (after & Library.WATCHED) != 0 && IptvStore.forgetTitle(this, x.key());
         notice(IptvStore.markNotice(flag, before, after, left));
         afterMark(p);
+        if (then != null) then.run();             // the poster's marks, in place
     }
 
     /** After a mark here: any badge it earned is told on this screen, and Encore's You count is asked again. */
     private void afterMark(SharedPreferences p) {
+        markIndex = null;                      // the posters' marks are read afresh
         Yours.markedElsewhere();
         if (Extras.on(p, "x_badges")) Yours.tellNewBadges(this, p, this::notice);
     }
@@ -4796,9 +4809,72 @@ public class IptvActivity extends Activity {
         });
     }
 
+    /** Encore's marks on the viewer's own titles by name and year, made once per screen (see marksOf). */
+    private java.util.Map<String, Integer> markIndex;
+    private int markIndexGen = -1;
+
+    /** Encore's marks (Library flags) on `x`: its own entry of the same name and year, as ownEntry finds it. */
+    private int marksOf(Xtream.Item x) {
+        if (markIndex == null || markIndexGen != gen) {
+            List<String[]> mine = new ArrayList<>();
+            for (org.json.JSONArray t : Library.raw(Profiles.prefs(this))) {
+                mine.add(new String[]{t.optString(0), t.optString(1), t.optString(2), t.optString(3), String.valueOf(t.optInt(6))});
+            }
+            markIndex = markIndex(mine);
+            markIndexGen = gen;
+        }
+        return marksFrom(markIndex, x);
+    }
+
+    /** The key a title is filed under in the mark index: film or series, its plain name, its year. */
+    private static String markKey(boolean series, String name, String year) {
+        String plain = Xtream.plain(name);
+        return plain.isEmpty() || year.isEmpty() ? null : (series ? "s|" : "f|") + plain + "|" + year;
+    }
+
+    /** `mine` ({title, year, tomato, id, flags}) by markKey, the titles that carry a mark only. */
+    static java.util.Map<String, Integer> markIndex(List<String[]> mine) {
+        java.util.Map<String, Integer> out = new java.util.HashMap<>();
+        for (String[] t : mine) {
+            int flags;
+            try {
+                flags = Integer.parseInt(t[4]);
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            String k = markKey(t[3].startsWith("ts"), t[0], t[1]);
+            if (flags != 0 && k != null && !out.containsKey(k)) out.put(k, flags);
+        }
+        return out;
+    }
+
+    /** The marks of `x` in `index`: by its name, else its name without a language at its end ("Satya Hindi"). */
+    static int marksFrom(java.util.Map<String, Integer> index, Xtream.Item x) {
+        if (x.kind == Xtream.LIVE) return 0;
+        boolean series = x.kind == Xtream.SERIES;
+        String k = markKey(series, x.clean, x.year);
+        Integer f = k == null ? null : index.get(k);
+        String shorter = f == null ? withoutLanguage(x.clean) : null;
+        if (shorter != null) {
+            k = markKey(series, shorter, x.year);
+            f = k == null ? null : index.get(k);
+        }
+        return f == null ? 0 : f;
+    }
+
+    /** What follows a poster's name: a star for a favourite (a heart is Encore's Liked), then Encore's marks. */
+    static String posterMarks(boolean favourite, int flags) {
+        return (favourite ? "  \u2605" : "") + Today.marksOf(flags);
+    }
+
     private void bindPoster(final Cell h, final Xtream.Item x) {
-        quickOnMenu(h.itemView, x, null, () -> h.name.setText(x.clean + (IptvStore.favourite(this, x.key()) ? "  ♥" : "")));
-        h.name.setText(x.clean + (IptvStore.favourite(this, x.key()) ? "  ♥" : ""));
+        // A change from the quick menu (favourite, or one of Encore's marks) shows on this poster at once.
+        final Runnable marks = () -> {
+            if (h.marks != null) h.marks.setText(posterMarks(IptvStore.favourite(this, x.key()), marksOf(x)));
+        };
+        quickOnMenu(h.itemView, x, null, marks);
+        h.name.setText(x.clean);
+        marks.run();
         // Under the name: the year, then either how many versions there are or what this one is.
         String what = x.versions > 1 ? x.versions + " versions" : Xtream.notes(x.name);
         h.sub.setText(x.year + (what.isEmpty() ? "" : (x.year.isEmpty() ? "" : "   ·   ") + what));
@@ -6678,7 +6754,7 @@ public class IptvActivity extends Activity {
 
     /** A button's words without the marks that come and go in front of them. */
     private static String label(CharSequence s) {
-        return s.toString().replaceAll("^[✓♥♡•]\\s+", "").split("   ·")[0];
+        return s.toString().replaceAll("^[✓♥♡•]\\s+", "").split("   ·")[0].replaceAll("\\s+\u2605$", "");
     }
 
     private static ScrollView findScroll(View v) {
