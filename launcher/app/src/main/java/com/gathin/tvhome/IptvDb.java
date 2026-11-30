@@ -565,6 +565,105 @@ final class IptvDb extends SQLiteOpenHelper {
         return out;
     }
 
+    /** The genres the provider gives one title ("" for most films, which come without). */
+    String genreOf(Xtream.Item x) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT genre FROM item WHERE _id=" + x.row, null)) {
+            return c.moveToFirst() && !c.isNull(0) ? c.getString(0) : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /**
+     * Titles that may be like `x`, for More Like This to rank (IptvStore.mostLike): those in its category, those
+     * whose name starts as its series' name `base` does, and those whose provider or looked-up genres share one
+     * of `words`. A few hundred at most, each with the genres known for it; never cinema copies, hidden
+     * categories or languages left out (`languages`, as Xtream.languageFilter). Run off the main thread.
+     */
+    List<IptvStore.Like> likeCandidates(Xtream.Item x, java.util.Set<String> words, String base, String languages, List<String> hidden) {
+        List<IptvStore.Like> out = new ArrayList<>();
+        List<String> args = new ArrayList<>();
+        StringBuilder where = new StringBuilder("item.kind=" + x.kind + " AND q<>-1");
+        if (!languages.isEmpty()) where.append(" AND ").append(languages);
+        if (hidden != null && !hidden.isEmpty()) {
+            where.append(" AND cat NOT IN (");
+            for (int i = 0; i < hidden.size(); i++) {
+                where.append(i > 0 ? ",?" : "?");
+                args.add(hidden.get(i));
+            }
+            where.append(")");
+        }
+        String pick = "SELECT " + COLS + ", item.genre, m.genres, m.imdb FROM item" + SCORES + " WHERE " + where;
+        // Its own category, best rated first (the category's index serves it).
+        List<String> a = new ArrayList<>(args);
+        a.add(x.cat == null ? "" : x.cat);
+        likeRows(pick + " AND cat=? ORDER BY rating DESC LIMIT 120", a, out);
+        // Its series of films by name: "Iron Man" finds "Iron Man 2" (a range on the name, which its index serves).
+        if (base.length() >= 2) {
+            a = new ArrayList<>(args);
+            a.add(base);
+            a.add(base + "￿");
+            likeRows(pick + " AND plain>=? AND plain<? LIMIT 30", a, out);
+        }
+        if (words.isEmpty()) return out;
+        StringBuilder any = new StringBuilder();
+        List<String> like = new ArrayList<>();
+        for (String w : words) {
+            any.append(any.length() > 0 ? " + " : "").append("(%1$s LIKE ?)");
+            like.add(w.equals("sci-fi") ? "%sci%" : "%" + w + "%");
+        }
+        // Series carry the provider's own genres: few enough to read through.
+        if (x.kind == Xtream.SERIES) {
+            a = new ArrayList<>(args);
+            a.addAll(like);
+            likeRows(pick + " AND item.genre<>'' AND (" + String.format(any.toString(), "item.genre") + ")>0 LIMIT 200", a, out);
+        }
+        // The genres looked up for the library's titles: those sharing the most of them, best scored first.
+        List<String[]> keys = new ArrayList<>();
+        List<String> ka = new ArrayList<>(like);
+        ka.add(0, x.kind + "|");
+        ka.add(1, x.kind + "}");
+        ka.addAll(like);
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT key, genres, imdb FROM meta WHERE key>=? AND key<? AND genres<>'' AND ("
+                + String.format(any.toString(), "genres") + ")>0 ORDER BY (" + String.format(any.toString(), "genres") + ") DESC,"
+                + " CAST(NULLIF(imdb,'') AS REAL) DESC LIMIT 120", ka.toArray(new String[0]))) {
+            while (c.moveToNext()) keys.add(new String[]{c.getString(0), c.getString(1), c.getString(2)});
+        } catch (Exception ignored) {
+        }
+        for (String[] k : keys) {
+            String[] part = k[0].split("\\|", -1);               // kind | plain | year
+            if (part.length != 3) continue;
+            a = new ArrayList<>(args);
+            a.add(part[1]);
+            a.add(part[2].isEmpty() ? "0" : part[2]);
+            likeRows("SELECT " + COLS + ", item.genre, ?, ? FROM item WHERE " + where + " AND plain=? AND year=? LIMIT 1",
+                    withFront(k[1], k[2], a), out);
+        }
+        return out;
+    }
+
+    /** `one` and `two` ahead of `rest`: arguments for a statement whose first two placeholders come before the rest. */
+    private static List<String> withFront(String one, String two, List<String> rest) {
+        List<String> out = new ArrayList<>();
+        out.add(one);
+        out.add(two);
+        out.addAll(rest);
+        return out;
+    }
+
+    /** Reads candidates of likeCandidates: the item's columns, then its provider genres, looked-up genres and IMDb score. */
+    private void likeRows(String sql, List<String> args, List<IptvStore.Like> out) {
+        try (Cursor c = getReadableDatabase().rawQuery(sql, args.toArray(new String[0]))) {
+            while (c.moveToNext()) {
+                Xtream.Item x = item(c);
+                String own = c.isNull(16) ? "" : c.getString(16), looked = c.isNull(17) ? "" : c.getString(17);
+                double imdb = real(c.isNull(18) ? "" : c.getString(18));
+                out.add(new IptvStore.Like(x, own + (own.isEmpty() || looked.isEmpty() ? "" : ",") + looked, imdb > 0 ? (float) imdb : x.rating));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     // ---- what Watch Next's source says about a title: scores and artwork, looked up once and kept ------------
 
     @Override

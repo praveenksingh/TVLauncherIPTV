@@ -370,6 +370,89 @@ final class IptvStore {
         return -1;
     }
 
+    // ---- More Like This: the account's own titles most like the one open -------------------------------
+
+    /** A title as More Like This compares it: its name, the name its series of films shares, year, genres. */
+    static final class Like {
+        final Xtream.Item item;
+        final String plain, base;
+        final int year;
+        final float rating;
+        final java.util.Set<String> genres;
+
+        /** `genres` as any source writes them ("Action & Adventure, Drama"); `rating` out of ten, 0 when unknown. */
+        Like(Xtream.Item x, String genres, float rating) {
+            item = x;
+            plain = Xtream.identity(x.clean);
+            base = Xtream.plain(Franchise.baseTitle(x.clean));
+            int y = 0;
+            try {
+                y = x.year.isEmpty() ? 0 : Integer.parseInt(x.year);
+            } catch (NumberFormatException ignored) {
+            }
+            year = y;
+            this.rating = rating;
+            this.genres = genreWords(genres);
+        }
+    }
+
+    /**
+     * A title's genres as plain words, however its source wrote them: "Action & Adventure, Sci-Fi" and the
+     * catalogue's "Action, Science-Fiction" both give action, adventure, sci-fi. Words such as "Movies" go.
+     */
+    static java.util.Set<String> genreWords(String genres) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        if (genres == null) return out;
+        for (String g : genres.toLowerCase(java.util.Locale.US).split("[,/&|;]|\\band\\b")) {
+            String w = g.replaceAll("\\b(movies?|films?|series|shows?|tv)\\b", "").replaceAll("[^a-z -]", "").trim();
+            if (w.startsWith("sci")) w = "sci-fi";
+            if (w.length() >= 3 && w.length() <= 22) out.add(w);
+        }
+        return out;
+    }
+
+    /**
+     * How much `c` is like `t`, 0 when not at all: another of the same series of films counts most, then the
+     * share of genres they have in common, then the same category, the same language, a near year and a good
+     * score. Without a genre in common only the same series counts, or the same category when either's genres
+     * are unknown. The title itself (any version of it) is 0.
+     */
+    static double likeness(Like t, Like c) {
+        if (c.plain.equals(t.plain) && c.year == t.year) return 0;
+        int shared = 0;
+        for (String g : c.genres) if (t.genres.contains(g)) shared++;
+        boolean family = t.base.length() >= 2 && t.base.equals(c.base);
+        boolean sameCat = t.item.cat != null && !t.item.cat.isEmpty() && t.item.cat.equals(c.item.cat);
+        if (!family && shared == 0 && !(sameCat && (t.genres.isEmpty() || c.genres.isEmpty()))) return 0;
+        double s = family ? 6 : 0;
+        if (shared > 0) s += 5.0 * shared / (t.genres.size() + c.genres.size() - shared) + 0.5 * shared;
+        if (sameCat) s += 1.5;
+        if (!t.item.lang.isEmpty() && t.item.lang.equals(c.item.lang)) s += 0.5;
+        if (t.year > 0 && c.year > 0) s += 1.5 * Math.max(0, 1 - Math.abs(t.year - c.year) / 20.0);
+        if (c.rating > 0) s += Math.max(-0.5, Math.min(1, (c.rating - 6) / 3));
+        return s;
+    }
+
+    /** The candidates most like `t`, best first, each title once (its versions are one), at most `most`. */
+    static List<Like> mostLike(Like t, List<Like> candidates, int most) {
+        final double[] score = new double[candidates.size()];
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < score.length; i++) {
+            score[i] = likeness(t, candidates.get(i));
+            if (score[i] > 0) order.add(i);
+        }
+        // Equal scores keep the candidates' own order (the sort is stable).
+        java.util.Collections.sort(order, (a, b) -> Double.compare(score[b], score[a]));
+        List<Like> out = new ArrayList<>();
+        java.util.Set<String> had = new java.util.HashSet<>();
+        for (int i : order) {
+            if (out.size() >= most) break;
+            Like c = candidates.get(i);
+            if (had.add(c.plain + "|" + c.year)) out.add(c);
+        }
+        return out;
+    }
+
     /** The place in a list of channel numbers of the one that was typed, or -1. */
     static int channelAt(int[] nums, int typed) {
         if (typed <= 0) return -1;
