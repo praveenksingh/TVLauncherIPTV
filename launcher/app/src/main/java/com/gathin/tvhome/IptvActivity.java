@@ -2290,6 +2290,8 @@ public class IptvActivity extends Activity {
             if (capsule.getAlpha() != want && !capsule.isFocused()) capsule.animate().alpha(want).setDuration(Ui.FOCUS_MS).start();
         });
         Ui.work(() -> {
+            // What was watched to the end while nobody answered the player's question (the TV turned off): asked here.
+            final List<String[]> toAsk = Profiles.kid(this) ? new ArrayList<String[]>() : new ArrayList<>(askQueue());
             final List<IptvStore.Seen> going = IptvStore.unfinished(this, 10);
             final List<Xtream.Item> goingItems = new ArrayList<>();
             // A title the provider no longer lists is left out of the row (it comes back if the provider adds it again).
@@ -2380,6 +2382,7 @@ public class IptvActivity extends Activity {
                 bigBox.setOrientation(LinearLayout.VERTICAL);
                 bigBox.setClipChildren(false);
                 body.addView(trackBox);
+                if (!toAsk.isEmpty()) askCard(body, toAsk);
                 if (!going.isEmpty()) {
                     LinearLayout row = strip(body, "Continue Watching");
                     for (int i = 0; i < going.size(); i++) {
@@ -2507,6 +2510,157 @@ public class IptvActivity extends Activity {
                     if (again != null) again.requestFocus();
                     wantFocus = null;
                 }
+            });
+        });
+    }
+
+    // ---- Did you like it? A quiet line on Home for what was finished while nobody answered ------------------
+
+    /** Up to three of {key, name, kind "film"/"series", year, poster address or ""} still to ask about. */
+    private List<String[]> askQueue() {
+        return new ArrayList<>();                                   // wired to IptvStore.toAsk(this) at merge
+    }
+
+    /** `key` was answered (or skipped): it is not asked about again. */
+    private void askDone(String key) {
+        // wired to IptvStore.asked(this, key) at merge
+    }
+
+    /**
+     * One line on Home, above Continue Watching: the poster small, "You watched X — did you like it?", and Liked,
+     * Not for me, Skip. Never the selector's first place (Play on the picture keeps it); Up or Down reaches it.
+     * An answer shows the next one in the same place, and after the last the line folds away, the selector
+     * going on to the row below first, so nothing jumps.
+     */
+    private void askCard(final LinearLayout body, final List<String[]> queue) {
+        final LinearLayout card = new LinearLayout(this);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
+        card.setPadding(px(14), px(10), px(14), px(10));
+        card.setBackground(idle(card, 16));
+        final Art thumb = new Art(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        round(thumb, 6);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(px(32), px(48));
+        tl.setMarginEnd(px(14));
+        card.addView(thumb, tl);
+        final TextView say = text("", 14, 0xE6FFFFFF);
+        say.setSingleLine(true);
+        say.setEllipsize(TextUtils.TruncateAt.END);
+        say.setMaxWidth(px(460));
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-2, -2);
+        sl.setMarginEnd(px(18));
+        card.addView(say, sl);
+        final TextView[] answers = new TextView[3];
+        final String[] words = {"Liked", "Not for me", "Skip"};
+        final int[] flags = {Library.LIKED, Library.DISLIKED, 0};
+        final Runnable[] show = new Runnable[1];
+        for (int i = 0; i < 3; i++) {
+            final int flag = flags[i];
+            answers[i] = button(words[i], () -> {
+                if (queue.isEmpty()) return;
+                String[] t = queue.remove(0);
+                askDone(t[0]);
+                if (flag != 0) likeFromHome(t, flag);
+                show[0].run();
+            });
+            answers[i].setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            answers[i].setPadding(px(14), px(6), px(14), px(6));
+            card.addView(answers[i]);
+        }
+        LinearLayout holder = new LinearLayout(this);
+        holder.setClipChildren(false);
+        holder.setClipToPadding(false);
+        holder.setPadding(px(64), px(18), px(60), px(2));
+        holder.addView(card, new LinearLayout.LayoutParams(-2, -2));
+        body.addView(holder);
+        show[0] = () -> {
+            if (queue.isEmpty()) {
+                foldAway(holder);
+                return;
+            }
+            String[] t = queue.get(0);
+            say.setText(askWords(t[1]));
+            thumb.setImageDrawable(null);
+            if (t.length > 4 && !t[4].isEmpty()) IptvStore.picture(t[4], thumb, px(64));
+        };
+        show[0].run();
+    }
+
+    /** "You watched Dune: Part Two — did you like it?" */
+    static String askWords(String name) {
+        return "You watched " + name + " \u2014 did you like it?";
+    }
+
+    /**
+     * Takes the line away without a jump: the selector, if on it, first goes to what is below (the first row),
+     * then the line folds to nothing over a moment.
+     */
+    private void foldAway(final View v) {
+        View f = root.findFocus();
+        if (f != null && (f == v || within(f, v))) {
+            View next = f.focusSearch(View.FOCUS_DOWN);
+            if (next != null && !within(next, v)) next.requestFocus();
+            else {
+                View first = content == null ? null : content.findViewWithTag("first");
+                if (first != null) first.requestFocus();
+            }
+        }
+        final int h = v.getHeight();
+        v.setFocusable(false);
+        if (v instanceof ViewGroup) ((ViewGroup) v).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofInt(h, 0);
+        a.setDuration(Ui.REVEAL_MS);
+        a.addUpdateListener(an -> {
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            lp.height = (Integer) an.getAnimatedValue();
+            v.setLayoutParams(lp);
+            v.setAlpha(h == 0 ? 0f : lp.height / (float) h);
+        });
+        a.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                v.setVisibility(View.GONE);
+            }
+        });
+        a.start();
+    }
+
+    /**
+     * Liked or Not for me from Home's question: the mark is Encore's, on the title Watch Next's catalogue has for
+     * it (as the title page's buttons put it), found off the main thread when the viewer's own lists do not have
+     * it. A mark already on stays on: an answer never takes one off.
+     */
+    private void likeFromHome(final String[] t, final int flag) {
+        final Xtream.Item x = db.byKey(t[0]);
+        if (x == null) {
+            notice("That title is not in your lists right now");
+            return;
+        }
+        final String[] known = markedEntry(x);
+        Ui.work(() -> {
+            String[] m = known;
+            Charts.Info details = null;
+            try {
+                if (m == null) m = catalogueEntry(x);
+                if (m != null) details = Charts.infoKept(m);
+            } catch (Exception e) {
+                Log.w(TAG, "like lookup failed: " + e.getClass().getSimpleName());
+            }
+            final String[] found = m;
+            final Charts.Info i = details;
+            main.post(() -> {
+                if (found == null) {
+                    notice("Could not find " + x.clean + " in Encore's catalogue");
+                    return;
+                }
+                SharedPreferences p = Profiles.prefs(this);
+                if ((Library.flags(p, found[3]) & flag) != 0) {
+                    notice(IptvStore.markNotice(flag, 0, Library.flags(p, found[3]), false));
+                    return;
+                }
+                markTitle(x, found, flag, i, null);
             });
         });
     }
