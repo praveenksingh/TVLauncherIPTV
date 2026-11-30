@@ -174,11 +174,6 @@ final class Yours {
         shareQr = null;
     }
 
-    /** Badges are gone: this does nothing. To delete once IptvActivity stops calling it. */
-    @Deprecated
-    static void tellNewBadges(android.app.Activity a, SharedPreferences p, java.util.function.Consumer<String> say) {
-    }
-
     /** Counts the marks made away from Encore (the IPTV player), so the You button's count is worked out again. */
     private static volatile int marksElsewhere;
 
