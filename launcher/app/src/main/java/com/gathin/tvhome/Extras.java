@@ -29,7 +29,6 @@ final class Extras {
             {"x_badges", "Badges", "Quiet rewards for what you have watched", "1", "yours"},
             {"x_share", "Share watchlist", "A code on screen that a phone reads; import a friend's list", "1", "yours"},
             {"x_holidays", "Holiday touch", "On holidays, IPTV opens with a little colour and a greeting", "1", "look"},
-            {"x_living", "Living wallpaper", "The wallpaper follows the time of day and the weather", "0", "look"},
             {"x_season", "Seasonal dress", "A little snow in winter, a few leaves in autumn", "0", "look"},
             {"x_morning", "Morning screen", "Waking before 10 AM opens Prelude", "0", "home"},
             {"x_sounds", "Sounds", "A soft click when you move and select", "0", "look"},
@@ -53,11 +52,5 @@ final class Extras {
     /** The colour of focus light everywhere, from the chosen theme. */
     static int themeColor(SharedPreferences p) {
         return THEME_COLORS[theme(p)];
-    }
-
-    /** 0 morning (5 to 11), 1 afternoon (11 to 17), 2 evening (17 to 22), 3 night. */
-    static int dayPart() {
-        int h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
-        return h >= 5 && h < 11 ? 0 : h >= 11 && h < 17 ? 1 : h >= 17 && h < 22 ? 2 : 3;
     }
 }

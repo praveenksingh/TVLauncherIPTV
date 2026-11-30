@@ -1555,23 +1555,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         System.gc();
     }
 
-    /**
-     * Living wallpaper (an extra): the skyline at the matching time of day, and a darker, moodier photo while
-     * it is raining, snowing, stormy or foggy by day. Overrides the pinned or rotating wallpaper while on.
-     */
-    private int livingWallpaper() {
-        int part = Extras.dayPart(), kind = weather == null ? 0 : weather.kind() % WeatherIcon.NIGHT;
-        boolean grey = kind == WeatherIcon.RAIN || kind == WeatherIcon.STORM || kind == WeatherIcon.SNOW || kind == WeatherIcon.FOG;
-        if (grey && part != 3) return 12;
-        return part == 0 ? 0 : part == 1 ? 3 : part == 2 ? 7 : 11;      // morning, afternoon, evening, night skyline
-    }
-
     void updateBackground() {
         int mode = prefs().getInt("wallpaper_mode", WALLPAPER_ROTATE);
         int[] pool = FOLDER_ITEMS[Math.max(0, Math.min(FOLDER_ITEMS.length - 1, prefs().getInt("wallpaper_folder", 0)))];
-        boolean living = previewing < 0 && !lite(prefs()) && Extras.on(prefs(), "x_living");
-        int res = living ? WALLPAPERS[livingWallpaper()]
-                : previewing >= 0 ? WALLPAPERS[previewing]
+        int res = previewing >= 0 ? WALLPAPERS[previewing]
                 : mode == WALLPAPER_DARK || lite(prefs()) ? -1
                 : mode >= 0 && mode < WALLPAPERS.length ? WALLPAPERS[mode]
                 : WALLPAPERS[pool[(int) (System.currentTimeMillis() / WALLPAPER_EVERY_MS % pool.length)]];
