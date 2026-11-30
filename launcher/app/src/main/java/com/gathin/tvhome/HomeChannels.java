@@ -63,6 +63,11 @@ final class HomeChannels {
         }
         if (!had) all.add(new String[]{key, name == null ? "" : name, logo == null ? "" : logo});
         save(c, all);
+        if (!had) {                                   // its proper logo is looked for now, not tomorrow
+            final Context app = c.getApplicationContext();
+            final List<String[]> chans = all;
+            Ui.work(() -> ChannelLogos.refresh(app, chans, key));
+        }
         return !had;
     }
 
@@ -120,80 +125,217 @@ final class HomeChannels {
         return "";
     }
 
-    /** The home screen entries for the channels: the logo when it is stored, else the channel's initials. */
+    /**
+     * The home screen entries for the channels: each its proper logo (see ChannelLogos), else its initials; a
+     * channel showing a game the app knows of, now or within two hours, adds the league's badge and one line.
+     */
     static List<AppAdapter.Entry> entries(Context c, Runnable logosArrived) {
         List<AppAdapter.Entry> out = new ArrayList<>();
-        final List<String[]> missing = new ArrayList<>();
         // The channels watched most come first (each tile counts its watches); ties keep the order they were added.
         final List<String[]> chans = list(c);
         final SharedPreferences pp = Profiles.prefs(c);
         java.util.Collections.sort(chans, (x, y) -> pp.getInt("ch_plays_" + y[0], 0) - pp.getInt("ch_plays_" + x[0], 0));
         final List<String[]> stale = new ArrayList<>();
         for (String[] ch : chans) {
-            Bitmap logo = IptvStore.stored(c, ch[2], 240);
-            if (logo == null && ch[2].startsWith("http")) missing.add(ch);
+            Bitmap logo = ChannelLogos.kept(c, ch[0], ch[1]);
+            if (logo == null) logo = IptvStore.stored(c, ch[2], 240);   // the one kept before, until the check
+            String[] game = games.get(ch[0]);
+            Bitmap badge = game == null ? null : ChannelLogos.badge(c, game[1]);
             AppAdapter.Entry e = new AppAdapter.Entry(PREFIX + ch[0], shortName(ch[1]),
-                    new ComponentName(c, IptvActivity.class), tile(c, logo, ch[1]), null);
-            e.backing = 0xFF24242A;
-            e.stamp = logo != null ? 1 : 0;           // the tile is drawn again once its logo arrives
+                    new ComponentName(c, IptvActivity.class), card(c, logo, ch[1], game == null ? null : game[0], badge), null);
+            e.wide = true;                            // the tile is drawn whole, at the card's own shape
+            // The tile is drawn again when its logo, its game line or its badge changes.
+            e.stamp = ChannelLogos.keptAt(c, ch[0], ch[1]) * 31 + (game == null ? 0 : game[0].hashCode() * 2 + (badge != null ? 1 : 0));
             e.sub = nowOn(c, ch[0]);                  // shown with the name when the tile is selected
             if (e.sub.isEmpty()) stale.add(ch);
             out.add(e);
         }
+        if (logosArrived == null || chans.isEmpty()) return out;
+        final Context app = c.getApplicationContext();
         // Schedules not on the stick (or run out) are asked for once; the tiles are drawn again if anything came.
-        if (!stale.isEmpty() && logosArrived != null) {
-            final Context app = c.getApplicationContext();
+        if (!stale.isEmpty()) {
             Ui.work(() -> {
                 boolean any = false;
                 for (String[] ch : stale) {
                     Xtream.schedule(app, sid(ch[0]), false);
                     any |= !nowOn(app, ch[0]).isEmpty();
                 }
-                if (any) new android.os.Handler(android.os.Looper.getMainLooper()).post(logosArrived);
+                if (any) MAIN.post(logosArrived);
             });
         }
-        // Logos not on the stick yet are fetched once, then the tiles are drawn again with them.
-        if (!missing.isEmpty() && logosArrived != null) {
-            final Context app = c.getApplicationContext();
-            Ui.work(() -> {
-                boolean any = false;
-                // Only a logo now kept on the stick counts: one too large to keep would be fetched again forever.
-                for (String[] ch : missing) {
-                    IptvStore.fetch(app, ch[2], 240);
-                    any |= IptvStore.stored(app, ch[2], 240) != null;
-                }
-                if (any) new android.os.Handler(android.os.Looper.getMainLooper()).post(logosArrived);
-            });
-        }
+        // Logos due a check (once a day), and the games (every few minutes), off the main thread.
+        Ui.work(() -> {
+            boolean any = ChannelLogos.refresh(app, chans, null);
+            any |= System.currentTimeMillis() - gamesAt > GAMES_EVERY && readGames(app, chans);
+            if (any) MAIN.post(logosArrived);
+        });
+        tick(c, chans, logosArrived);
         return out;
+    }
+
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static final long GAMES_EVERY = 4 * 60_000L;
+
+    /** What each channel on the home screen is showing: key to {line, league badge address}; none when nothing. */
+    private static final java.util.Map<String, String[]> games = new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile long gamesAt;
+    private static Runnable ticking;
+
+    /** While Home is in front, the games are looked at again every few minutes (no reload unless a line changed). */
+    private static void tick(Context c, final List<String[]> chans, final Runnable changed) {
+        if (ticking != null) MAIN.removeCallbacks(ticking);
+        if (!(c instanceof android.app.Activity)) return;
+        final java.lang.ref.WeakReference<android.app.Activity> home = new java.lang.ref.WeakReference<>((android.app.Activity) c);
+        ticking = new Runnable() {
+            @Override
+            public void run() {
+                android.app.Activity a = home.get();
+                // Home not in front: nothing more until it is (it builds the tiles again then, which starts this).
+                if (a == null || a.isFinishing() || a.getWindow().getDecorView().getWindowVisibility() != android.view.View.VISIBLE) return;
+                final Context app = a.getApplicationContext();
+                Ui.work(() -> {
+                    if (readGames(app, chans)) MAIN.post(changed);
+                });
+                MAIN.postDelayed(this, GAMES_EVERY);
+            }
+        };
+        MAIN.postDelayed(ticking, GAMES_EVERY);
+    }
+
+    /** Reads which game each channel shows; true if any tile's line changed. Network: off the main thread. */
+    private static boolean readGames(Context c, List<String[]> chans) {
+        gamesAt = System.currentTimeMillis();
+        List<Sports.Game> all = null;
+        try {
+            if (Profiles.prefs(c).getBoolean("sport_on", true)) all = Sports.loadBig(c);
+        } catch (Exception e) {
+            android.util.Log.w("HomeChannels", "games: " + e.getClass().getSimpleName());
+            return false;                             // keep the lines as they are rather than blank them
+        }
+        boolean changed = false;
+        long now = System.currentTimeMillis();
+        for (String[] ch : chans) {
+            Sports.Game g = all == null ? null : pick(all, ch[0], ch[1], now);
+            String line = g == null ? null : gameLine(g, now);
+            String[] was = games.get(ch[0]);
+            if (line == null) {
+                changed |= games.remove(ch[0]) != null;
+                continue;
+            }
+            String badge = g.race() && !g.away.logo.isEmpty() ? g.away.logo : Sports.leagueLogo(g.path);
+            String[] next = {line, ChannelLogos.badgeFetch(c, badge) ? badge : ""};
+            games.put(ch[0], next);
+            changed |= was == null || !java.util.Arrays.equals(was, next);
+        }
+        return changed;
+    }
+
+    /**
+     * The game a channel is showing, from the games the app knows: on now first, else the next to start within
+     * two hours. The channel is the one the game was matched to, or another copy of it ("UK: Sky Sports F1 FHD"
+     * for "Sky Sports F1 HD"). Null if none.
+     */
+    static Sports.Game pick(List<Sports.Game> all, String key, String name, long now) {
+        Sports.Game best = null;
+        for (Sports.Game g : all) {
+            if (g.channel == null || gameLine(g, now) == null) continue;
+            if (!g.channel.key().equals(key) && !ChannelLogos.same(g.channel.name, name)) continue;
+            if (best == null || (g.live() && !best.live()) || (g.live() == best.live() && g.start < best.start)) best = g;
+        }
+        return best;
+    }
+
+    /**
+     * The tile's one line for a game: "LIVE · ARS v CHE" while on, "8:00 PM · LIV v MCI" within two hours of its
+     * start, "LIVE · F1 Race" for a Formula 1 session; null otherwise (just the logo then).
+     */
+    static String gameLine(Sports.Game g, long now) {
+        String what = g.race() ? "F1 " + g.home.name : side(g.home) + " v " + side(g.away);
+        if (g.live()) return "LIVE \u00B7 " + what;
+        if (!"pre".equals(g.state) || g.timeTbd || g.start - now > 2 * 3600_000L || now - g.start > 3 * 3600_000L) return null;
+        return new java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(new java.util.Date(g.start)) + " \u00B7 " + what;
+    }
+
+    private static String side(Sports.Team t) {
+        return !t.abbr.isEmpty() ? t.abbr : !t.nick.isEmpty() ? t.nick : t.name;
     }
 
     /** The channel's initials on a graphite square, for a list row with no logo. */
     static Drawable letters(Context c, String name) {
-        return tile(c, null, name);
-    }
-
-    /** A square for the tile: the logo whole on a graphite square, or the channel's initials. */
-    private static Drawable tile(Context c, Bitmap logo, String name) {
         int s = 180;
         Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
         Canvas k = new Canvas(b);
         k.drawColor(0xFF24242A);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        if (logo != null) {
-            float room = s * 0.72f, scale = Math.min(room / logo.getWidth(), room / logo.getHeight());
-            float w = logo.getWidth() * scale, h = logo.getHeight() * scale;
-            k.drawBitmap(logo, null, new RectF((s - w) / 2f, (s - h) / 2f, (s + w) / 2f, (s + h) / 2f), p);
-        } else {
-            String letters = IptvStore.monogram(name);
-            p.setColor(0xF2FFFFFF);
-            p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            p.setTextAlign(Paint.Align.CENTER);
-            p.setTextSize(letters.length() > 2 ? s * 0.26f : s * 0.34f);
-            Paint.FontMetrics fm = p.getFontMetrics();
-            k.drawText(letters, s / 2f, s / 2f - (fm.ascent + fm.descent) / 2f, p);
-        }
+        initials(k, name, s / 2f, s / 2f, s, 0xF2FFFFFF);
         return new BitmapDrawable(c.getResources(), b);
+    }
+
+    private static void initials(Canvas k, String name, float x, float y, int size, int colour) {
+        String letters = IptvStore.monogram(name);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(colour);
+        p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setTextSize(letters.length() > 2 ? size * 0.26f : size * 0.34f);
+        Paint.FontMetrics fm = p.getFontMetrics();
+        k.drawText(letters, x, y - (fm.ascent + fm.descent) / 2f, p);
+    }
+
+    /** The tile's size: the card's own 16:9, a little over its size on the screen. */
+    private static final int W = 256, H = 144;
+
+    /**
+     * A channel's tile: its logo whole, with room around it, on glass light or dark against the logo (white logos
+     * on dark, dark ones on light); else its initials. With a game: the league's badge and the line under it.
+     */
+    private static Drawable card(Context c, Bitmap logo, String name, String line, Bitmap badge) {
+        Bitmap b = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+        Canvas k = new Canvas(b);
+        int[] glass = ChannelLogos.glass(logo != null ? ChannelLogos.measure(logo)[0] : 1f);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        p.setShader(new android.graphics.LinearGradient(0, 0, 0, H, glass[0], glass[1], android.graphics.Shader.TileMode.CLAMP));
+        k.drawRect(0, 0, W, H, p);
+        p.setShader(null);
+        boolean light = ChannelLogos.lightGlass(glass);
+        float top = line == null ? H : H - 40;        // the logo's room: all of it, or above the line
+        if (logo != null) {
+            float scale = Math.min(Math.min(W * 0.76f / logo.getWidth(), top * 0.62f / logo.getHeight()), 1.6f);
+            float w = logo.getWidth() * scale, h = logo.getHeight() * scale, y = line == null ? top / 2f : top / 2f + 6;
+            k.drawBitmap(logo, null, new RectF((W - w) / 2f, y - h / 2f, (W + w) / 2f, y + h / 2f), p);
+        } else {
+            initials(k, name, W / 2f, line == null ? top / 2f : top / 2f + 6, line == null ? 150 : 120, light ? 0xE6000000 : 0xF2FFFFFF);
+        }
+        if (line != null) gameLine(k, line, badge, light);
+        return new BitmapDrawable(c.getResources(), b);
+    }
+
+    /** The badge and the game's line along the foot of the tile, centred, shrunk to fit; "LIVE" in red. */
+    private static void gameLine(Canvas k, String line, Bitmap badge, boolean light) {
+        Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setTextSize(24);
+        int bs = badge != null ? 26 : 0, gap = badge != null ? 7 : 0;
+        float room = W - 20 - bs - gap;
+        if (t.measureText(line) > room) t.setTextSize(24 * room / t.measureText(line));
+        float x = (W - (bs + gap + t.measureText(line))) / 2f, mid = H - 22;
+        if (badge != null) {
+            float s = Math.min((float) bs / badge.getWidth(), (float) bs / badge.getHeight());
+            float w = badge.getWidth() * s, h = badge.getHeight() * s;
+            k.drawBitmap(badge, null, new RectF(x + (bs - w) / 2f, mid - h / 2f, x + (bs + w) / 2f, mid + h / 2f),
+                    new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG));
+            x += bs + gap;
+        }
+        Paint.FontMetrics fm = t.getFontMetrics();
+        float base = mid - (fm.ascent + fm.descent) / 2f;
+        int colour = light ? 0xE6000000 : 0xF2FFFFFF;
+        if (line.startsWith("LIVE")) {
+            t.setColor(0xFFFF453A);
+            k.drawText("LIVE", x, base, t);
+            x += t.measureText("LIVE");
+            line = line.substring(4);
+        }
+        t.setColor(colour);
+        k.drawText(line, x, base, t);
     }
 
     /** Opens the IPTV player on this channel. */

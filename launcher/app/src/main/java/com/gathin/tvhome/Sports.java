@@ -704,6 +704,15 @@ final class Sports {
         return a;
     }
 
+    /** Each league's own logo as its scoreboard last gave it (ESPN path to address): the badge on a channel's tile. */
+    private static final Map<String, String> leagueLogos = new ConcurrentHashMap<>();
+
+    /** The league's logo address ("" until its scoreboard has been read). */
+    static String leagueLogo(String path) {
+        String l = path == null ? null : leagueLogos.get(path);
+        return l == null ? "" : l;
+    }
+
     /** One league's scoreboard (one day) or Formula 1's; read again after a minute while a game in it is near or on, else 15. */
     private static List<Game> board(SharedPreferences p, String path, String leagueName, String address) {
         Object[] have = boards.get(address);
@@ -722,6 +731,7 @@ final class Sports {
             JSONArray leagues = root.optJSONArray("leagues");
             JSONArray logos = leagues == null || leagues.length() == 0 ? null : leagues.getJSONObject(0).optJSONArray("logos");
             if (logos != null && logos.length() > 0) logo = logos.getJSONObject(0).optString("href");
+            if (!logo.isEmpty()) leagueLogos.put(path, logo);
             for (int i = 0; ev != null && i < ev.length(); i++) {
                 try {
                     if (path.equals(F1)) out.addAll(sessions(path, leagueName, logo, ev.getJSONObject(i)));
