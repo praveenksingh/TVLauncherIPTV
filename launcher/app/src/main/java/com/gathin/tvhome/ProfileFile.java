@@ -36,7 +36,7 @@ final class ProfileFile {
             "people",            // followed people
             "sets_followed",     // followed collections
             "started",           // series opened in an app, for the pick-up reminder
-            "marks_since", "badges_got",
+            "marks_since",
             // Encore (Charts): what the lists show
             "hide_watched", "movies_on", "chart_minutes", "chart_released", "chart_seasons", "chart_wide",
             // Prelude (Today): news and markets

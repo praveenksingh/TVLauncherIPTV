@@ -1221,20 +1221,19 @@ final class Today {
         find.setMinWidth(px(250));
         find.setPadding(px(16), px(7), px(16), px(7));
         top.addView(find);
-        // "You", with the badges earned once there are any; worked out in the background (Yours.get), once per
-        // visit or mark rather than on every drawing, and the words changed in place when the numbers arrive.
-        boolean badges = Extras.on(a.prefs(), "x_badges");
+        // "You": its numbers are worked out in the background (Yours.get), once per visit or mark rather than on
+        // every drawing, so the You page opens on them at once.
         // When they arrive the You page is drawn again too, if it was opened meanwhile: its own ask found this one
         // under way and started none, so only this one tells (it stayed on "Adding up your marks…").
         if (youAskedMarks != Yours.marksElsewhere()) {
             youAskedMarks = Yours.marksElsewhere();
             youAsked = false;
         }
-        YoursData.Data d = !badges ? null : youAsked ? Yours.known(a) : Yours.get(a, () -> {
+        YoursData.Data d = youAsked ? Yours.known(a) : Yours.get(a, () -> {
             youWords();
             yoursHost.redraw();
         });
-        youAsked = badges;
+        youAsked = true;
         TextView you = (TextView) pill(Yours.buttonWords(d), (Runnable) this::openYou);
         youPill = you;
         you.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -1384,7 +1383,6 @@ final class Today {
                         holdPlace(t[3]);
                         Library.toggle(p, t, "", flag);
                         Charts.refreshPicks(a);
-                        if (Extras.on(p, "x_badges")) Yours.tellNewBadges(a);
                         youAsked = false;
                     }
                     a.notice(markNotice(flag, before, Library.flags(p, t[3])));
@@ -1588,8 +1586,8 @@ final class Today {
     }
 
     /**
-     * The viewer's own pages, drawn by Yours: You (lists, taste, the doors), Taste profile (-7), Badges (-7, part
-     * 1), the year in review (-8, part = years back) and Share watchlist (-9). Their numbers are kept and worked
+     * The viewer's own pages, drawn by Yours: You (lists, taste, the doors; an old Taste code, -7, opens it
+     * too), the year in review (-8, part = years back) and Share watchlist (-9). Their numbers are kept and worked
      * out again in the background when the marks change; the page is drawn again once, if they did.
      */
     private void renderYours() {
@@ -1597,8 +1595,7 @@ final class Today {
         if (detail[0] == Yours.YOU) firstFocus = Yours.you(body, yoursHost, d);
         else if (detail[0] == Yours.YEAR) firstFocus = Yours.year(body, yoursHost, d, detail[1]);
         else if (detail[0] == Yours.SHARE) firstFocus = Yours.share(body, yoursHost);
-        else if (detail[1] == Yours.BADGES_PART) firstFocus = Yours.badges(body, yoursHost, d);
-        else firstFocus = Yours.taste(body, yoursHost, d);
+        else firstFocus = Yours.you(body, yoursHost, d);         // TASTE: an old code; taste is a section of You now
     }
 
     /** What the YOURS pages borrow from this page: its own pieces, so they look and move like the rest of Encore. */
@@ -1808,7 +1805,7 @@ final class Today {
     /** The numbers behind "You" arrived: its words change in place (nothing else is redrawn). */
     private void youWords() {
         if (page == null || youPill == null || !youPill.isAttachedToWindow()) return;
-        youPill.setText(Yours.buttonWords(Extras.on(a.prefs(), "x_badges") ? Yours.known(a) : null));
+        youPill.setText(Yours.buttonWords(null));
     }
 
     /** Encore opened afresh: marks made on the last visit no longer hold titles in place. */
@@ -2591,8 +2588,7 @@ final class Today {
         if (flag == Library.WATCHED && open != null && open.length > 3 && (Library.flags(a.prefs(), open[3]) & Library.WATCHED) != 0)
             for (Xtream.Item x : new ArrayList<>(mineList)) IptvStore.forgetTitle(a, x.key());
         Charts.refreshPicks(a);          // drops the title from the recommendations now, then fetches a fresh list
-        if (Extras.on(a.prefs(), "x_badges")) Yours.tellNewBadges(a);      // a moment later, worked out off the main thread
-        youAsked = false;                    // the badge count may have changed: asked again on the next drawing
+        youAsked = false;                    // the You numbers may have changed: asked again on the next drawing
         markButtons();
     }
 
@@ -5777,8 +5773,7 @@ final class Today {
                 if (f == Library.WATCHED && (after & Library.WATCHED) != 0)
                     for (Xtream.Item x : mine) IptvStore.forgetTitle(a, x.key());
                 Charts.refreshPicks(a);
-                // As a mark on the title's page: a badge it earns is told, and the You button's count is asked again.
-                if (Extras.on(p, "x_badges")) Yours.tellNewBadges(a);
+                // As a mark on the title's page: the You numbers are asked again.
                 youAsked = false;
                 a.notice(markNotice(f, before, after));
                 if (page != null) remark(t[3]);
