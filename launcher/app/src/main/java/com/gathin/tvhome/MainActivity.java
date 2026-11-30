@@ -867,8 +867,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             View shadow = item.findViewById(R.id.shadow);
             shadow.setPivotX(shadow.getWidth() / 2f);
             shadow.setPivotY(card.getBottom() - shadow.getTop());
-            shadow.animate().scaleX(s).scaleY(s).translationY(-lift * density)
-                    .setDuration(160).setInterpolator(new DecelerateInterpolator()).start();
+            shadow.animate().scaleX(s).scaleY(s).translationY(-lift * density)   // on a layer, as the icon
+                    .setDuration(160).setInterpolator(new DecelerateInterpolator()).withLayer().start();
         }
     }
 
