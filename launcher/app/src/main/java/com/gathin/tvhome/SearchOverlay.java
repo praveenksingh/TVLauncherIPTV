@@ -130,7 +130,7 @@ final class SearchOverlay {
         LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-1, -2);
         tl.setMargins(px(4), px(4), px(4), px(6));
         pane.addView(top, tl);
-        ScrollView scroll = new ScrollView(a);
+        ScrollView scroll = Kit.glidingList(a);      // moves to the selected result in one glide (Kit.Glide)
         scroll.setVerticalScrollBarEnabled(false);
         results = new LinearLayout(a);
         results.setOrientation(LinearLayout.VERTICAL);

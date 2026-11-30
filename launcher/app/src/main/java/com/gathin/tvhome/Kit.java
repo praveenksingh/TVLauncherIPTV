@@ -364,6 +364,19 @@ final class Kit {
         return s;
     }
 
+    /** Where `s` is coming to rest: a glide's end while one runs, else where it is. */
+    static int restingY(ScrollView s) {
+        return s instanceof Scroller && ((Scroller) s).glide != null ? ((Scroller) s).glide.base() : s.getScrollY();
+    }
+
+    /** As glidingPage, with Android's own choice of the next row: the Control Center's pages and the search. */
+    static ScrollView glidingList(Context c) {
+        Scroller s = new Scroller(c);
+        s.glide = new Glide(s, false);
+        s.ownSearch = false;
+        return s;
+    }
+
     /**
      * A sideways row whose Left and Right always reach the card beside the selected one. Android 7 measures the
      * distance to each card squared in an int: on a row over about 12,850 px (two dozen game cards) a card far
@@ -511,14 +524,33 @@ final class Kit {
             super.scrollTo(x, y);
         }
 
+        /** False: Android's own choice of the next thing (Sheet, search), only the movement is the glide's. */
+        boolean ownSearch = true;
+
         @Override
         public boolean arrowScroll(int direction) {
-            only = nextWithin(this, findFocus(), direction);
+            View f = findFocus();
+            only = ownSearch ? nextWithin(this, f, direction) : null;
             try {
+                // Gliding: the next thing is chosen as Android does (or as above), and selecting it moves the page
+                // (requestChildFocus). Android's own arrowScroll would start a second, jumpy scroll of its own.
+                if (glide != null && f != null && f != this) {
+                    View next = only != null ? only : android.view.FocusFinder.getInstance().findNextFocus(this, f, direction);
+                    if (next != null && next != f && near(next)) return next.requestFocus(direction);
+                }
                 return super.arrowScroll(direction);
             } finally {
                 only = null;
             }
+        }
+
+        /** As ScrollView's own test: the thing is within half a screen of what shows (else it scrolls a step first). */
+        private boolean near(View v) {
+            android.graphics.Rect r = new android.graphics.Rect();
+            v.getDrawingRect(r);
+            offsetDescendantRectToMyCoords(v, r);
+            int max = getMaxScrollAmount(), at = glide.base();
+            return r.bottom + max >= at && r.top - max <= at + getHeight();
         }
 
         @Override
