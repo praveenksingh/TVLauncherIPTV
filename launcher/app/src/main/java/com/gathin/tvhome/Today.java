@@ -1070,11 +1070,17 @@ final class Today {
                         stills(shown, "top" + c + "_" + at, 10);
                     });
                 }
-                for (final String group : new String[]{"kid", "smart", "genre"}) {
+                // A section for each language chosen in IPTV (Hindi, say), between the smart picks and the genres.
+                List<String> groups = new ArrayList<>(java.util.Arrays.asList("kid", "smart"));
+                for (String[] l : Charts.languages) groups.add("lang:" + l[1]);
+                groups.add("genre");
+                for (final String group : groups) {
+                    final String[] tongue = languageNamed(group);
                     final List<Object[]> blocks = new ArrayList<>();
                     for (int i = 0; i < Charts.CATS.length; i++) {
                         String[] cat = Charts.CATS[i];
-                        if (!group.equals(cat[2]) || !Charts.shows(p, c, cat)) continue;
+                        boolean mine = tongue != null ? tongue[1].equals(Charts.languageOf(cat)) : group.equals(cat[2]);
+                        if (!mine || !Charts.shows(p, c, cat)) continue;
                         List<String[]> rest = pick(Charts.list(c, cat), seen, Charts.PER_LIST);
                         if (rest != null && rest.isEmpty()) continue;          // nothing left to show: not drawn (see above)
                         blocks.add(new Object[]{cat, i, rest});
@@ -1084,11 +1090,11 @@ final class Today {
                             ? Charts.genreShelf(Charts.CATS, Charts.kid) : new ArrayList<Integer>();
                     if (blocks.isEmpty() && shelf.isEmpty()) continue;
                     any = true;
-                    String groupHead = "kid".equals(group) ? "FOR " + Profiles.current(a)[1].toUpperCase(Locale.US)
-                            : "smart".equals(group) ? "SMART PICKS" : "GENRES";
-                    addJump(jumps, "kid".equals(group) ? "For " + Profiles.current(a)[1] : "smart".equals(group) ? "Smart picks" : "Genres", groupHead);
-                    sections.add(() -> heading("kid".equals(group) ? "FOR " + Profiles.current(a)[1].toUpperCase(Locale.US)
-                            : "smart".equals(group) ? "SMART PICKS" : "GENRES", Charts.COUNTRIES[c], null));
+                    final String groupHead = "kid".equals(group) ? "FOR " + Profiles.current(a)[1].toUpperCase(Locale.US)
+                            : "smart".equals(group) ? "SMART PICKS" : tongue != null ? "IN " + tongue[2].toUpperCase(Locale.US) : "GENRES";
+                    addJump(jumps, "kid".equals(group) ? "For " + Profiles.current(a)[1] : "smart".equals(group) ? "Smart picks"
+                            : tongue != null ? tongue[2] : "Genres", groupHead);
+                    sections.add(() -> heading(groupHead, Charts.COUNTRIES[c], null));
                     if (!shelf.isEmpty()) sections.add(() -> genreShelf(c, shelf));
                     // Two blocks to a section, so each step of the build stays small.
                     for (int i = 0; i < blocks.size(); i += 2) {
@@ -1258,6 +1264,13 @@ final class Today {
         if (at == barLit) return;
         barLit = at;
         for (int i = 0; i < barPills.size(); i++) ((View) barPills.get(i)[0]).setAlpha(i == at ? 1f : 0.6f);
+    }
+
+    /** The language a section stands for ("lang:hi" gives Hindi's row of Charts.LANGUAGES), or null. */
+    static String[] languageNamed(String group) {
+        if (!group.startsWith("lang:")) return null;
+        for (String[] l : Charts.LANGUAGES) if (l[1].equals(group.substring(5))) return l;
+        return null;
     }
 
     /** A list's heading row (its See all): {country, list}. A mood tile and a genre pill are content, not headings. */

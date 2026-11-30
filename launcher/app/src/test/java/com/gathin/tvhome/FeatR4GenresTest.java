@@ -78,4 +78,79 @@ public class FeatR4GenresTest {
         assertFalse(Today.seeAllRow(new int[]{-3, 1}));                   // a mood tile
         assertFalse(Today.seeAllRow("words"));
     }
+
+    // ---- language sections ----------------------------------------------------------------------------------
+
+    @Test
+    public void eachChosenLanguageButEnglishGetsLists() {
+        List<String[]> l = Charts.languagesFor(Arrays.asList("english", "hindi", "tamil"), false);
+        assertEquals(2, l.size());
+        assertEquals("hi", l.get(0)[1]);
+        assertEquals("ta", l.get(1)[1]);
+    }
+
+    @Test
+    public void withNoOtherLanguageHindiWhenIndiaIsOn() {
+        assertEquals("hi", Charts.languagesFor(new ArrayList<String>(), true).get(0)[1]);
+        assertEquals("hi", Charts.languagesFor(Arrays.asList("english"), true).get(0)[1]);
+        assertTrue(Charts.languagesFor(Arrays.asList("english"), false).isEmpty());
+        assertTrue(Charts.languagesFor(Arrays.asList("bhojpuri"), false).isEmpty());     // no lists for it: none
+    }
+
+    @Test
+    public void atMostThreeLanguages() {
+        assertEquals(Charts.MOST_LANGUAGES, Charts.languagesFor(Arrays.asList("hindi", "tamil", "telugu", "malayalam", "korean"), true).size());
+    }
+
+    @Test
+    public void everyIptvLanguageWordWithACodeIsKnown() {
+        for (String w : Xtream.languageWords()) {
+            if (w.equals("english") || w.equals("bhojpuri")) continue;   // English has the main lists; Bhojpuri has no ISO 639-1 code
+            assertEquals(w, 1, Charts.languagesFor(Arrays.asList(w), false).size());
+        }
+    }
+
+    @Test
+    public void aLanguageHasTopFilmsTopSeriesAndNew() {
+        List<String[]> cats = Charts.languageLists(Charts.languagesFor(Arrays.asList("hindi"), false));
+        assertEquals(3, cats.size());
+        assertEquals("Top Hindi films", cats.get(0)[1]);
+        assertEquals("Top Hindi series", cats.get(1)[1]);
+        assertEquals("New in Hindi", cats.get(2)[1]);
+        for (String[] c : cats) {
+            assertEquals("hi", Charts.languageOf(c));
+            assertTrue(c[4].contains("productionCountries: [\"IN\"]"));
+        }
+        assertTrue(Charts.languageLists(Charts.languagesFor(Arrays.asList("spanish"), false)).get(0)[4]
+                .contains("productionCountries: [\"ES\", \"MX\", \"AR\", \"CO\"]"));
+        assertEquals(null, Charts.languageOf(new String[]{"long", "", "smart"}));
+    }
+
+    @Test
+    public void aTitleIsInALanguageByWikidataElseByItsOffers() {
+        assertTrue(Charts.speaks("hi", Arrays.asList("hi"), new HashSet<String>()));                       // Drishyam 2
+        assertFalse(Charts.speaks("hi", Arrays.asList("ta"), new HashSet<>(Arrays.asList("hi", "ta"))));   // Jailer: Tamil, dubbed
+        assertTrue(Charts.speaks("hi", new ArrayList<String>(), new HashSet<>(Arrays.asList("hi"))));       // new, offered in Hindi only
+        assertTrue(Charts.speaks("hi", null, new HashSet<>(Arrays.asList("hi", "te"))));
+        assertFalse(Charts.speaks("hi", null, new HashSet<>(Arrays.asList("hi", "kn", "ml", "ta", "te")))); // a pan-India dub
+        assertFalse(Charts.speaks("hi", null, new HashSet<String>()));
+    }
+
+    @Test
+    public void aLanguageSectionKnowsItsLanguage() {
+        assertEquals("Hindi", Today.languageNamed("lang:hi")[2]);
+        assertEquals(null, Today.languageNamed("genre"));
+    }
+
+    @Test
+    public void sameLanguagesComparesCodesInOrder() {
+        List<String[]> a = Charts.languagesFor(Arrays.asList("hindi", "tamil"), false), b = Charts.languagesFor(Arrays.asList("tamil", "hindi"), false);
+        assertTrue(Charts.sameLanguages(a, Charts.languagesFor(Arrays.asList("hindi", "tamil"), false)));
+        assertFalse(Charts.sameLanguages(a, b));
+    }
+
+    @Test
+    public void tasteKnowsEuropean() {
+        assertEquals("European", Taste.genreName("eur"));
+    }
 }
