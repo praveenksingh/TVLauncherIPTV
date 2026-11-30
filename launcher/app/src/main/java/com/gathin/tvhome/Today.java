@@ -2536,12 +2536,15 @@ final class Today {
         }
         final android.content.Intent watch = service;
         final String watchName = serviceName;
-        String playWords = !mine.isEmpty() ? (mine.size() == 1 ? "Play on IPTV" : "On IPTV   ·   " + mine.size() + " versions")
+        // Begun on IPTV: how much is left (or the next episode), and Play opens the version that was begun.
+        final IptvStore.Seen left = iptvLeft(mine);
+        String playWords = left != null ? resumeWords(left.sub, left.pos, left.dur)
+                : !mine.isEmpty() ? (mine.size() == 1 ? "Play on IPTV" : "On IPTV   ·   " + mine.size() + " versions")
                 : watch != null ? "Watch on " + watchName : "Play trailer";
         acts.addView(playWide(playWords, () -> {
             if (!mine.isEmpty()) {
                 stayOpen = true;
-                a.startActivity(new android.content.Intent(a, IptvActivity.class).putExtra("item", mine.get(0).key()));
+                a.startActivity(new android.content.Intent(a, IptvActivity.class).putExtra("item", left != null ? left.itemKey : mine.get(0).key()));
             } else if (watch != null) {
                 stayOpen = true;
                 Charts.started(a.prefs(), item);
@@ -2627,7 +2630,8 @@ final class Today {
         setsDrawn = setsKey(sets, item);
 
         // The people in it, as round faces; their portraits come in one request.
-        boolean people = !Charts.kid && !info.people.isEmpty();
+        // Not when Extras "Follow people" is off: that switch is what puts the cast on a title page.
+        boolean people = !Charts.kid && !info.people.isEmpty() && Extras.on(a.prefs(), "x_people");
         if (people) {
             rowHeading("Cast & Crew");
             final LinearLayout faces = sideways();
@@ -3688,6 +3692,62 @@ final class Today {
         likeForIptv = t;
         iptvUnder = null;
         moreLike(t);
+    }
+
+    /**
+     * From the IPTV player: a title's own Encore page. `item` is Watch Next's entry for it ({title, year, tomato,
+     * id, country, ...}). Back from it goes back to the IPTV title page (see backToIptv).
+     */
+    void openTitleFromOutside(String[] item) {
+        if (item == null || item.length < 5 || item[0] == null || item[3] == null || item[4] == null) return;
+        if (page == null) forgetKept(MOVIES);
+        if (page == null) show(MOVIES, false);
+        if (page == null) return;
+        likeForIptv = null;
+        personNext = false;
+        openTitle(item);
+        iptvUnder = backs.isEmpty() ? null : backs.get(backs.size() - 1);   // what openTitle stepped from
+    }
+
+    /**
+     * From the IPTV player: a collection's page (`c` = {kind, Wikidata id, name}, as Franchise gives) or a
+     * connection's list (`c` = {CONNECTION_MARK + kind, key, label}, from Connections). Back from it goes back to
+     * the IPTV title page (see backToIptv).
+     */
+    void openCollectionFromOutside(String[] c) {
+        if (c == null || c.length < 3 || c[0] == null || c[1] == null || c[2] == null || c[1].isEmpty()) return;
+        if (Charts.kid || Profiles.kid(a)) return;                  // a child's title page shows neither row
+        if (page == null) forgetKept(MOVIES);
+        if (page == null) show(MOVIES, false);
+        if (page == null) return;
+        likeForIptv = null;
+        if (c[0].startsWith(CONNECTION_MARK))
+            openConnection(new Connections.Connection(c[0].substring(CONNECTION_MARK.length()), c[2], c[1]));
+        else openCollection(c);
+        iptvUnder = backs.isEmpty() ? null : backs.get(backs.size() - 1);
+    }
+
+    /** In front of a connection's kind in MainActivity.collectionIntent's array: a connection, not a collection. */
+    static final String CONNECTION_MARK = "connection:";
+
+    /** Where the IPTV player left one of `mine`: a film or episode begun, or a series' next episode; else null. */
+    private IptvStore.Seen iptvLeft(List<Xtream.Item> mine) {
+        if (mine == null || mine.isEmpty()) return null;
+        List<String> keys = new ArrayList<>();
+        for (Xtream.Item x : mine) keys.add(x.key());
+        for (IptvStore.Seen s : IptvStore.unfinished(a, 300)) if (keys.contains(s.itemKey)) return s;
+        return null;
+    }
+
+    /**
+     * What Play says for a title begun on IPTV: "Resume on IPTV · 1h 12m left" for a film, "Resume on IPTV ·
+     * S1 E3 · 12m left" for an episode, "Next on IPTV · S1 E4" for the episode after one watched to its end.
+     */
+    static String resumeWords(String sub, long pos, long dur) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^S(\\d+)\\s*E(\\d+)").matcher(sub == null ? "" : sub);
+        String ep = m.find() ? "S" + m.group(1) + " E" + m.group(2) : "";
+        if (pos == IptvStore.UP_NEXT) return ep.isEmpty() ? "Next episode on IPTV" : "Next on IPTV   ·   " + ep;
+        return "Resume on IPTV   ·   " + (ep.isEmpty() ? "" : ep + "   ·   ") + IptvActivity.shortLeft(Math.max(0, dur - pos)) + " left";
     }
 
     /** The title whose More like page the IPTV player asked for, until that page opens (openFetched). */
@@ -5387,9 +5447,10 @@ final class Today {
         pane.addView(name);
         // Play first, when it can play here: on IPTV, or the service its page found (that title's page is open).
         final List<Xtream.Item> mine = Xtream.matches(a, t[0], t[1], t[3].startsWith("ts"));
-        if (!mine.isEmpty()) quickRow(pane, "Play on IPTV", () -> {
+        final IptvStore.Seen left = iptvLeft(mine);
+        if (!mine.isEmpty()) quickRow(pane, left != null ? resumeWords(left.sub, left.pos, left.dur) : "Play on IPTV", () -> {
             stayOpen = page != null;
-            a.startActivity(new android.content.Intent(a, IptvActivity.class).putExtra("item", mine.get(0).key()));
+            a.startActivity(new android.content.Intent(a, IptvActivity.class).putExtra("item", left != null ? left.itemKey : mine.get(0).key()));
         });
         for (final int f : markOrder(listFlag)) {
             quickRow(pane, quickWords(f, flags, listFlag), () -> {
