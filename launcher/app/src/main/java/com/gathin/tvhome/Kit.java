@@ -352,6 +352,58 @@ final class Kit {
         return d;
     }
 
+    /**
+     * An arrow press on a page that glides, answered whole here: Android's own arrowScroll, when the next thing is
+     * more than half a screen off (or there is none), started a scroll of its own measured from mid-glide, and
+     * the two fought (the page shook, the selection could be lost). The next thing near: it is selected (its
+     * selection glides the page). Else the page glides a step (`max`) that way from where the glide is heading
+     * (`at`); when that step would leave the selected thing `f` off the screen, the next thing is selected instead,
+     * and with no next thing the step stops where `f` still shows. False: nothing moved.
+     */
+    static boolean glidingArrow(ViewGroup s, View f, View next, int direction, int at, int range, int max, IntTo glideTo) {
+        boolean across = direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT;
+        int size = across ? s.getWidth() : s.getHeight();
+        android.graphics.Rect r = new android.graphics.Rect();
+        if (next != null) {
+            next.getDrawingRect(r);
+            s.offsetDescendantRectToMyCoords(next, r);
+            if (within(across ? r.left : r.top, across ? r.right : r.bottom, at, size, max)) return next.requestFocus(direction);
+        }
+        f.getDrawingRect(r);
+        s.offsetDescendantRectToMyCoords(f, r);
+        boolean forward = direction == View.FOCUS_DOWN || direction == View.FOCUS_RIGHT;
+        int to = arrowStep(at, size, max, range, across ? r.left : r.top, across ? r.right : r.bottom, forward, next != null);
+        if (to < 0) return next.requestFocus(direction);
+        if (to == at) return false;
+        glideTo.to(to);
+        return true;
+    }
+
+    /** Where a gliding page goes to (see glidingArrow). */
+    interface IntTo {
+        void to(int at);
+    }
+
+    /** As ScrollView's own test: the span start..end is within `max` of what shows from `at` (`size` long). */
+    static boolean within(int start, int end, int at, int size, int max) {
+        return end + max >= at && start - max <= at + size;
+    }
+
+    /**
+     * Where glidingArrow's step goes: `max` on (or back) from `at`, kept within 0..range; -1 when the next thing
+     * should be selected instead, as the step would leave the selected span fStart..fEnd short of showing whole
+     * (`hasNext`); with nothing next, no further than keeps that span showing whole (and never backwards).
+     */
+    static int arrowStep(int at, int size, int max, int range, int fStart, int fEnd, boolean forward, boolean hasNext) {
+        int to = Math.max(0, Math.min(range, at + (forward ? max : -max)));
+        boolean fits = fEnd - fStart <= size;
+        boolean leaves = fits ? fStart < to || fEnd > to + size : fEnd <= to || fStart >= to + size;
+        if (!leaves) return to;
+        if (hasNext) return -1;
+        if (!fits) return at;
+        return forward ? Math.max(at, Math.min(to, fStart)) : Math.min(at, Math.max(to, fEnd - size));
+    }
+
     /** A plain up-and-down scroller whose Up and Down always reach the next thing, however long its page is. */
     static ScrollView scroller(Context c) {
         return new Scroller(c);
@@ -536,21 +588,14 @@ final class Kit {
                 // (requestChildFocus). Android's own arrowScroll would start a second, jumpy scroll of its own.
                 if (glide != null && f != null && f != this) {
                     View next = only != null ? only : android.view.FocusFinder.getInstance().findNextFocus(this, f, direction);
-                    if (next != null && next != f && near(next)) return next.requestFocus(direction);
+                    final int at = glide.base(), range = range();
+                    return glidingArrow(this, f, next == f ? null : next, direction, at, range, getMaxScrollAmount(),
+                            to -> glide.by(to - at, range));
                 }
                 return super.arrowScroll(direction);
             } finally {
                 only = null;
             }
-        }
-
-        /** As ScrollView's own test: the thing is within half a screen of what shows (else it scrolls a step first). */
-        private boolean near(View v) {
-            android.graphics.Rect r = new android.graphics.Rect();
-            v.getDrawingRect(r);
-            offsetDescendantRectToMyCoords(v, r);
-            int max = getMaxScrollAmount(), at = glide.base();
-            return r.bottom + max >= at && r.top - max <= at + getHeight();
         }
 
         @Override

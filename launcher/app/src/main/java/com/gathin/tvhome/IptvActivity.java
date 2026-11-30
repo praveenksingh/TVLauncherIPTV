@@ -1550,9 +1550,16 @@ public class IptvActivity extends Activity {
 
         @Override
         public boolean arrowScroll(int direction) {
-            only = Kit.nextWithin(this, findFocus(), direction);
+            View f = findFocus();
+            only = Kit.nextWithin(this, f, direction);
             placing = moving(true);
             try {
+                // While it glides, the press is answered from where the glide is heading (Kit.glidingArrow).
+                if (run != null && f != null && f != this) {
+                    View next = only != null ? only : android.view.FocusFinder.getInstance().findNextFocus(this, f, direction);
+                    return Kit.glidingArrow(this, f, next == f ? null : next, direction, runTo, range(), getMaxScrollAmount(),
+                            to -> glide(to, glideMs()));
+                }
                 return super.arrowScroll(direction);
             } finally {
                 only = null;
@@ -1595,12 +1602,15 @@ public class IptvActivity extends Activity {
             if (getScrollY() != y) scrollTo(x, y);
         }
 
+        private int range() {
+            View c = getChildAt(0);
+            return c == null ? 0 : Math.max(0, c.getHeight() - (getHeight() - getPaddingTop() - getPaddingBottom()));
+        }
+
         /** Glides to `y` (kept within the page) in `ms`, on from wherever it is now. */
         void glide(int y, int ms) {
-            View c = getChildAt(0);
-            if (c == null) return;
-            int range = Math.max(0, c.getHeight() - (getHeight() - getPaddingTop() - getPaddingBottom()));
-            final int to = Math.max(0, Math.min(range, y));
+            if (getChildAt(0) == null) return;
+            final int to = Math.max(0, Math.min(range(), y));
             if (run != null && runTo == to) return;
             if (run != null) run.cancel();
             run = null;
@@ -1663,9 +1673,16 @@ public class IptvActivity extends Activity {
 
         @Override
         public boolean arrowScroll(int direction) {
-            only = next(findFocus(), direction);
+            View f = findFocus();
+            only = next(f, direction);
             placing = moving(false);
             try {
+                // While it glides, the press is answered from where the glide is heading (Kit.glidingArrow).
+                if (run != null && f != null && f != this) {
+                    View next = only != null ? only : android.view.FocusFinder.getInstance().findNextFocus(this, f, direction);
+                    return Kit.glidingArrow(this, f, next == f ? null : next, direction, runTo, range(), getMaxScrollAmount(),
+                            this::glide);
+                }
                 return super.arrowScroll(direction);
             } finally {
                 only = null;
@@ -1707,11 +1724,14 @@ public class IptvActivity extends Activity {
             if (getScrollX() != x) scrollTo(x, y);
         }
 
-        private void glide(int x) {
+        private int range() {
             View c = getChildAt(0);
-            if (c == null) return;
-            int range = Math.max(0, c.getWidth() - (getWidth() - getPaddingLeft() - getPaddingRight()));
-            final int to = Math.max(0, Math.min(range, x));
+            return c == null ? 0 : Math.max(0, c.getWidth() - (getWidth() - getPaddingLeft() - getPaddingRight()));
+        }
+
+        private void glide(int x) {
+            if (getChildAt(0) == null) return;
+            final int to = Math.max(0, Math.min(range(), x));
             if (run != null && runTo == to) return;
             if (run != null) run.cancel();
             run = null;

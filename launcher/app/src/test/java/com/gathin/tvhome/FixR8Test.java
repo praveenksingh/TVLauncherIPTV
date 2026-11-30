@@ -44,4 +44,37 @@ public class FixR8Test {
         Connections.Kept.write("lists-c.json");
         assertTrue(new File(d, "lists-c.json").exists());
     }
+
+    // ---- a gliding page's far step (Kit.glidingArrow) ----
+
+    @Test
+    public void aFarStepGoesHalfAScreenOnFromWhereTheGlideIsHeading() {
+        // Heading to 1000 on a 1000-tall screen: the selected row still shows after a 500 step either way.
+        assertEquals(1500, Kit.arrowStep(1000, 1000, 500, 5000, 1600, 1700, true, true));
+        assertEquals(500, Kit.arrowStep(1000, 1000, 500, 5000, 1200, 1300, false, true));
+    }
+
+    @Test
+    public void aStepThatWouldLoseTheSelectionSelectsTheNextThingInstead() {
+        assertEquals(-1, Kit.arrowStep(1000, 1000, 500, 5000, 1000, 1100, true, true));
+    }
+
+    @Test
+    public void withNothingNextTheStepStopsWhereTheSelectionStillShows() {
+        assertEquals(1000, Kit.arrowStep(1000, 1000, 500, 5000, 1000, 1100, true, false));
+        assertEquals(1200, Kit.arrowStep(1000, 1000, 500, 5000, 1200, 1300, true, false));
+        assertEquals(800, Kit.arrowStep(1000, 1000, 500, 5000, 1700, 1800, false, false));
+    }
+
+    @Test
+    public void theStepKeepsToThePage() {
+        assertEquals(1200, Kit.arrowStep(1000, 1000, 500, 1200, 1500, 1600, true, true));
+        assertEquals(0, Kit.arrowStep(200, 1000, 500, 5000, 300, 400, false, true));
+    }
+
+    @Test
+    public void nearIsWithinHalfAScreenOfWhatShows() {
+        assertTrue(Kit.within(2400, 2500, 1000, 1000, 500));
+        assertFalse(Kit.within(2600, 2700, 1000, 1000, 500));
+    }
 }
