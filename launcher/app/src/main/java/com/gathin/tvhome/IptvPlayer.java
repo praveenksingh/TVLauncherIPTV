@@ -1216,6 +1216,18 @@ public class IptvPlayer extends Activity implements Player.Listener {
             return;
         }
         if (videoW == 0) return;                 // not before the picture's size is known: a 4K or HDR film never gets one
+        // EGL is tried once per run of the app before any GPU view is made; until it answers, the plain picture stays.
+        Boolean gpu = PictureView.usable();
+        if (gpu == null) {
+            PictureView.probe(() -> {
+                if (player != null) applyPicture();
+            });
+            return;
+        }
+        if (!gpu) {
+            plainPicture();
+            return;
+        }
         try {
             final PictureView[] me = new PictureView[1];
             me[0] = new PictureView(this, out -> {
@@ -1830,7 +1842,11 @@ public class IptvPlayer extends Activity implements Player.Listener {
         }
         // Picture types: drawn through the GPU, only for ordinary pictures up to 1080p (HDR and 4K go to the TV as sent).
         label(body, "PICTURE   ·   DYNAMIC SUGGESTED");
-        if (pictureBroken || !PictureMode.allowed(videoW, videoH, videoTransfer)) {
+        if (pictureBroken || Boolean.FALSE.equals(PictureView.usable())) {
+            TextView note = text("Picture types aren't available on this TV", 12, 0x99FFFFFF);
+            note.setPadding(px(14), px(4), px(14), 0);
+            body.addView(note);
+        } else if (!PictureMode.allowed(videoW, videoH, videoTransfer)) {
             TextView note = text("Not for HDR or 4K: the TV's own picture settings apply", 12, 0x99FFFFFF);
             note.setPadding(px(14), px(4), px(14), 0);
             body.addView(note);

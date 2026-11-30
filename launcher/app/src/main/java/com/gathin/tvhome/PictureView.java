@@ -55,6 +55,109 @@ final class PictureView extends GLSurfaceView implements GLSurfaceView.Renderer,
     private long lastMeasure, lastProbeDrawn;
     private final ByteBuffer probe = ByteBuffer.allocateDirect(PROBE_W * PROBE_H * 4).order(ByteOrder.nativeOrder());
 
+    // ---- the EGL probe: once per process, before any PictureView is made ----------------------------------------
+
+    /** RGBA 8888, no depth, ES 2, usable for windows and pbuffers: what the probe asks for and the view then uses. */
+    private static final int[] CONFIG = {EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_DEPTH_SIZE, 0, EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT | EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE};
+    private static final int EGL_CONTEXT_CLIENT_VERSION = 0x3098;
+
+    /** null: not probed yet; then whether this TV can draw picture types at all. */
+    private static volatile Boolean usable;
+    private static boolean probing;
+    private static final java.util.List<Runnable> waiting = new java.util.ArrayList<>();
+
+    static Boolean usable() {
+        return usable;
+    }
+
+    /**
+     * Tries EGL once on a worker thread (display, an ES 2 config, a context on a 1x1 pbuffer, made current, then
+     * all destroyed) and keeps the answer. `done` runs on the main thread once it is known.
+     */
+    static void probe(Runnable done) {
+        final Handler main = new Handler(Looper.getMainLooper());
+        synchronized (waiting) {
+            if (usable != null) {
+                main.post(done);
+                return;
+            }
+            waiting.add(done);
+            if (probing) return;
+            probing = true;
+        }
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                ok = tryEgl();
+            } catch (Throwable t) {
+                Log.w(TAG, "picture types unavailable: " + t.getClass().getSimpleName());
+            }
+            final java.util.List<Runnable> run;
+            synchronized (waiting) {
+                usable = ok;
+                probing = false;
+                run = new java.util.ArrayList<>(waiting);
+                waiting.clear();
+            }
+            for (Runnable r : run) main.post(r);
+        }, "picture-probe").start();
+    }
+
+    private static boolean tryEgl() {
+        android.opengl.EGLDisplay d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        if (d == EGL14.EGL_NO_DISPLAY) return false;
+        int[] v = new int[2];
+        if (!EGL14.eglInitialize(d, v, 0, v, 1)) return false;
+        android.opengl.EGLContext ctx = EGL14.EGL_NO_CONTEXT;
+        android.opengl.EGLSurface pb = EGL14.EGL_NO_SURFACE;
+        try {
+            android.opengl.EGLConfig[] cfg = new android.opengl.EGLConfig[1];
+            int[] n = new int[1];
+            if (!EGL14.eglChooseConfig(d, CONFIG, 0, cfg, 0, 1, n, 0) || n[0] < 1 || cfg[0] == null) return false;
+            ctx = EGL14.eglCreateContext(d, cfg[0], EGL14.EGL_NO_CONTEXT, new int[]{EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+            if (ctx == null || ctx == EGL14.EGL_NO_CONTEXT) return false;
+            pb = EGL14.eglCreatePbufferSurface(d, cfg[0], new int[]{EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE}, 0);
+            if (pb == null || pb == EGL14.EGL_NO_SURFACE) return false;
+            return EGL14.eglMakeCurrent(d, pb, pb, ctx);
+        } finally {
+            EGL14.eglMakeCurrent(d, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+            if (pb != null && pb != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(d, pb);
+            if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(d, ctx);
+            EGL14.eglTerminate(d);
+        }
+    }
+
+    /** The probe's config, chosen the same way through GLSurfaceView's EGL10 interface. */
+    private static final class ProvenConfig implements GLSurfaceView.EGLConfigChooser {
+        @Override
+        public javax.microedition.khronos.egl.EGLConfig chooseConfig(javax.microedition.khronos.egl.EGL10 egl,
+                                                                      javax.microedition.khronos.egl.EGLDisplay display) {
+            javax.microedition.khronos.egl.EGLConfig[] cfg = new javax.microedition.khronos.egl.EGLConfig[1];
+            int[] n = new int[1];
+            if (!egl.eglChooseConfig(display, CONFIG, cfg, 1, n) || n[0] < 1) throw new IllegalArgumentException("no config");
+            return cfg[0];
+        }
+    }
+
+    /** An ES 2 context, as the probe made. */
+    private static final class Es2Context implements GLSurfaceView.EGLContextFactory {
+        @Override
+        public javax.microedition.khronos.egl.EGLContext createContext(javax.microedition.khronos.egl.EGL10 egl,
+                                                                       javax.microedition.khronos.egl.EGLDisplay display,
+                                                                       javax.microedition.khronos.egl.EGLConfig config) {
+            return egl.eglCreateContext(display, config, javax.microedition.khronos.egl.EGL10.EGL_NO_CONTEXT,
+                    new int[]{EGL_CONTEXT_CLIENT_VERSION, 2, javax.microedition.khronos.egl.EGL10.EGL_NONE});
+        }
+
+        @Override
+        public void destroyContext(javax.microedition.khronos.egl.EGL10 egl, javax.microedition.khronos.egl.EGLDisplay display,
+                                   javax.microedition.khronos.egl.EGLContext context) {
+            egl.eglDestroyContext(display, context);
+        }
+    }
+
     /** Run on the main thread once if the GPU path fails in any way: the player goes back to its plain picture. */
     private volatile Runnable onFail;
     private volatile boolean failed;
@@ -78,6 +181,9 @@ final class PictureView extends GLSurfaceView implements GLSurfaceView.Renderer,
         super(c);
         this.target = target;
         setEGLContextClientVersion(2);
+        // The same config and context the probe proved, so the GL thread never meets an EGL failure of its own.
+        setEGLConfigChooser(new ProvenConfig());
+        setEGLContextFactory(new Es2Context());
         setRenderer(this);
         setRenderMode(RENDERMODE_WHEN_DIRTY);
     }
