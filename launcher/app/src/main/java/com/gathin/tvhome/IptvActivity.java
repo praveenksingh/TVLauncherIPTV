@@ -5805,7 +5805,9 @@ public class IptvActivity extends Activity {
         below.setClipToPadding(false);
         body.addView(below);
         final LinearLayout peopleBlock = new LinearLayout(this), aboutBlock = new LinearLayout(this);
-        for (LinearLayout blk : new LinearLayout[]{peopleBlock, aboutBlock}) {
+        // Last on the page, More Like This: below everything that fills in late, so its arrival never moves the selector.
+        final LinearLayout likeBlock = new LinearLayout(this);
+        for (LinearLayout blk : new LinearLayout[]{peopleBlock, aboutBlock, likeBlock}) {
             blk.setOrientation(LinearLayout.VERTICAL);
             blk.setClipChildren(false);
             blk.setClipToPadding(false);
@@ -5814,7 +5816,35 @@ public class IptvActivity extends Activity {
         }
 
         final boolean[] built = {false};
-        titleFill = () -> {
+        final boolean cameBack = backing;
+        final boolean likeOn = Extras.on(Profiles.prefs(this), "x_similar") && !Charts.kid && !Profiles.kid(this);
+        final boolean[] likeAsked = {!likeOn};
+        // Asked once the rows above it are in (the lookup's, and a series' episodes): read from the stick only.
+        final Runnable likeRow = () -> {
+            if (likeAsked[0] || !built[0] || (series && (episodes == null || !episodesFor.equals(x.key())))) return;
+            likeAsked[0] = true;
+            final int pageGen = gen;
+            final Charts.Info details = matchInfo;
+            final String genres = details != null && !details.genres.isEmpty() ? details.genres : provider != null ? provider[3] : "";
+            final String langs = Xtream.languageFilter(this), rank = Xtream.rank(this);
+            final List<String> hiddenCats = hidden(x.kind);
+            Ui.work(() -> {
+                List<Xtream.Item> got;
+                try {
+                    got = likeThis(x, genres, langs, rank, hiddenCats, 16);
+                } catch (Exception e) {
+                    Log.w(TAG, "more like this failed: " + e.getClass().getSimpleName());
+                    got = new ArrayList<>();
+                }
+                final List<Xtream.Item> similar = got;
+                main.post(() -> {
+                    if (pageGen != gen || similar.isEmpty()) return;
+                    showLike(likeBlock, aboutBlock.getVisibility() == View.VISIBLE, x, similar, cameBack);
+                });
+            });
+        };
+
+        final Runnable fillTop = () -> {
             final String[] m = match;
             final Charts.Info details = matchInfo;
             String genres = details != null && !details.genres.isEmpty() ? details.genres : provider != null ? provider[3] : "";
@@ -5947,6 +5977,10 @@ public class IptvActivity extends Activity {
                 aboutBlock.setVisibility(View.VISIBLE);
             }
         };
+        titleFill = () -> {
+            fillTop.run();
+            likeRow.run();
+        };
         titleFill.run();
         if (!series) return;
 
@@ -6041,6 +6075,75 @@ public class IptvActivity extends Activity {
             row.animate().alpha(1f).setDuration(Ui.REVEAL_MS).start();
         };
         titleEpisodes.run();
+    }
+
+    /** The title page and the More Like This card left from it ("page key>card key"), for Back to come back to. */
+    private String likeLeft = "";
+
+    /**
+     * More Like This: the account's own films or series most like `x` (see IptvStore.likeness), its best version
+     * of each, without the titles the viewer disliked or has watched (as Watch Next leaves them out). `genres` are
+     * the page's own (the catalogue's or the provider's). Reads the stick only: off the main thread.
+     */
+    private List<Xtream.Item> likeThis(Xtream.Item x, String genres, String langs, String rank, List<String> hidden, int most) {
+        String[] meta = db.meta(titleKey(x));
+        String own = db.genreOf(x);
+        String all = genres + "," + own + (genres.isEmpty() && meta != null && meta[3] != null ? "," + meta[3] : "");
+        IptvStore.Like t = new IptvStore.Like(x, all, x.rating);
+        List<IptvStore.Like> ranked = IptvStore.mostLike(t, db.likeCandidates(x, t.genres, t.base, langs, hidden), most * 2);
+        SharedPreferences p = Profiles.prefs(this);
+        List<String[]> mine = new ArrayList<>();
+        for (org.json.JSONArray m : Library.raw(p)) {
+            mine.add(new String[]{m.optString(0), m.optString(1), m.optString(2), m.optString(3), m.optString(4), m.optString(11)});
+        }
+        List<Xtream.Item> out = new ArrayList<>();
+        for (IptvStore.Like c : ranked) {
+            if (out.size() >= most) break;
+            String[] h = mine.isEmpty() ? null : ownEntry(c.item, mine);
+            int flags = h == null ? 0 : Library.flags(p, h[3]);
+            if ((flags & Library.DISLIKED) != 0 || Library.hidden(p, flags)) continue;
+            // The best version for this owner stands for the title, as on every other row.
+            List<Xtream.Item> v = db.versions(c.item, rank);
+            Xtream.Item best = v.isEmpty() ? c.item : v.get(0);
+            best.versions = Math.max(1, v.size());
+            out.add(best);
+        }
+        return out;
+    }
+
+    /**
+     * Fills the title page's last row: posters as on Home, each opening its own page. Coming Back from one of
+     * them, the selector returns to that poster, unless the viewer has moved it meanwhile.
+     */
+    private void showLike(LinearLayout block, boolean afterAbout, Xtream.Item x, List<Xtream.Item> similar, boolean cameBack) {
+        TextView h = rowHeading("More Like This");
+        if (afterAbout) h.setPadding(0, 0, 0, px(6));             // the About cards above already leave a gap
+        block.addView(h);
+        HorizontalScrollView hs = Kit.strip(this);
+        LinearLayout row = new LinearLayout(this);
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
+        row.setPadding(0, px(6), px(20), px(40));
+        hs.addView(row);
+        final String page = titleKey(x) + ">";
+        View back = null;
+        for (final Xtream.Item y : similar) {
+            Cell c = posterCell(px(118));
+            bindPoster(c, y);
+            c.itemView.setOnClickListener(v -> {
+                likeLeft = page + y.key();
+                activate(y, null);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(130), -2);
+            lp.setMarginEnd(px(8));
+            row.addView(c.itemView, lp);
+            if (cameBack && likeLeft.equals(page + y.key())) back = c.itemView;
+        }
+        block.addView(hs);
+        head(h, hs);
+        block.setVisibility(View.VISIBLE);
+        View now = root.findFocus();
+        if (back != null && (now == null || "first".equals(now.getTag()))) back.requestFocus();
     }
 
     /** The wide picture of the title page now showing, for the lookup to fill; and the address the lookup found. */
