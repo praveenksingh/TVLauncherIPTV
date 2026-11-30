@@ -3661,12 +3661,18 @@ final class Today {
         return t;
     }
 
-    /** From the IPTV player: a director's or actor's page, opened on Watch Next. `who` is {name, role, id}. */
+    /**
+     * From the IPTV player: a director's or actor's page, opened on Watch Next. `who` is {name, role, id}. Back
+     * from it goes back to the IPTV title page (see backToIptv).
+     */
     void openPersonFromOutside(String[] who) {
         if (page == null) forgetKept(MOVIES);
         if (who == null || who.length < 3) return;
         if (page == null) show(MOVIES, false);
-        if (page != null) openPerson(who);
+        if (page == null) return;
+        likeForIptv = null;
+        openPerson(who);
+        iptvUnder = backs.isEmpty() ? null : backs.get(backs.size() - 1);   // what openPerson stepped from
     }
 
     /**
@@ -3686,10 +3692,10 @@ final class Today {
 
     /** The title whose More like page the IPTV player asked for, until that page opens (openFetched). */
     private String[] likeForIptv;
-    /** The page under that More like page: Back onto it goes back to the IPTV player instead. */
+    /** The page under that More like page (or person page): Back onto it goes back to the IPTV player instead. */
     private Object[] iptvUnder;
 
-    /** Back from the More like page the IPTV player opened: Encore steps back as usual, and IPTV comes back in front. */
+    /** Back from the More like or person page the IPTV player opened: Encore steps back as usual, and IPTV comes back in front. */
     private void backToIptv() {
         if (iptvUnder == null || backs.isEmpty() || backs.get(backs.size() - 1) != iptvUnder) return;
         iptvUnder = null;
