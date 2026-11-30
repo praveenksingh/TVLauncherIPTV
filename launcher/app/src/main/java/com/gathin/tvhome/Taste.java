@@ -30,7 +30,7 @@ final class Taste {
             {"scf", "Sci-Fi", Ui.CYAN}, {"doc", "Documentary", Ui.GREEN}, {"hrr", "Horror", Ui.PINK}, {"rma", "Romance", 0xFFFF7AA8},
             {"crm", "Crime", Ui.PURPLE}, {"fnt", "Fantasy", Ui.MINT}, {"ani", "Animation", Ui.ORANGE}, {"fml", "Family", Ui.TEAL},
             {"hst", "History", 0xFFC9A46B}, {"msc", "Music", 0xFFE08BFF}, {"war", "War", 0xFF9AA5B1}, {"wsn", "Western", 0xFFD08A4E},
-            {"spt", "Sport", 0xFF8BE04E}, {"rly", "Reality", 0xFFFFB3A0},
+            {"spt", "Sport", 0xFF8BE04E}, {"rly", "Reality", 0xFFFFB3A0}, {"eur", "European", 0xFF7FA7FF},
     };
 
     private Taste() {

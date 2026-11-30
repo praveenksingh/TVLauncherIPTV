@@ -114,6 +114,15 @@ final class Charts {
             {"g_fnt", "Fantasy", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"fnt\"]}", "0", ""},
             {"g_ani", "Animation", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"ani\"]}", "0", ""},
             {"g_fml", "Family", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"fml\"]}", "0", ""},
+            // The rest of the source's genres, so every one has a list (off until switched on; the Genres shelf
+            // opens any of them). Its "Made in Europe" is called European here, as in the recommendations line.
+            {"g_hst", "History", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"hst\"]}", "0", ""},
+            {"g_msc", "Music", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"msc\"]}", "0", ""},
+            {"g_rly", "Reality", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"rly\"]}", "0", ""},
+            {"g_spt", "Sport", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"spt\"]}", "0", ""},
+            {"g_war", "War", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"war\"]}", "0", ""},
+            {"g_wsn", "Western", "genre", "", "sortBy: POPULAR, filter: {%P genres: [\"wsn\"]}", "0", ""},
+            {"g_eur", "European", "genre", "Made in Europe", "sortBy: POPULAR, filter: {%P genres: [\"eur\"]}", "0", ""},
     };
     static {
         CATS = BASE;
@@ -125,7 +134,13 @@ final class Charts {
      * there are likes to go on).
      */
     static void rebuild(SharedPreferences p) {
+        MainActivity m = MainActivity.instance == null ? null : MainActivity.instance.get();
+        if (m != null) languages = languagesFor(Xtream.chosen(m), countryOn(p, INDIA));
         List<String[]> rows = new ArrayList<>(java.util.Arrays.asList(BASE));
+        // The languages' lists go after the smart picks, before the genres (Today draws a section for each).
+        int at = rows.size();
+        for (int i = 0; i < rows.size(); i++) if ("genre".equals(rows.get(i)[2]) && at == rows.size()) at = i;
+        rows.addAll(at, languageLists(languages));
         if (!kid && Extras.on(p, "x_family")) {
             final Map<String, Integer> tastes = Library.tastes(p);
             List<String> g = new ArrayList<>();
@@ -141,6 +156,83 @@ final class Charts {
                     "sortBy: POPULAR, filter: {%P genres: [" + gs + "], ageCertifications: [\"G\", \"PG\", \"TV-G\", \"TV-PG\", \"TV-Y7\"]}", "1", ""});
         }
         CATS = rows.toArray(new String[0][]);
+    }
+
+    /**
+     * The Genres shelf: every genre list in `cats` (switched on or not), by name, as indexes into `cats`. A
+     * child's profile gets none: genre lists are not rated for children.
+     */
+    static List<Integer> genreShelf(String[][] cats, boolean kid) {
+        List<Integer> out = new ArrayList<>();
+        if (kid) return out;
+        for (int i = 0; i < cats.length; i++) if ("genre".equals(cats[i][2])) out.add(i);
+        java.util.Collections.sort(out, (x, y) -> cats[x][1].compareTo(cats[y][1]));
+        return out;
+    }
+
+    /**
+     * The languages Encore can make lists for: {IPTV's word for it, ISO 639-1 code, name, the countries that
+     * make most of its films and series}. The source cannot ask by language, so a list asks for titles made in
+     * those countries and keeps the ones in the language (see speaks).
+     */
+    static final String[][] LANGUAGES = {
+            {"hindi", "hi", "Hindi", "IN"}, {"bengali", "bn", "Bengali", "IN\", \"BD"}, {"tamil", "ta", "Tamil", "IN\", \"LK"},
+            {"telugu", "te", "Telugu", "IN"}, {"malayalam", "ml", "Malayalam", "IN"}, {"kannada", "kn", "Kannada", "IN"},
+            {"marathi", "mr", "Marathi", "IN"}, {"punjabi", "pa", "Punjabi", "IN\", \"PK"}, {"gujarati", "gu", "Gujarati", "IN"},
+            {"urdu", "ur", "Urdu", "PK\", \"IN"}, {"odia", "or", "Odia", "IN"}, {"assamese", "as", "Assamese", "IN"},
+            {"nepali", "ne", "Nepali", "NP\", \"IN"}, {"turkish", "tr", "Turkish", "TR"},
+            {"arabic", "ar", "Arabic", "EG\", \"SA\", \"AE\", \"LB\", \"JO\", \"MA"}, {"spanish", "es", "Spanish", "ES\", \"MX\", \"AR\", \"CO"},
+            {"french", "fr", "French", "FR\", \"BE\", \"CA"}, {"german", "de", "German", "DE\", \"AT\", \"CH"}, {"italian", "it", "Italian", "IT"},
+            {"korean", "ko", "Korean", "KR"}, {"japanese", "ja", "Japanese", "JP"}, {"chinese", "zh", "Chinese", "CN\", \"TW\", \"HK"},
+            {"russian", "ru", "Russian", "RU"}, {"portuguese", "pt", "Portuguese", "BR\", \"PT"}, {"albanian", "sq", "Albanian", "AL"},
+            {"polish", "pl", "Polish", "PL"}, {"dutch", "nl", "Dutch", "NL\", \"BE"}, {"greek", "el", "Greek", "GR\", \"CY"},
+            {"persian", "fa", "Persian", "IR"}, {"thai", "th", "Thai", "TH"}, {"indonesian", "id", "Indonesian", "ID"},
+    };
+    /** India's place in COUNTRIES. */
+    private static final int INDIA = 1;
+    /** At most this many languages get lists: each adds a section and three lists to the hourly request. */
+    static final int MOST_LANGUAGES = 3;
+    /** The languages that have lists now (rows of LANGUAGES), from IPTV's Language setting. */
+    static List<String[]> languages = new ArrayList<>();
+
+    /**
+     * The languages to make lists for, from IPTV's Language setting (its words, "hindi"): each chosen one but
+     * English, in the order chosen. With none (every language, or English only), Hindi when India is one of
+     * the countries, else none.
+     */
+    static List<String[]> languagesFor(List<String> chosen, boolean india) {
+        List<String[]> out = new ArrayList<>();
+        for (String w : chosen)
+            for (String[] l : LANGUAGES) if (l[0].equals(w) && out.size() < MOST_LANGUAGES) out.add(l);
+        if (out.isEmpty() && india) out.add(LANGUAGES[0]);
+        return out;
+    }
+
+    /** Each language's three lists: its top films, its top series, and what is new in it (this year or last). */
+    static List<String[]> languageLists(List<String[]> langs) {
+        List<String[]> out = new ArrayList<>();
+        for (String[] l : langs) {
+            String made = "productionCountries: [\"" + l[3] + "\"]";
+            out.add(new String[]{"l_" + l[1] + "_m", "Top " + l[2] + " films", "lang", "", "sortBy: POPULAR, filter: {%P objectTypes: [MOVIE], " + made + "}", "1", ""});
+            out.add(new String[]{"l_" + l[1] + "_s", "Top " + l[2] + " series", "lang", "", "sortBy: POPULAR, filter: {%P objectTypes: [SHOW], " + made + "}", "1", ""});
+            out.add(new String[]{"l_" + l[1] + "_n", "New in " + l[2], "lang", "Released this year or last", "sortBy: POPULAR, filter: {%P releaseYear: {min: %L}, " + made + "}", "1", ""});
+        }
+        return out;
+    }
+
+    /** The language code of a language list ("hi" for "l_hi_m"), or null for any other list. */
+    static String languageOf(String[] cat) {
+        return cat[0].startsWith("l_") ? cat[0].substring(2, cat[0].lastIndexOf('_')) : null;
+    }
+
+    /**
+     * Whether a title is in language `iso`: as Wikidata gives its original languages (`known`), or, for a title
+     * Wikidata does not know yet (new ones mostly), when a service offers it in that language and at most one
+     * other. A dubbed release offered in five Indian languages tells nothing about which it was made in.
+     */
+    static boolean speaks(String iso, List<String> known, java.util.Collection<String> audio) {
+        if (known != null && !known.isEmpty()) return known.contains(iso);
+        return audio.contains(iso) && audio.size() <= 2;
     }
 
     /** Mood buttons: {name, list arguments}. Each press gives five picks drawn from the forty most popular. */
@@ -572,6 +664,12 @@ final class Charts {
             restored = true;
             restore(p);
         }
+        // IPTV's Language setting changed since the lists were made: the language lists follow it, fetched now.
+        List<String[]> langs = languagesFor(Xtream.chosen(a), countryOn(p, INDIA));
+        if (!sameLanguages(langs, languages)) {
+            rebuild(p);
+            force = true;
+        }
         if (fetching || !anyOn(p) || !Today.moviesOn(p)) return;
         if (!force && System.currentTimeMillis() - fetchedAt < MAX_AGE_MS) return;
         fetching = true;
@@ -628,14 +726,112 @@ final class Charts {
 
     private static final String NODE = " { edges { node { id ... on Show { totalSeasonCount } content(country: %s, language: \"en\") { title originalReleaseYear originalReleaseDate runtime backdrops(profile: S1440, format: WEBP) { backdropUrl } scoring { tomatoMeter imdbScore } } } } } ";
 
+    /** As NODE, with what tells a title's language: its IMDb id (for Wikidata) and the audio its offers have. */
+    private static final String LANG_NODE = NODE.replace("content(country: %s, language: \"en\") {",
+            "offers(country: %s, platform: WEB) { audioLanguages } content(country: %s, language: \"en\") { externalIds { imdbId }");
+
+    /** The titles of `edges` in language `iso` (see speaks), in order, at most `most`. Network call: Wikidata. */
+    private static List<String[]> inLanguage(JSONArray edges, String cc, String iso, int most) throws Exception {
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < edges.length(); i++) ids.add(imdbOf(edges.getJSONObject(i).getJSONObject("node")));
+        Map<String, List<String>> known = originalLanguages(ids);
+        List<String[]> all = parse(edges, cc), out = new ArrayList<>();
+        for (int i = 0; i < all.size() && out.size() < most; i++) {
+            JSONObject node = edges.getJSONObject(i).getJSONObject("node");
+            java.util.Set<String> audio = new java.util.HashSet<>();
+            JSONArray offers = node.optJSONArray("offers");
+            for (int o = 0; offers != null && o < offers.length(); o++) {
+                JSONArray al = offers.getJSONObject(o).optJSONArray("audioLanguages");
+                for (int k = 0; al != null && k < al.length(); k++) audio.add(al.optString(k));
+            }
+            if (speaks(iso, known.get(ids.get(i)), audio)) out.add(all.get(i));
+        }
+        return out;
+    }
+
+    private static String imdbOf(JSONObject node) {
+        JSONObject content = node.optJSONObject("content"), ext = content == null ? null : content.optJSONObject("externalIds");
+        return ext == null || ext.isNull("imdbId") ? "" : ext.optString("imdbId");
+    }
+
+    /** Original languages by IMDb id, as Wikidata gave them; an empty list for a title it did not know. */
+    private static final Map<String, List<String>> spoken = java.util.Collections.synchronizedMap(
+            new java.util.LinkedHashMap<String, List<String>>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, List<String>> eldest) {
+                    return size() > 3000;
+                }
+            });
+
+    /**
+     * The original languages of titles by IMDb id ("tt…"), asked of Wikidata for the ones not asked before, a
+     * part at a time so each question fits an address (Wikidata limits POSTs, not GETs). When Wikidata cannot be
+     * asked, the titles count as unknown, and their offers decide (see speaks).
+     */
+    private static Map<String, List<String>> originalLanguages(List<String> ids) {
+        List<String> ask = new ArrayList<>();
+        for (String id : ids) if (id.matches("tt\\d+") && !spoken.containsKey(id) && !ask.contains(id)) ask.add(id);
+        for (int from = 0; from < ask.size() && Franchise.quietMs() == 0; from += 200) {
+            List<String> part = ask.subList(from, Math.min(from + 200, ask.size()));
+            try {
+                Map<String, List<String>> got = askWikidata(part);
+                for (String id : part) spoken.put(id, got.containsKey(id) ? got.get(id) : new ArrayList<String>());
+            } catch (Exception e) {
+                Log.w(TAG, "languages failed: " + e.getClass().getSimpleName());
+                break;
+            }
+        }
+        Map<String, List<String>> out = new HashMap<>();
+        for (String id : ids) if (spoken.containsKey(id)) out.put(id, spoken.get(id));
+        return out;
+    }
+
+    private static Map<String, List<String>> askWikidata(List<String> ids) throws Exception {
+        StringBuilder values = new StringBuilder();
+        for (String id : ids) values.append(" \"").append(id).append('"');
+        String sparql = "SELECT ?imdb ?code WHERE { VALUES ?imdb {" + values + " } ?f wdt:P345 ?imdb; wdt:P364 ?l. ?l wdt:P218 ?code. }";
+        HttpURLConnection c = (HttpURLConnection) new URL("https://query.wikidata.org/sparql?query="
+                + java.net.URLEncoder.encode(sparql, "UTF-8")).openConnection();
+        try {
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(12000);
+            c.setRequestProperty("Accept", "application/sparql-results+json");
+            // Wikidata asks every program to say what it is; nothing about the viewer is sent.
+            c.setRequestProperty("User-Agent", "tvhome-launcher/2.0 (Android TV home screen; looks up the language of films)");
+            Franchise.busy(c);                      // 429: quiet for a while, shared with the other Wikidata lookups
+            JSONArray rows;
+            try (InputStream in = c.getInputStream()) {
+                rows = new JSONObject(new String(Kit.readAll(in, 2_000_000), "UTF-8")).getJSONObject("results").getJSONArray("bindings");
+            }
+            Map<String, List<String>> out = new HashMap<>();
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject r = rows.getJSONObject(i);
+                String id = r.getJSONObject("imdb").optString("value");
+                if (!out.containsKey(id)) out.put(id, new ArrayList<String>());
+                out.get(id).add(r.getJSONObject("code").optString("value"));
+            }
+            return out;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /** True when two lists of languages are the same ones in the same order. */
+    static boolean sameLanguages(List<String[]> x, List<String[]> y) {
+        if (x.size() != y.size()) return false;
+        for (int i = 0; i < x.size(); i++) if (!x.get(i)[1].equals(y.get(i)[1])) return false;
+        return true;
+    }
+
     /** One request for a country: every list shown for it, thirty titles each. */
     private static void fetch(MainActivity a, SharedPreferences p, int c, Map<String, List<String[]>> out) throws Exception {
         String cc = COUNTRY_IDS[c], node = String.format(NODE, cc);
         StringBuilder q = new StringBuilder("query {");
         for (String[] cat : CATS) {
             if (!shows(p, c, cat)) continue;
-            q.append(' ').append(cat[0]).append(": popularTitles(country: ").append(cc).append(", first: ").append(FULL)
-                    .append(", ").append(args(p, c, cat)).append(')').append(node);
+            boolean lang = languageOf(cat) != null;            // a language list keeps a part of a longer one
+            q.append(' ').append(cat[0]).append(": popularTitles(country: ").append(cc).append(", first: ").append(lang ? PAGE : FULL)
+                    .append(", ").append(args(p, c, cat)).append(')').append(lang ? String.format(LANG_NODE, cc, cc) : node);
         }
         q.append('}');
         for (String[] s : SERVICES[c]) if (!s[2].isEmpty() && serviceOn(p, s)) Today.fetchLogo(a, s[2]);   // for Customize
@@ -644,7 +840,10 @@ final class Charts {
         for (java.util.Iterator<String> it = data.keys(); it.hasNext(); ) {
             String alias = it.next();
             JSONObject list = data.optJSONObject(alias);
-            if (list != null) out.put(cc + "|" + alias, byTomato(alias, parse(list.getJSONArray("edges"), cc)));
+            if (list == null) continue;
+            String iso = alias.startsWith("l_") ? alias.substring(2, alias.lastIndexOf('_')) : null;
+            out.put(cc + "|" + alias, iso != null ? inLanguage(list.getJSONArray("edges"), cc, iso, FULL)
+                    : byTomato(alias, parse(list.getJSONArray("edges"), cc)));
         }
     }
 
@@ -857,11 +1056,7 @@ final class Charts {
         out.put(PICKS, picks);
         // The line over the picks says only what is true of them: the genres asked for, and who followed is in them.
         List<String> names = new ArrayList<>(), follow = new ArrayList<>();
-        for (String g : genres) {
-            String name = g;
-            for (String[] known : GENRES) if (known[0].equals(g)) name = known[1];
-            names.add(name);
-        }
+        for (String g : genres) names.add(genreName(g) == null ? g : genreName(g));
         for (String[] t : picks) {
             List<String> w = why.get(t[3]);
             if (w != null) for (String n : w) if (!follow.contains(n)) follow.add(n);
@@ -1765,6 +1960,22 @@ final class Charts {
     static List<String[]> full(SharedPreferences p, int c, String[] cat) throws Exception {
         String cc = COUNTRY_IDS[c], args = args(p, c, cat), node = String.format(NODE, cc);
         List<String[]> out = new ArrayList<>();
+        String iso = languageOf(cat);
+        if (iso != null) {
+            // A language list: the three hundred most popular titles made where it is spoken, those in it kept.
+            String ln = String.format(LANG_NODE, cc, cc);
+            StringBuilder q = new StringBuilder("query {");
+            for (int page = 0; page < 3; page++)
+                q.append(" p").append(page).append(": popularTitles(country: ").append(cc).append(", first: ").append(PAGE)
+                        .append(", offset: ").append(page * PAGE).append(", ").append(args).append(')').append(ln);
+            JSONObject data = new JSONObject(post("https://apis.justwatch.com/graphql",
+                    new JSONObject().put("query", q.append('}').toString()).toString())).getJSONObject("data");
+            for (int page = 0; page < 3; page++) {
+                JSONObject l = data.optJSONObject("p" + page);
+                if (l != null) out.addAll(inLanguage(l.getJSONArray("edges"), cc, iso, SEE_ALL));
+            }
+            return out;
+        }
         if (!args.contains("objectTypes")) {
             String films = args.replace("filter: {", "filter: {objectTypes: [MOVIE], "), shows = args.replace("filter: {", "filter: {objectTypes: [SHOW], ");
             String q = "query { m: popularTitles(country: " + cc + ", first: " + PAGE + ", " + films + ")" + node
