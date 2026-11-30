@@ -470,7 +470,7 @@ final class Sheet {
             }, back), this::extrasPage);
         });
 
-        LinearLayout look = card(body, "LOOK AND SOUND");
+        LinearLayout look = card(body, "LOOK");
         setting(look, "Theme", "The colour of the light on whatever is selected", Extras.THEMES[Extras.theme(p)], row -> {
             // Cycles in place. The home screen takes the new colour when this sheet closes.
             p.edit().putInt("x_theme", (Extras.theme(p) + 1) % Extras.THEMES.length).apply();
