@@ -3304,7 +3304,9 @@ final class Today {
     private void pumpWarm() {
         later.removeCallbacks(warmPump);
         // Not for a child's profile (as warmSoon and warmIdle): a title wanted before a switch to one stays unasked.
-        if (page == null || Charts.kid) return;
+        // Not while an app opened from here is in front either (the page stays open for Back): the queue of up to
+        // 40 titles went on asking the network once a second under that app. It picks up on the next keys here.
+        if (page == null || Charts.kid || !MainActivity.resumed) return;
         long now = System.currentTimeMillis();
         long quiet = Franchise.quietMs();
         if (quiet > 0) warmer.backOff(now, quiet);
