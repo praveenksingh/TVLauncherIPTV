@@ -2012,7 +2012,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             for (IptvStore.Seen s : IptvStore.seenAll(this).values()) if (last == null || s.at > last.at) last = s;
             words = last == null ? null : iptvResumeWords(last.name, last.sub, last.pos, last.dur);
             if (words != null) resumeIptv = last;
-            if (words != null && small) words = "\u25B6  " + last.name;
+            if (words != null && small) words = "\u25B6  " + (last.dur <= 0 ? HomeChannels.shortName(last.name) : last.name);
         }
         if (words == null) words = (small ? "\u25B6  " : "Resume ") + label;
         if (!words.contentEquals(btnResume.getText())) btnResume.setText(words);
@@ -2029,7 +2029,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      */
     static String iptvResumeWords(String name, String sub, long pos, long dur) {
         if (name == null || name.trim().isEmpty()) return null;
-        if (dur <= 0 && pos != IptvStore.UP_NEXT) return "Resume \u00B7 " + name;           // a live channel
+        if (dur <= 0 && pos != IptvStore.UP_NEXT) return "Resume \u00B7 " + HomeChannels.shortName(name); // a live channel, "CNBC" not "NO: CNBC HD"
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("^S(\\d+)\\s*E(\\d+)").matcher(sub == null ? "" : sub);
         String ep = m.find() ? " S" + m.group(1) + " E" + m.group(2) : "";
         if (pos == IptvStore.UP_NEXT) return ep.isEmpty() ? null : "Next \u00B7 " + name + ep;
