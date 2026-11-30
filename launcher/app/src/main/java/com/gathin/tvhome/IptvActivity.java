@@ -384,7 +384,16 @@ public class IptvActivity extends Activity {
             }
             final List<Xtream.Item> near = around;
             if (x != null) tunedFromHome = tune;              // only when a channel is actually tuned
-            if (x != null) main.post(() -> activate(x, near));
+            // From the home screen's Resume: the film (or the series' episode to watch next) plays at once from where
+            // it was left, over its title page, so Back from the player lands on that page, as from Continue Watching.
+            final boolean playNow = !tune && i.getBooleanExtra("play", false) && x != null && x.kind != Xtream.LIVE;
+            i.removeExtra("play");                           // once: a screen made again later never starts it again
+            if (playNow) main.post(() -> {
+                activate(x, null);
+                if (x.kind == Xtream.SERIES) playSeries(x);
+                else playFilm(x, false);
+            });
+            else if (x != null) main.post(() -> activate(x, near));
             else if (tune) notice("That channel is no longer in your provider's list");
         }
         // A search from the home screen: an ordinary start, from this app itself.
@@ -1190,7 +1199,7 @@ public class IptvActivity extends Activity {
         for (java.util.Map.Entry<TextView, Xtream.Item> e : rowNames.entrySet()) {
             if (e.getValue() == null || !e.getValue().id.equals(x.id) || !e.getKey().isAttachedToWindow()) continue;
             boolean dead = IptvStore.dead(this, x.id);
-            e.getKey().setText(x.name + (IptvStore.favourite(this, x.key()) ? "   ♥" : "") + (dead ? "   \u00B7  not working today" : ""));
+            e.getKey().setText(x.name + (IptvStore.favourite(this, x.key()) ? "   \u2605" : "") + (dead ? "   \u00B7  not working today" : ""));
             e.getKey().setAlpha(dead ? 0.5f : 1f);
         }
     }
@@ -1698,6 +1707,9 @@ public class IptvActivity extends Activity {
             if (!done && navView == null && e.getAction() == KeyEvent.ACTION_DOWN && e.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP
                     && capsule != null && capsule.isAttachedToWindow() && stack.isEmpty()) {
                 View f = root.findFocus();
+                // Not from Home's big picture (its Play and round buttons look and work as a title page's): Up
+                // there jumped to the capsule by surprise. The capsule is reached from it with Back.
+                if (f != null && heroView != null && heroView.isAttachedToWindow() && within(f, heroView)) return true;
                 if (f != null && f != capsule && android.view.FocusFinder.getInstance().findNextFocus(root, f, View.FOCUS_UP) == null) {
                     capsule.requestFocus();
                     return true;
@@ -2287,6 +2299,8 @@ public class IptvActivity extends Activity {
             if (capsule.getAlpha() != want && !capsule.isFocused()) capsule.animate().alpha(want).setDuration(Ui.FOCUS_MS).start();
         });
         Ui.work(() -> {
+            // What was watched to the end while nobody answered the player's question (the TV turned off): asked here.
+            final List<String[]> toAsk = Profiles.kid(this) ? new ArrayList<String[]>() : new ArrayList<>(askQueue());
             final List<IptvStore.Seen> going = IptvStore.unfinished(this, 10);
             final List<Xtream.Item> goingItems = new ArrayList<>();
             // A title the provider no longer lists is left out of the row (it comes back if the provider adds it again).
@@ -2312,7 +2326,9 @@ public class IptvActivity extends Activity {
             Charts.load(Profiles.prefs(this));            // the home screen's own lists, if it has not loaded them in this run
             final List<Xtream.Item> saved = matched(Library.list(Profiles.prefs(this), Library.WATCHLIST), 16), picks = playable(Charts.picks(), 16),
                     pickFilms = playable(Charts.picksOf(false), 20), pickShows = playable(Charts.picksOf(true), 20),
-                    followed = playable(Charts.cached(Charts.PEOPLE), 16);
+                    // The people's titles: kept from an earlier visit, so asked again here (a child's profile, or
+                    // Follow people off since, showed them still).
+                    followed = peopleOn() ? playable(Charts.cached(Charts.PEOPLE), 16) : new ArrayList<Xtream.Item>();
             final List<Xtream.Item> topFilms = playable(Charts.top(Profiles.prefs(this), "top_movies"), 10),
                     topShows = playable(Charts.top(Profiles.prefs(this), "top_series"), 10);
             // The picture at the top: recommendations this account has, else the newest films.
@@ -2375,6 +2391,7 @@ public class IptvActivity extends Activity {
                 bigBox.setOrientation(LinearLayout.VERTICAL);
                 bigBox.setClipChildren(false);
                 body.addView(trackBox);
+                if (!toAsk.isEmpty()) askCard(body, toAsk);
                 if (!going.isEmpty()) {
                     LinearLayout row = strip(body, "Continue Watching");
                     for (int i = 0; i < going.size(); i++) {
@@ -2502,6 +2519,157 @@ public class IptvActivity extends Activity {
                     if (again != null) again.requestFocus();
                     wantFocus = null;
                 }
+            });
+        });
+    }
+
+    // ---- Did you like it? A quiet line on Home for what was finished while nobody answered ------------------
+
+    /** Up to three of {key, name, kind "film"/"series", year, poster address or ""} still to ask about. */
+    private List<String[]> askQueue() {
+        return IptvStore.toAsk(this);
+    }
+
+    /** `key` was answered (or skipped): it is not asked about again. */
+    private void askDone(String key) {
+        IptvStore.asked(this, key);
+    }
+
+    /**
+     * One line on Home, above Continue Watching: the poster small, "You watched X — did you like it?", and Liked,
+     * Not for me, Skip. Never the selector's first place (Play on the picture keeps it); Up or Down reaches it.
+     * An answer shows the next one in the same place, and after the last the line folds away, the selector
+     * going on to the row below first, so nothing jumps.
+     */
+    private void askCard(final LinearLayout body, final List<String[]> queue) {
+        final LinearLayout card = new LinearLayout(this);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
+        card.setPadding(px(14), px(10), px(14), px(10));
+        card.setBackground(idle(card, 16));
+        final Art thumb = new Art(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        round(thumb, 6);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(px(32), px(48));
+        tl.setMarginEnd(px(14));
+        card.addView(thumb, tl);
+        final TextView say = text("", 14, 0xE6FFFFFF);
+        say.setSingleLine(true);
+        say.setEllipsize(TextUtils.TruncateAt.END);
+        say.setMaxWidth(px(460));
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-2, -2);
+        sl.setMarginEnd(px(18));
+        card.addView(say, sl);
+        final TextView[] answers = new TextView[3];
+        final String[] words = {"Liked", "Not for me", "Skip"};
+        final int[] flags = {Library.LIKED, Library.DISLIKED, 0};
+        final Runnable[] show = new Runnable[1];
+        for (int i = 0; i < 3; i++) {
+            final int flag = flags[i];
+            answers[i] = button(words[i], () -> {
+                if (queue.isEmpty()) return;
+                String[] t = queue.remove(0);
+                askDone(t[0]);
+                if (flag != 0) likeFromHome(t, flag);
+                show[0].run();
+            });
+            answers[i].setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            answers[i].setPadding(px(14), px(6), px(14), px(6));
+            card.addView(answers[i]);
+        }
+        LinearLayout holder = new LinearLayout(this);
+        holder.setClipChildren(false);
+        holder.setClipToPadding(false);
+        holder.setPadding(px(64), px(18), px(60), px(2));
+        holder.addView(card, new LinearLayout.LayoutParams(-2, -2));
+        body.addView(holder);
+        show[0] = () -> {
+            if (queue.isEmpty()) {
+                foldAway(holder);
+                return;
+            }
+            String[] t = queue.get(0);
+            say.setText(askWords(t[1]));
+            thumb.setImageDrawable(null);
+            if (t.length > 4 && !t[4].isEmpty()) IptvStore.picture(t[4], thumb, px(64));
+        };
+        show[0].run();
+    }
+
+    /** "You watched Dune: Part Two — did you like it?" */
+    static String askWords(String name) {
+        return "You watched " + name + " \u2014 did you like it?";
+    }
+
+    /**
+     * Takes the line away without a jump: the selector, if on it, first goes to what is below (the first row),
+     * then the line folds to nothing over a moment.
+     */
+    private void foldAway(final View v) {
+        View f = root.findFocus();
+        if (f != null && (f == v || within(f, v))) {
+            View next = f.focusSearch(View.FOCUS_DOWN);
+            if (next != null && !within(next, v)) next.requestFocus();
+            else {
+                View first = content == null ? null : content.findViewWithTag("first");
+                if (first != null) first.requestFocus();
+            }
+        }
+        final int h = v.getHeight();
+        v.setFocusable(false);
+        if (v instanceof ViewGroup) ((ViewGroup) v).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofInt(h, 0);
+        a.setDuration(Ui.REVEAL_MS);
+        a.addUpdateListener(an -> {
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            lp.height = (Integer) an.getAnimatedValue();
+            v.setLayoutParams(lp);
+            v.setAlpha(h == 0 ? 0f : lp.height / (float) h);
+        });
+        a.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                v.setVisibility(View.GONE);
+            }
+        });
+        a.start();
+    }
+
+    /**
+     * Liked or Not for me from Home's question: the mark is Encore's, on the title Watch Next's catalogue has for
+     * it (as the title page's buttons put it), found off the main thread when the viewer's own lists do not have
+     * it. A mark already on stays on: an answer never takes one off.
+     */
+    private void likeFromHome(final String[] t, final int flag) {
+        final Xtream.Item x = db.byKey(t[0]);
+        if (x == null) {
+            notice("That title is not in your lists right now");
+            return;
+        }
+        final String[] known = markedEntry(x);
+        Ui.work(() -> {
+            String[] m = known;
+            Charts.Info details = null;
+            try {
+                if (m == null) m = catalogueEntry(x);
+                if (m != null) details = Charts.infoKept(m);
+            } catch (Exception e) {
+                Log.w(TAG, "like lookup failed: " + e.getClass().getSimpleName());
+            }
+            final String[] found = m;
+            final Charts.Info i = details;
+            main.post(() -> {
+                if (found == null) {
+                    notice("Could not find " + x.clean + " in Encore's catalogue");
+                    return;
+                }
+                SharedPreferences p = Profiles.prefs(this);
+                if ((Library.flags(p, found[3]) & flag) != 0) {
+                    notice(IptvStore.markNotice(flag, 0, Library.flags(p, found[3]), false));
+                    return;
+                }
+                markTitle(x, found, flag, i, null);
             });
         });
     }
@@ -3361,6 +3529,27 @@ public class IptvActivity extends Activity {
 
     private int shelfAt;
 
+    /**
+     * Puts the selector on item `at` of `rv` as soon as a layout has made it (a jump to a far place lays it out a
+     * frame or two later), trying for about half a second; then `otherwise`, if given. Given up when the screen
+     * changes, or when the viewer has already moved the selector somewhere of their own.
+     */
+    private void focusWhenBound(final RecyclerView rv, final int at, final Runnable otherwise) {
+        final int mine = gen;
+        final int[] tries = {0};
+        final Runnable[] look = new Runnable[1];
+        look[0] = () -> {
+            if (mine != gen || !rv.isAttachedToWindow()) return;
+            View now = root.findFocus();
+            if (now != null && now != capsule && !within(now, rv)) return;        // moved by hand meanwhile
+            RecyclerView.ViewHolder h = rv.findViewHolderForAdapterPosition(at);
+            if (h != null && h.itemView.requestFocus()) return;
+            if (++tries[0] < 12) rv.postDelayed(look[0], 40);
+            else if (otherwise != null) otherwise.run();
+        };
+        rv.post(look[0]);
+    }
+
     /** A whole list as a grid on a page of its own: what See all opens. */
     private void shelf(String heading, final java.util.concurrent.Callable<List<Xtream.Item>> source) {
         final int mine = gen;
@@ -3428,10 +3617,7 @@ public class IptvActivity extends Activity {
                 });
                 final int at = back ? Math.min(shelfAt, all.size() - 1) : 0;
                 if (at > 0) grid.scrollToPosition(at);
-                grid.post(() -> {
-                    RecyclerView.ViewHolder h = grid.findViewHolderForAdapterPosition(Math.max(0, at));
-                    if (h != null) h.itemView.requestFocus();
-                });
+                focusWhenBound(grid, Math.max(0, at), null);
             });
         });
     }
@@ -3522,7 +3708,7 @@ public class IptvActivity extends Activity {
 
     /** One row or card in a list, with the parts a binder fills in. */
     private static final class Cell extends RecyclerView.ViewHolder {
-        TextView name, sub, number, blank, score;
+        TextView name, sub, number, blank, score, marks;
         ImageView picture;
         View frame;
 
@@ -3863,7 +4049,7 @@ public class IptvActivity extends Activity {
                 } else {
                     // A channel whose preview failed today says so, quietly, so it can be skipped.
                     boolean dead = IptvStore.dead(IptvActivity.this, x.id);
-                    h.name.setText(x.name + (IptvStore.favourite(IptvActivity.this, x.key()) ? "   ♥" : "") + (dead ? "   \u00B7  not working today" : ""));
+                    h.name.setText(x.name + (IptvStore.favourite(IptvActivity.this, x.key()) ? "   \u2605" : "") + (dead ? "   \u00B7  not working today" : ""));
                     h.name.setAlpha(dead ? 0.5f : 1f);
                     rowNames.put(h.name, x);
                     h.number.setText(String.valueOf(x.num));
@@ -3956,10 +4142,9 @@ public class IptvActivity extends Activity {
                     if ((leftPos[kind] > 0 || (restore && leftPos[kind] == 0)) && leftPos[kind] < ids.length) {
                         final int at = leftPos[kind];
                         list.scrollToPosition(at);
-                        if (restore) list.post(() -> {
-                            RecyclerView.ViewHolder h = list.findViewHolderForAdapterPosition(at);
-                            if (h != null) h.itemView.requestFocus();
-                        });
+                        // Back from a title's page: the very poster it was opened from, once the jump has laid it out
+                        // (asked at once, it was often not there yet, and the selector was left on the categories).
+                        if (restore) focusWhenBound(list, at, toSide);
                     } else {
                         list.scrollToPosition(0);
                         if (held) list.post(() -> {
@@ -4237,7 +4422,9 @@ public class IptvActivity extends Activity {
                     if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) into.run();
                     return true;
                 });
-                h.name.setTag(at == picked[0] ? "first" : null);
+                // Coming Back to a poster, the category is not where the selector lands: taking it even for a moment
+                // slid the categories open (and the selector often stayed there). The poster takes it (see load).
+                h.name.setTag(at == picked[0] && !restore ? "first" : null);
             }
 
             @Override
@@ -4285,8 +4472,17 @@ public class IptvActivity extends Activity {
         final TextView n = text("", 13, 0xD9FFFFFF);
         n.setSingleLine(true);
         n.setEllipsize(TextUtils.TruncateAt.END);
-        n.setPadding(px(2), px(8), px(2), 0);
-        card.addView(n);
+        // The name and its marks (favourite, watched, liked, on the watchlist) side by side, as on Encore's
+        // posters: a long name is cut short, never the marks. The line is as wide as its words, so the name only
+        // gives way (its weight) when both do not fit.
+        final TextView mk = text("", 13, 0xD9FFFFFF);
+        mk.setSingleLine(true);
+        LinearLayout nameLine = new LinearLayout(this);
+        nameLine.setGravity(Gravity.CENTER_VERTICAL);
+        nameLine.setPadding(px(2), px(8), px(2), 0);
+        nameLine.addView(n, new LinearLayout.LayoutParams(-2, -2, 1f));
+        nameLine.addView(mk, new LinearLayout.LayoutParams(-2, -2));
+        card.addView(nameLine, new LinearLayout.LayoutParams(-2, -2));
         final TextView s = text("", 11, 0x99FFFFFF);
         s.setSingleLine(true);
         s.setEllipsize(TextUtils.TruncateAt.END);
@@ -4295,6 +4491,7 @@ public class IptvActivity extends Activity {
         card.setPadding(px(5), px(5), px(5), px(4));
         final Cell c = new Cell(card);
         c.name = n;
+        c.marks = mk;
         c.sub = s;
         c.picture = pic;
         c.blank = blank;
@@ -4316,6 +4513,7 @@ public class IptvActivity extends Activity {
             // Selected: the poster comes forward on a pool of light in its own colour, with a bright edge.
             edge.setAlpha(f ? 255 : 0);
             n.setTextColor(f ? 0xFFFFFFFF : 0xD9FFFFFF);
+            mk.setTextColor(f ? 0xFFFFFFFF : 0xD9FFFFFF);
             card.animate().scaleX(f ? 1.07f : 1f).scaleY(f ? 1.07f : 1f).setDuration(Ui.FOCUS_MS).start();
             card.setElevation(f ? px(12) : 0);
             if (!f) {
@@ -4668,30 +4866,62 @@ public class IptvActivity extends Activity {
         final Runnable plays = play != null ? play : live ? () -> activate(x, null)
                 : x.kind == Xtream.SERIES ? () -> playSeries(x) : () -> playFilm(x, false);
         if (playWords == null) playWords = IptvStore.playWords(x.kind == Xtream.MOVIES ? IptvStore.seen(this, x.key()) : null, live);
-        final List<Integer> order = IptvStore.quickOrder(live, true, more.size());
+        final SharedPreferences pr = Profiles.prefs(this);
+        final boolean likeOn = Extras.on(pr, "x_similar") && !kidNow(), homeOn = live && !Profiles.kid(this);
+        final List<Integer> order = quickRows(IptvStore.quickOrder(live, true, more.size()), likeOn, homeOn);
+        final boolean onHome = homeOn && HomeChannels.has(this, x.key());
         String[] names = new String[order.size()];
         for (int i = 0; i < names.length; i++) {
-            names[i] = IptvStore.quickWord(order.get(i), playWords, IptvStore.favourite(this, x.key()), flags, more);
+            int row = order.get(i);
+            names[i] = row == Q_LIKE ? "More like this" : row == Q_HOME ? (onHome ? "Take off the home screen" : "Add to the home screen")
+                    : IptvStore.quickWord(row, playWords, IptvStore.favourite(this, x.key()), flags, more);
         }
         menu(x.title(), names, -1, c -> {
             int row = order.get(c);
-            if (row == IptvStore.Q_PLAY) plays.run();
+            if (row == Q_LIKE) moreLike(x);
+            else if (row == Q_HOME) {
+                boolean on = HomeChannels.toggle(this, x.key(), x.name, x.icon);
+                notice(HomeChannels.shortName(x.name) + (on ? " is on the home screen now" : " taken off the home screen"));
+            } else if (row == IptvStore.Q_PLAY) plays.run();
             else if (row == IptvStore.Q_PAGE) activate(x, null);
             else if (row <= IptvStore.Q_EXTRA) extraRuns.get(IptvStore.Q_EXTRA - row).run();
             else if (row == IptvStore.Q_FAV) {
                 notice(IptvStore.favouriteNotice(IptvStore.toggleFavourite(this, x.key())));
                 if (after != null) after.run();
-            } else quickMark(x, known, row, IptvStore.alreadyOn(flags, row));
+            } else quickMark(x, known, row, IptvStore.alreadyOn(flags, row), after);
         });
+    }
+
+    /** The quick menu's own rows besides IptvStore's: More like this (titles), Add to the home screen (channels). */
+    static final int Q_LIKE = -4, Q_HOME = -5;
+
+    /**
+     * The quick menu's rows: IptvStore's `base`, with More like this before "Open its page" (as Encore's menu has
+     * it) when `like`, and for a channel Add to the home screen after Favourite when `home`.
+     */
+    static List<Integer> quickRows(List<Integer> base, boolean like, boolean home) {
+        List<Integer> out = new ArrayList<>(base);
+        int page = out.indexOf(IptvStore.Q_PAGE);
+        if (like && page >= 0) out.add(page, Q_LIKE);
+        int fav = out.indexOf(IptvStore.Q_FAV);
+        if (home && page < 0 && fav >= 0) out.add(fav + 1, Q_HOME);
+        return out;
+    }
+
+    /** "More like <title>": the account's own titles most like `x`, as a page of posters (the title page's row, in full). */
+    private void moreLike(final Xtream.Item x) {
+        final String langs = Xtream.languageFilter(this), rank = Xtream.rank(this);
+        final List<String> hiddenCats = hidden(x.kind);
+        go(() -> shelf("More like " + x.clean, () -> likeThis(x, "", langs, rank, hiddenCats, 60)));
     }
 
     /**
      * Switches one of Encore's marks on `x` from the quick menu. A title not known by its exact year is first found
      * in Watch Next's source (the network; a moment). `offeredOn`: the row said the mark was on ("Remove …").
      */
-    private void quickMark(final Xtream.Item x, String[] known, final int flag, final boolean offeredOn) {
+    private void quickMark(final Xtream.Item x, String[] known, final int flag, final boolean offeredOn, final Runnable after) {
         if (known != null) {
-            markTitle(x, known, flag, Charts.knownInfo(known[3]));
+            markTitle(x, known, flag, Charts.knownInfo(known[3]), after);
             return;
         }
         final int mine = gen;
@@ -4720,7 +4950,7 @@ public class IptvActivity extends Activity {
                 if (m == null) notice(offline ? "Could not reach Encore's catalogue. Try again in a moment." : "This title was not found in Encore's catalogue");
                 else if (!quickSwitches(offeredOn, Library.flags(Profiles.prefs(this), m[3]), flag))
                     notice(IptvStore.markNotice(flag, 0, Library.flags(Profiles.prefs(this), m[3]), false));   // already as the row asked: say so
-                else markTitle(x, m, flag, i);
+                else markTitle(x, m, flag, i, after);
             });
         });
     }
@@ -4736,7 +4966,7 @@ public class IptvActivity extends Activity {
      * Switches mark `flag` on Watch Next's entry `m` for `x` and says what it did; watched leaves Continue Watching.
      * `details` (null when not known) are kept with the mark, as a title page keeps them.
      */
-    private void markTitle(Xtream.Item x, String[] m, int flag, Charts.Info details) {
+    private void markTitle(Xtream.Item x, String[] m, int flag, Charts.Info details, Runnable then) {
         SharedPreferences p = Profiles.prefs(this);
         int before = Library.flags(p, m[3]);
         Library.toggle(p, m, details == null ? "" : details.genreCodes, flag, peopleOf(details), details == null ? 0 : details.minutes);
@@ -4744,10 +4974,12 @@ public class IptvActivity extends Activity {
         boolean left = flag == Library.WATCHED && (after & Library.WATCHED) != 0 && IptvStore.forgetTitle(this, x.key());
         notice(IptvStore.markNotice(flag, before, after, left));
         afterMark(p);
+        if (then != null) then.run();             // the poster's marks, in place
     }
 
     /** After a mark here: any badge it earned is told on this screen, and Encore's You count is asked again. */
     private void afterMark(SharedPreferences p) {
+        markIndex = null;                      // the posters' marks are read afresh
         Yours.markedElsewhere();
         if (Extras.on(p, "x_badges")) Yours.tellNewBadges(this, p, this::notice);
     }
@@ -4772,9 +5004,72 @@ public class IptvActivity extends Activity {
         });
     }
 
+    /** Encore's marks on the viewer's own titles by name and year, made once per screen (see marksOf). */
+    private java.util.Map<String, Integer> markIndex;
+    private int markIndexGen = -1;
+
+    /** Encore's marks (Library flags) on `x`: its own entry of the same name and year, as ownEntry finds it. */
+    private int marksOf(Xtream.Item x) {
+        if (markIndex == null || markIndexGen != gen) {
+            List<String[]> mine = new ArrayList<>();
+            for (org.json.JSONArray t : Library.raw(Profiles.prefs(this))) {
+                mine.add(new String[]{t.optString(0), t.optString(1), t.optString(2), t.optString(3), String.valueOf(t.optInt(6))});
+            }
+            markIndex = markIndex(mine);
+            markIndexGen = gen;
+        }
+        return marksFrom(markIndex, x);
+    }
+
+    /** The key a title is filed under in the mark index: film or series, its plain name, its year. */
+    private static String markKey(boolean series, String name, String year) {
+        String plain = Xtream.plain(name);
+        return plain.isEmpty() || year.isEmpty() ? null : (series ? "s|" : "f|") + plain + "|" + year;
+    }
+
+    /** `mine` ({title, year, tomato, id, flags}) by markKey, the titles that carry a mark only. */
+    static java.util.Map<String, Integer> markIndex(List<String[]> mine) {
+        java.util.Map<String, Integer> out = new java.util.HashMap<>();
+        for (String[] t : mine) {
+            int flags;
+            try {
+                flags = Integer.parseInt(t[4]);
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            String k = markKey(t[3].startsWith("ts"), t[0], t[1]);
+            if (flags != 0 && k != null && !out.containsKey(k)) out.put(k, flags);
+        }
+        return out;
+    }
+
+    /** The marks of `x` in `index`: by its name, else its name without a language at its end ("Satya Hindi"). */
+    static int marksFrom(java.util.Map<String, Integer> index, Xtream.Item x) {
+        if (x.kind == Xtream.LIVE) return 0;
+        boolean series = x.kind == Xtream.SERIES;
+        String k = markKey(series, x.clean, x.year);
+        Integer f = k == null ? null : index.get(k);
+        String shorter = f == null ? withoutLanguage(x.clean) : null;
+        if (shorter != null) {
+            k = markKey(series, shorter, x.year);
+            f = k == null ? null : index.get(k);
+        }
+        return f == null ? 0 : f;
+    }
+
+    /** What follows a poster's name: a star for a favourite (a heart is Encore's Liked), then Encore's marks. */
+    static String posterMarks(boolean favourite, int flags) {
+        return (favourite ? "  \u2605" : "") + Today.marksOf(flags);
+    }
+
     private void bindPoster(final Cell h, final Xtream.Item x) {
-        quickOnMenu(h.itemView, x, null, () -> h.name.setText(x.clean + (IptvStore.favourite(this, x.key()) ? "  ♥" : "")));
-        h.name.setText(x.clean + (IptvStore.favourite(this, x.key()) ? "  ♥" : ""));
+        // A change from the quick menu (favourite, or one of Encore's marks) shows on this poster at once.
+        final Runnable marks = () -> {
+            if (h.marks != null) h.marks.setText(posterMarks(IptvStore.favourite(this, x.key()), marksOf(x)));
+        };
+        quickOnMenu(h.itemView, x, null, marks);
+        h.name.setText(x.clean);
+        marks.run();
         // Under the name: the year, then either how many versions there are or what this one is.
         String what = x.versions > 1 ? x.versions + " versions" : Xtream.notes(x.name);
         h.sub.setText(x.year + (what.isEmpty() ? "" : (x.year.isEmpty() ? "" : "   ·   ") + what));
@@ -4958,6 +5253,9 @@ public class IptvActivity extends Activity {
     /** A search box and its results; `only` is one kind, or -1 for channels, films and series together. */
     private void searchInto(LinearLayout col, final int only, int leftDp) {
         final int mine = gen;
+        // Back from a result's page: the results come again and Back's own return (returnTo) puts the selector on
+        // the one that was opened; taking it to the first result here sent it to the start instead.
+        final boolean[] cameBack = {backing};
         final boolean all = only < 0;
         final EditText box = field(all ? "Search channels, films and series" : only == Xtream.LIVE ? "Search channels"
                 : only == Xtream.MOVIES ? "Search films" : "Search series", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -4975,8 +5273,13 @@ public class IptvActivity extends Activity {
         LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, 0, 1f);
         rl.setMargins(-px(64 - leftDp), 0, -px(64 - leftDp), 0);        // the rows bring their own left margin
         col.addView(results, rl);
+        // OK on the keyboard searches and takes the selector to the results; a pause in typing searches too
+        // (live), leaving the selector in the box.
+        final boolean[] toResults = {true};
         final Runnable run = () -> {
             final String q = box.getText().toString().trim();
+            final boolean take = toResults[0];
+            toResults[0] = true;
             if (q.length() < 2) return;
             if (all) lastSearch = q;
             else sectionSearch[only] = q;
@@ -4998,8 +5301,11 @@ public class IptvActivity extends Activity {
                     results.removeAllViews();
                     int total = films.size() + shows.size() + live.size();
                     tip.setText(total == 0 ? "Nothing in your lists matches “" + q + "”." : "Results for “" + q + "”");
-                    if (total == 0) return;
                     LinearLayout body = scrolling(results, 0);
+                    if (total == 0) {
+                        encoreRow(body, q);
+                        return;
+                    }
                     View firstHit = null;
                     Object[][] rows = {{"Films", films}, {"Series", shows}};
                     for (Object[] r : rows) {
@@ -5025,15 +5331,50 @@ public class IptvActivity extends Activity {
                             if (firstHit == null) firstHit = card;
                         }
                     }
-                    if (firstHit != null) firstHit.requestFocus();
+                    encoreRow(body, q);
+                    if (firstHit != null && !cameBack[0] && take) firstHit.requestFocus();
+                    cameBack[0] = false;                  // a new search typed after coming back starts on its first result
                 });
             });
         };
         box.setOnEditorActionListener((v, action, e) -> {
+            main.removeCallbacksAndMessages(box);
             run.run();
             return true;
         });
         if (box.getText().toString().trim().length() >= 2) run.run();
+        box.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence t, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence t, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable t) {
+                main.removeCallbacksAndMessages(box);
+                if (mine != gen || t.toString().trim().length() < 2) return;
+                main.postAtTime(() -> {
+                    if (mine != gen || !box.isAttachedToWindow()) return;
+                    toResults[0] = false;
+                    run.run();
+                }, box, android.os.SystemClock.uptimeMillis() + LIVE_SEARCH_MS);
+            }
+        });
+    }
+
+    /** How long typing must pause before what is in the search box is looked for. */
+    static final long LIVE_SEARCH_MS = 700;
+
+    /** Under the results (or alone, with none): a capsule that looks for the same words in Encore, across every service. */
+    private void encoreRow(LinearLayout body, final String q) {
+        LinearLayout line = new LinearLayout(this);
+        line.setClipChildren(false);
+        line.setPadding(px(64), px(22), 0, px(12));
+        line.addView(pill("Search Encore for \u201C" + q + "\u201D  \u203A", () -> searchEncore(q)));
+        body.addView(line);
     }
 
     // ---- Settings --------------------------------------------------------------------------------------
@@ -5473,7 +5814,8 @@ public class IptvActivity extends Activity {
         col.addView(say);
         final EditText code = field("The 11 digits shown on the other TV", InputType.TYPE_CLASS_NUMBER);
         code.setTag("first");
-        col.addView(code, new LinearLayout.LayoutParams(px(420), px(48)));
+        // Type on phone beside it, as the search box has: the digits typed on a phone land in the box.
+        col.addView(phoneRow(code, px(420), "Send this setup", "The code on the other TV"));
         final TextView state = text(Xtream.connections(this) == 1 ? "Note: this IPTV account plays on one TV at a time." : "", 13, 0xB8FFFFFF);
         LinearLayout acts = new LinearLayout(this);
         acts.setClipChildren(false);
@@ -5825,12 +6167,21 @@ public class IptvActivity extends Activity {
         // Everything else, in one short menu: start over, another version, like or dislike.
         // Other copies (languages, qualities): a button of its own, named after the copy that is open.
         if (versions.size() > 1) acts.addView(captioned(roundButton(Glyph.STACK, versionCaption(x), null, chooseVersion)));
-        if (resume) acts.addView(captioned(roundButton(Glyph.DOTS, "More", null, () -> {
+        // A series part-watched has one too: its episode in progress from the beginning.
+        final boolean seriesGoing = series && partWatched(IptvStore.seenAll(this).values(), x.key());
+        if (resume || seriesGoing) acts.addView(captioned(roundButton(Glyph.DOTS, "More", null, () -> {
             final List<String> names = new ArrayList<>();
             final List<Runnable> does = new ArrayList<>();
             if (resume) {
                 names.add("Start over");
                 does.add(() -> playFilm(x, true));
+            } else {
+                names.add("Start this episode over");
+                does.add(() -> {
+                    Xtream.Episode e = nextEpisode();
+                    if (e != null) playEpisode(x, episodes, e, true);
+                    else notice(episodes == null ? "The episodes are still loading" : "Your provider lists no episodes for this series");
+                });
             }
             menu("More", names.toArray(new String[0]), -1, c -> does.get(c).run());
         })));
@@ -5841,10 +6192,12 @@ public class IptvActivity extends Activity {
         below.setClipChildren(false);
         below.setClipToPadding(false);
         body.addView(below);
-        final LinearLayout peopleBlock = new LinearLayout(this), aboutBlock = new LinearLayout(this);
-        // Last on the page, More Like This: below everything that fills in late, so its arrival never moves the selector.
+        final LinearLayout peopleBlock = new LinearLayout(this), watchBlock = new LinearLayout(this), aboutBlock = new LinearLayout(this);
+        // Part of and Connections (asked of Wikidata after the details) come after About; last on the page, More Like
+        // This. Each waits for the one above it, so nothing that fills in late ever moves what is already there.
+        final LinearLayout setsBlock = new LinearLayout(this);
         final LinearLayout likeBlock = new LinearLayout(this);
-        for (LinearLayout blk : new LinearLayout[]{peopleBlock, aboutBlock, likeBlock}) {
+        for (LinearLayout blk : new LinearLayout[]{peopleBlock, watchBlock, aboutBlock, setsBlock, likeBlock}) {
             blk.setOrientation(LinearLayout.VERTICAL);
             blk.setClipChildren(false);
             blk.setClipToPadding(false);
@@ -5856,9 +6209,11 @@ public class IptvActivity extends Activity {
         final boolean cameBack = backing;
         final boolean likeOn = Extras.on(Profiles.prefs(this), "x_similar") && !Charts.kid && !Profiles.kid(this);
         final boolean[] likeAsked = {!likeOn};
-        // Asked once the rows above it are in (the lookup's, and a series' episodes): read from the stick only.
+        final boolean[] setsDone = {false};
+        // Asked once the rows above it are in (the lookup's, Part of and Connections, and a series' episodes): read
+        // from the stick only.
         final Runnable likeRow = () -> {
-            if (likeAsked[0] || !built[0] || (series && (episodes == null || !episodesFor.equals(x.key())))) return;
+            if (likeAsked[0] || !built[0] || !setsDone[0] || (series && (episodes == null || !episodesFor.equals(x.key())))) return;
             likeAsked[0] = true;
             final int pageGen = gen;
             final Charts.Info details = matchInfo;
@@ -5877,7 +6232,7 @@ public class IptvActivity extends Activity {
                 main.post(() -> {
                     // With none of its own, the row still comes for its "More in Encore" card (Encore has the whole catalogue).
                     if (pageGen != gen) return;
-                    showLike(likeBlock, aboutBlock.getVisibility() == View.VISIBLE, x, similar, cameBack);
+                    showLike(likeBlock, aboutBlock.getVisibility() == View.VISIBLE || setsBlock.getVisibility() == View.VISIBLE, x, similar, cameBack);
                 });
             });
         };
@@ -5899,7 +6254,7 @@ public class IptvActivity extends Activity {
                     + (genres.isEmpty() ? "" : "   ·   " + genres));
             if (details != null && !details.age.isEmpty() && ageBox.getChildCount() == 0) ageBox.addView(Kit.badge(this, details.age));
             List<String> f = new ArrayList<>();
-            String year = m != null && !m[1].isEmpty() ? m[1] : x.year;
+            String year = released(m, x);
             if (!year.isEmpty()) f.add(year);
             if (details != null && details.minutes > 0) f.add(details.minutes + " min");
             facts.setText(f.isEmpty() ? " " : TextUtils.join("   ·   ", f));
@@ -5914,7 +6269,8 @@ public class IptvActivity extends Activity {
             if (built[0] || (m == null && !matchTried)) return;
             built[0] = true;
             // Cast and crew as round faces with their initials (the catalogue gives no photos); each opens the person's page.
-            if (details != null && !details.people.isEmpty()) {
+            // Not on a child's profile, nor with Follow people off: as on Encore's pages.
+            if (details != null && !details.people.isEmpty() && peopleOn()) {
                 TextView h = rowHeading("Cast & Crew");
                 peopleBlock.addView(h);
                 HorizontalScrollView hs = Kit.strip(this);
@@ -5959,6 +6315,13 @@ public class IptvActivity extends Activity {
                     });
                 });
             }
+            if (details != null && m != null) whereToWatch(watchBlock, m, details);
+            // Part of and Connections: asked now (once a visit), drawn under About when they come; then More Like This.
+            if (details != null && m != null && !details.imdbId.isEmpty()) setsAndConnections(setsBlock, m, details, () -> {
+                setsDone[0] = true;
+                likeRow.run();
+            });
+            else setsDone[0] = true;
             // About: the whole story (the picture's lines cut it short) and the plain facts beside it.
             if (!plot.isEmpty() || details != null) {
                 TextView h = rowHeading("About");
@@ -5989,7 +6352,7 @@ public class IptvActivity extends Activity {
                 List<String> plain = new ArrayList<>();
                 if (details != null && !details.age.isEmpty()) plain.add("Rated " + details.age);
                 if (details != null && details.minutes > 0) plain.add(details.minutes + " minutes");
-                String yr = m != null && !m[1].isEmpty() ? m[1] : x.year;
+                String yr = released(m, x);
                 if (!yr.isEmpty()) plain.add("Released " + yr);
                 if (!x.lang.isEmpty()) plain.add(capitalised(java.util.Collections.singletonList(x.lang)));
                 if (details != null) for (String[] who : details.people) if ("Director".equals(who[1])) {
@@ -6042,12 +6405,16 @@ public class IptvActivity extends Activity {
             for (Xtream.Episode e : episodes) if (!seasons.contains(e.season)) seasons.add(e.season);
             final Xtream.Episode next = nextEpisode();
             if (season < 0 || !seasons.contains(season)) season = next != null ? next.season : seasons.get(0);
-            if (next != null) {
-                IptvStore.Seen s = seen.get("e:" + next.id);
+            // Play names the episode to watch next; told again after an episode is marked from its Menu.
+            final Runnable playLabel = () -> {
+                Xtream.Episode n = nextEpisode();
+                if (n == null) return;
+                IptvStore.Seen s = seen.get("e:" + n.id);
                 boolean on = s != null && s.dur > 0 && !s.finished() && s.pos > 30_000;
-                setPlay(play, (next.season == 0 ? "Special" : "S" + next.season) + " · E" + next.num + (on ? "   ·   " + shortLeft(s.dur - s.pos) + " left" : ""),
+                setPlay(play, (n.season == 0 ? "Special" : "S" + n.season) + " · E" + n.num + (on ? "   ·   " + shortLeft(s.dur - s.pos) + " left" : ""),
                         on ? s.pos / (float) s.dur : 0f);
-            }
+            };
+            playLabel.run();
             TextView h = rowHeading(seasonName(season));
             below.addView(h);
             View firstOfRow = null;
@@ -6095,6 +6462,21 @@ public class IptvActivity extends Activity {
                 public void onBindViewHolder(@NonNull RecyclerView.ViewHolder hold, int position) {
                     final Xtream.Episode e = mine.get(position);
                     Kit.bindEpisode(IptvActivity.this, seriesName, hold.itemView, e, seen.get("e:" + e.id), x.icon, () -> playEpisode(x, e));
+                    // Menu: play it, from the beginning, or mark it watched, as on Encore. A mark changes this card
+                    // and Play's words in place; the selector stays on the card.
+                    final RecyclerView.Adapter<?> self = this;
+                    hold.itemView.setOnKeyListener((v, code, ev) -> {
+                        if (code != KeyEvent.KEYCODE_MENU) return false;
+                        if (ev.getAction() == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) episodeMenu(x, e, seen.get("e:" + e.id), () -> {
+                            seen.clear();
+                            seen.putAll(IptvStore.seenAll(IptvActivity.this));
+                            int at = hold.getBindingAdapterPosition();
+                            if (at >= 0) self.notifyItemChanged(at);
+                            playLabel.run();
+                        });
+                        return true;
+                    });
+                    tip(hold.itemView, () -> "Options");
                 }
 
                 @Override
@@ -6216,6 +6598,272 @@ public class IptvActivity extends Activity {
                 else startActivity(MainActivity.likeIntent(this, t));
             });
         });
+    }
+
+    // ---- what Encore knows of a title: release month, where to watch, what it is part of -------------------
+
+    /** "March 2024" when Encore's catalogue knows the month (as its own pages say it), else the year; "" if neither. */
+    private static String released(String[] m, Xtream.Item x) {
+        String year = m != null && !m[1].isEmpty() ? m[1] : x.year;
+        return m == null ? year : Charts.released(m[3], year);
+    }
+
+    /** Cast and the people followed show only with Follow people on, and never on a child's profile (as in Encore). */
+    private boolean peopleOn() {
+        return Extras.on(Profiles.prefs(this), "x_people") && !Charts.kid && !Profiles.kid(this);
+    }
+
+    /** A child's profile, by either of the two ways it is known (this screen's, and Encore's when it set it). */
+    private boolean kidNow() {
+        return Charts.kid || Profiles.kid(this);
+    }
+
+    /**
+     * The word that tells MainActivity a start is this app's own (its likeIntent carries it): another app cannot
+     * open Encore's pages this way. Read from that intent, so it stays MainActivity's alone.
+     */
+    private String ownWord() {
+        return MainActivity.likeIntent(this, new String[0]).getStringExtra("own_word");
+    }
+
+    /** A start of Encore (MainActivity) on one of its pages: `extra` names the page, with this app's own word. */
+    private Intent encoreIntent(String extra, String[] payload) {
+        return new Intent(this, MainActivity.class).putExtra(extra, payload).putExtra("own_word", ownWord())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    /**
+     * Opens Encore on the title page of `item` (Watch Next's entry {title, year, tomato, id, ...}), "open_title".
+     * Back there comes back here, as from a cast face (Today.backToIptv).
+     */
+    private void openInEncore(String[] item) {
+        startActivity(encoreIntent("open_title", item));
+    }
+
+    /**
+     * Opens Encore on a collection's page, "open_collection": a series, universe, character or studio as Franchise
+     * gives it ({kind, Wikidata id, name, count, word}), or a connection as {"connection", kind, label, key}.
+     */
+    private void openCollectionInEncore(String[] c) {
+        startActivity(encoreIntent("open_collection", c));
+    }
+
+    /** Opens Encore's own search on `words` ("open_search", the words as the one string of the array). */
+    private void searchEncore(String words) {
+        startActivity(encoreIntent("open_search", new String[]{words}));
+    }
+
+    /** A small capsule of words on a title page (Part of, Connections), as a season's. */
+    private TextView pill(String words, Runnable press) {
+        TextView p = button(words, press);
+        p.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        p.setPadding(px(16), px(7), px(16), px(7));
+        p.setMaxWidth(px(420));
+        p.setEllipsize(TextUtils.TruncateAt.END);
+        return p;
+    }
+
+    /** One line of capsules under its heading, in `block`. */
+    private void pillRow(LinearLayout block, String heading, List<String> words, List<Runnable> does) {
+        TextView h = rowHeading(heading);
+        block.addView(h);
+        HorizontalScrollView hs = Kit.strip(this);
+        LinearLayout line = new LinearLayout(this);
+        line.setClipChildren(false);
+        line.setClipToPadding(false);
+        line.setPadding(0, px(4), px(20), px(10));
+        hs.addView(line);
+        for (int i = 0; i < words.size(); i++) line.addView(pill(words.get(i), does.get(i)));
+        block.addView(hs);
+        head(h, hs);
+    }
+
+    /**
+     * Where to Watch, as on Encore's page: each service with its logo and how (included, rent, buy). OK opens the
+     * service's app where it is on this TV; Netflix while the VPN is off opens the title in Encore instead, whose
+     * page asks about the VPN first. A service whose app is missing is listed, quiet, and cannot be chosen.
+     */
+    private void whereToWatch(LinearLayout block, final String[] m, Charts.Info details) {
+        List<String[]> ordered = new ArrayList<>();
+        for (String kindOf : new String[]{"STREAM", "RENT", "BUY"}) for (String[] o : details.offers) if (o[1].equals(kindOf)) ordered.add(o);
+        if (ordered.isEmpty()) return;
+        TextView h = rowHeading("Where to Watch");
+        block.addView(h);
+        HorizontalScrollView hs = Kit.strip(this);
+        LinearLayout line = new LinearLayout(this);
+        line.setClipChildren(false);
+        line.setClipToPadding(false);
+        line.setPadding(0, px(4), px(20), px(10));
+        hs.addView(line);
+        int n = 0;
+        for (final String[] o : ordered) {
+            if (n++ >= 8) break;
+            final Intent i = o[2].isEmpty() ? null : offerIntent(o[2]);
+            final String pkg = i == null ? null : appFor(i);
+            Runnable press = pkg == null ? null : () -> {
+                if (MainActivity.NEEDS_VPN.contains(pkg) && !Vpn.on(this)) {
+                    openInEncore(m);                     // its Where to Watch asks about the VPN first
+                    return;
+                }
+                Charts.started(Profiles.prefs(this), m);
+                try {
+                    startActivity(i);
+                } catch (Exception e) {
+                    notice("Could not open " + o[0]);
+                }
+            };
+            line.addView(offerCard(o[0], o.length > 3 ? o[3] : "", "STREAM".equals(o[1]) ? "Included" : "RENT".equals(o[1]) ? "Rent" : "Buy", press));
+        }
+        block.addView(hs);
+        head(h, hs);
+        block.setVisibility(View.VISIBLE);
+    }
+
+    /** A service under Where to Watch: its logo, its name and how; quiet and not selectable when `press` is null. */
+    private View offerCard(String name, String icon, String how, final Runnable press) {
+        final LinearLayout c = new LinearLayout(this);
+        c.setGravity(Gravity.CENTER_VERTICAL);
+        c.setPadding(px(icon.isEmpty() ? 18 : 12), px(10), px(18), px(10));
+        c.setBackground(idle(c, 14));
+        if (!icon.isEmpty()) {
+            ImageView logo = new ImageView(this);
+            logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            logo.setBackground(shape(8, 0x1FFFFFFF, 0));
+            Kit.clip(logo, px(8));
+            if (press == null) logo.setImageAlpha(115);
+            IptvStore.picture(icon, logo, px(36));
+            LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(px(36), px(36));
+            il.setMarginEnd(px(12));
+            c.addView(logo, il);
+        }
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        TextView n = text(name, 14, press != null ? 0xFFFFFFFF : 0x80FFFFFF);
+        n.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        n.setSingleLine(true);
+        words.addView(n);
+        TextView hw = text(press != null ? how : how + "   ·   app not on this TV", 12, press != null ? 0xA6FFFFFF : 0x73FFFFFF);
+        hw.setSingleLine(true);
+        hw.setPadding(0, px(2), 0, 0);
+        words.addView(hw);
+        c.addView(words);
+        if (press != null) {
+            c.setFocusable(true);
+            c.setClickable(true);
+            c.setOnClickListener(v -> press.run());
+            c.setOnFocusChangeListener((v, f) -> {
+                c.setBackground(f ? lit(c, 14, Ui.FOCUS) : idle(c, 14));
+                c.animate().scaleX(f ? 1.05f : 1f).scaleY(f ? 1.05f : 1f).setDuration(Ui.FOCUS_MS).start();
+            });
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMarginEnd(px(12));
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    /** The app a where-to-watch link opens on this TV, or null when only the browser or Amazon's link helper would. */
+    private String appFor(Intent i) {
+        android.content.pm.ResolveInfo r = getPackageManager().resolveActivity(i, 0);
+        if (r == null || r.activityInfo == null) return null;
+        String pkg = r.activityInfo.packageName;
+        return "android".equals(pkg) || "com.amazon.cloud9".equals(pkg) || "com.amazon.tv.intentsupport".equals(pkg) ? null : pkg;
+    }
+
+    /** The intent a where-to-watch link stands for, limited to an ordinary activity start (as Encore's); null if unreadable. */
+    private static Intent offerIntent(String link) {
+        try {
+            Intent i = Intent.parseUri(link, Intent.URI_INTENT_SCHEME);
+            i.setComponent(null);
+            i.setSelector(null);
+            i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);       // set, not added: no flag of the link's own reaches the app
+            i.setClipData(null);
+            return i;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Part of (its series, its universe, a character, one studio) and Connections, each a line of capsules opening
+     * that page in Encore; asked of Wikidata off the main thread, drawn into `block` when they come (nothing if
+     * nothing came), then `done` runs. A child's profile: only a studio for children, and only the connections
+     * whose lists hold a title for children, as on Encore's pages.
+     */
+    private void setsAndConnections(final LinearLayout block, final String[] m, final Charts.Info details, final Runnable done) {
+        final int pageGen = gen;
+        final boolean kid = kidNow();
+        final SharedPreferences p = Profiles.prefs(this);
+        final String imdb = details.imdbId, tmdb = details.tmdbId;
+        final boolean show = m[3].startsWith("ts");
+        Ui.work(() -> {
+            Franchise.Links sets = null;
+            Connections.Facts conns = null;
+            try {
+                sets = Franchise.linksFor(p, Franchise.linksKey(imdb, m[3]), imdb, tmdb, m[0], show);
+            } catch (Exception e) {
+                Log.w(TAG, "sets failed: " + e.getClass().getSimpleName());
+            }
+            try {
+                conns = Connections.of(p, imdb);
+                if (conns != null && kid) Connections.capsules(p, conns, true);   // which lists hold a title for children
+            } catch (Exception e) {
+                Log.w(TAG, "connections failed: " + e.getClass().getSimpleName());
+            }
+            final List<String[]> partOf = partOfCapsules(sets, kid);
+            final List<Connections.Connection> caps = conns == null ? new ArrayList<Connections.Connection>() : Connections.shown(conns, kid, false);
+            main.post(() -> {
+                if (pageGen != gen) return;
+                List<String> words = new ArrayList<>();
+                List<Runnable> does = new ArrayList<>();
+                for (final String[] c : partOf) {
+                    words.add(Franchise.word(c) + ": " + c[2] + "  ›");
+                    does.add(() -> openCollectionInEncore(c));
+                }
+                if (!words.isEmpty()) pillRow(block, "Part of", words, does);
+                words = new ArrayList<>();
+                does = new ArrayList<>();
+                for (final Connections.Connection c : caps) {
+                    if (words.size() >= 4) break;
+                    words.add(c.label + "  ›");
+                    does.add(() -> startActivity(MainActivity.collectionIntent(this, c)));   // Encore's own connection form
+                }
+                if (!words.isEmpty()) pillRow(block, "Connections", words, does);
+                if (block.getChildCount() > 0) block.setVisibility(View.VISIBLE);
+                done.run();
+            });
+        });
+    }
+
+    /**
+     * The Part of capsules for a page with no series row of its own (the IPTV title page), three at most: the
+     * series, the bigger universe unless it has the series' own name, a character or work several titles share,
+     * one studio (which is always kept). A child's profile: only a studio for children (Encore's rule).
+     */
+    static List<String[]> partOfCapsules(Franchise.Links sets, boolean kid) {
+        List<String[]> out = new ArrayList<>();
+        if (sets == null) return out;
+        if (!kid) {
+            String[] row = sets.row(), wide = sets.also();
+            if (row != null) out.add(row);
+            if (wide != null && (row == null || !Franchise.plain(row[2]).equals(Franchise.plain(wide[2])))) out.add(wide);
+            if (sets.extra != null) out.add(sets.extra);
+        }
+        boolean studio = false;
+        for (String[] st : sets.studios) {
+            if (kid && !familyStudio(st[1])) continue;
+            out.add(st);
+            studio = true;
+            break;
+        }
+        while (out.size() > 3) out.remove(studio ? out.size() - 2 : out.size() - 1);
+        return out;
+    }
+
+    /** A studio Encore counts as one for children (Franchise.STUDIOS marks them). */
+    static boolean familyStudio(String id) {
+        for (String[] s : Franchise.STUDIOS) if (s[0].equals(id)) return "1".equals(s[2]);
+        return false;
     }
 
     /** The wide picture of the title page now showing, for the lookup to fill; and the address the lookup found. */
@@ -6372,7 +7020,7 @@ public class IptvActivity extends Activity {
 
     /** A button's words without the marks that come and go in front of them. */
     private static String label(CharSequence s) {
-        return s.toString().replaceAll("^[✓♥♡•]\\s+", "").split("   ·")[0];
+        return s.toString().replaceAll("^[✓♥♡•]\\s+", "").split("   ·")[0].replaceAll("\\s+\u2605$", "");
     }
 
     private static ScrollView findScroll(View v) {
@@ -6412,14 +7060,65 @@ public class IptvActivity extends Activity {
     }
 
     private void playEpisode(Xtream.Item series, List<Xtream.Episode> episodes, Xtream.Episode chosen) {
+        playEpisode(series, episodes, chosen, false);
+    }
+
+    /** As above; `fromStart` plays the chosen one from its beginning, whatever was watched of it. */
+    private void playEpisode(Xtream.Item series, List<Xtream.Episode> episodes, Xtream.Episode chosen, boolean fromStart) {
         List<IptvPlayer.Entry> queue = new ArrayList<>();
         int index = 0;
         for (Xtream.Episode e : episodes) {
-            if (e == chosen) index = queue.size();
-            queue.add(IptvPlayer.Entry.episode(this, series, e));
+            IptvPlayer.Entry en = IptvPlayer.Entry.episode(this, series, e);
+            if (e == chosen) {
+                index = queue.size();
+                en.fromStart = fromStart;
+            }
+            queue.add(en);
         }
         returning = true;
         IptvPlayer.start(this, queue, index);
+    }
+
+    /** True when an episode of series `seriesKey` is begun and not finished (more than half a minute in). */
+    static boolean partWatched(java.util.Collection<IptvStore.Seen> seen, String seriesKey) {
+        for (IptvStore.Seen s : seen) {
+            if (s.key.startsWith("e:") && s.itemKey.equals(seriesKey) && s.dur > 0 && !s.finished() && s.pos > 30_000) return true;
+        }
+        return false;
+    }
+
+    /** The length an episode marked watched by hand is kept with: its own, or a token one when unknown (it counts as finished). */
+    static long markedLength(int secs) {
+        return secs > 0 ? secs * 1000L : 1L;
+    }
+
+    /**
+     * Menu on an episode card: Play (or Resume), Play from beginning when it was begun, and Mark watched (or
+     * unwatched). Marked watched, it counts as finished, so Play moves on to the next one; `changed` redraws.
+     */
+    private void episodeMenu(final Xtream.Item series, final Xtream.Episode e, IptvStore.Seen s, final Runnable changed) {
+        final boolean finished = s != null && s.finished(), going = s != null && s.dur > 0 && !finished && s.pos > 30_000;
+        final List<String> names = new ArrayList<>();
+        final List<Runnable> does = new ArrayList<>();
+        names.add(going ? "Resume   \u00B7   " + shortLeft(s.dur - s.pos) + " left" : "Play");
+        does.add(() -> playEpisode(series, e));
+        if (going) {
+            names.add("Play from beginning");
+            does.add(() -> playEpisode(series, episodes, e, true));
+        }
+        names.add(finished ? "Mark unwatched" : "Mark watched");
+        does.add(() -> {
+            String key = "e:" + e.id;
+            if (finished) IptvStore.forget(this, key);
+            else {
+                long dur = markedLength(e.secs);
+                IptvStore.mark(this, key, series.key(), series.clean, "S" + e.season + " E" + e.num + (e.title.isEmpty() ? "" : "   \u00B7   " + e.title),
+                        series.icon, dur, dur);
+            }
+            notice("Episode " + e.num + (finished ? " marked unwatched" : " marked watched"));
+            changed.run();
+        });
+        menu(seasonName(e.season) + "  \u00B7  Episode " + e.num, names.toArray(new String[0]), -1, c -> does.get(c).run());
     }
 
     /** Bumped by each trailer asked for and each time IPTV leaves the front: an older search's answer is dropped. */
