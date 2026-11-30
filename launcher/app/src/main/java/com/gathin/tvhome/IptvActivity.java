@@ -5929,12 +5929,21 @@ public class IptvActivity extends Activity {
         // Everything else, in one short menu: start over, another version, like or dislike.
         // Other copies (languages, qualities): a button of its own, named after the copy that is open.
         if (versions.size() > 1) acts.addView(captioned(roundButton(Glyph.STACK, versionCaption(x), null, chooseVersion)));
-        if (resume) acts.addView(captioned(roundButton(Glyph.DOTS, "More", null, () -> {
+        // A series part-watched has one too: its episode in progress from the beginning.
+        final boolean seriesGoing = series && partWatched(IptvStore.seenAll(this).values(), x.key());
+        if (resume || seriesGoing) acts.addView(captioned(roundButton(Glyph.DOTS, "More", null, () -> {
             final List<String> names = new ArrayList<>();
             final List<Runnable> does = new ArrayList<>();
             if (resume) {
                 names.add("Start over");
                 does.add(() -> playFilm(x, true));
+            } else {
+                names.add("Start this episode over");
+                does.add(() -> {
+                    Xtream.Episode e = nextEpisode();
+                    if (e != null) playEpisode(x, episodes, e, true);
+                    else notice(episodes == null ? "The episodes are still loading" : "Your provider lists no episodes for this series");
+                });
             }
             menu("More", names.toArray(new String[0]), -1, c -> does.get(c).run());
         })));
@@ -6158,12 +6167,16 @@ public class IptvActivity extends Activity {
             for (Xtream.Episode e : episodes) if (!seasons.contains(e.season)) seasons.add(e.season);
             final Xtream.Episode next = nextEpisode();
             if (season < 0 || !seasons.contains(season)) season = next != null ? next.season : seasons.get(0);
-            if (next != null) {
-                IptvStore.Seen s = seen.get("e:" + next.id);
+            // Play names the episode to watch next; told again after an episode is marked from its Menu.
+            final Runnable playLabel = () -> {
+                Xtream.Episode n = nextEpisode();
+                if (n == null) return;
+                IptvStore.Seen s = seen.get("e:" + n.id);
                 boolean on = s != null && s.dur > 0 && !s.finished() && s.pos > 30_000;
-                setPlay(play, (next.season == 0 ? "Special" : "S" + next.season) + " · E" + next.num + (on ? "   ·   " + shortLeft(s.dur - s.pos) + " left" : ""),
+                setPlay(play, (n.season == 0 ? "Special" : "S" + n.season) + " · E" + n.num + (on ? "   ·   " + shortLeft(s.dur - s.pos) + " left" : ""),
                         on ? s.pos / (float) s.dur : 0f);
-            }
+            };
+            playLabel.run();
             TextView h = rowHeading(seasonName(season));
             below.addView(h);
             View firstOfRow = null;
@@ -6211,6 +6224,21 @@ public class IptvActivity extends Activity {
                 public void onBindViewHolder(@NonNull RecyclerView.ViewHolder hold, int position) {
                     final Xtream.Episode e = mine.get(position);
                     Kit.bindEpisode(IptvActivity.this, seriesName, hold.itemView, e, seen.get("e:" + e.id), x.icon, () -> playEpisode(x, e));
+                    // Menu: play it, from the beginning, or mark it watched, as on Encore. A mark changes this card
+                    // and Play's words in place; the selector stays on the card.
+                    final RecyclerView.Adapter<?> self = this;
+                    hold.itemView.setOnKeyListener((v, code, ev) -> {
+                        if (code != KeyEvent.KEYCODE_MENU) return false;
+                        if (ev.getAction() == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) episodeMenu(x, e, seen.get("e:" + e.id), () -> {
+                            seen.clear();
+                            seen.putAll(IptvStore.seenAll(IptvActivity.this));
+                            int at = hold.getBindingAdapterPosition();
+                            if (at >= 0) self.notifyItemChanged(at);
+                            playLabel.run();
+                        });
+                        return true;
+                    });
+                    tip(hold.itemView, () -> "Options");
                 }
 
                 @Override
@@ -6794,14 +6822,65 @@ public class IptvActivity extends Activity {
     }
 
     private void playEpisode(Xtream.Item series, List<Xtream.Episode> episodes, Xtream.Episode chosen) {
+        playEpisode(series, episodes, chosen, false);
+    }
+
+    /** As above; `fromStart` plays the chosen one from its beginning, whatever was watched of it. */
+    private void playEpisode(Xtream.Item series, List<Xtream.Episode> episodes, Xtream.Episode chosen, boolean fromStart) {
         List<IptvPlayer.Entry> queue = new ArrayList<>();
         int index = 0;
         for (Xtream.Episode e : episodes) {
-            if (e == chosen) index = queue.size();
-            queue.add(IptvPlayer.Entry.episode(this, series, e));
+            IptvPlayer.Entry en = IptvPlayer.Entry.episode(this, series, e);
+            if (e == chosen) {
+                index = queue.size();
+                en.fromStart = fromStart;
+            }
+            queue.add(en);
         }
         returning = true;
         IptvPlayer.start(this, queue, index);
+    }
+
+    /** True when an episode of series `seriesKey` is begun and not finished (more than half a minute in). */
+    static boolean partWatched(java.util.Collection<IptvStore.Seen> seen, String seriesKey) {
+        for (IptvStore.Seen s : seen) {
+            if (s.key.startsWith("e:") && s.itemKey.equals(seriesKey) && s.dur > 0 && !s.finished() && s.pos > 30_000) return true;
+        }
+        return false;
+    }
+
+    /** The length an episode marked watched by hand is kept with: its own, or a token one when unknown (it counts as finished). */
+    static long markedLength(int secs) {
+        return secs > 0 ? secs * 1000L : 1L;
+    }
+
+    /**
+     * Menu on an episode card: Play (or Resume), Play from beginning when it was begun, and Mark watched (or
+     * unwatched). Marked watched, it counts as finished, so Play moves on to the next one; `changed` redraws.
+     */
+    private void episodeMenu(final Xtream.Item series, final Xtream.Episode e, IptvStore.Seen s, final Runnable changed) {
+        final boolean finished = s != null && s.finished(), going = s != null && s.dur > 0 && !finished && s.pos > 30_000;
+        final List<String> names = new ArrayList<>();
+        final List<Runnable> does = new ArrayList<>();
+        names.add(going ? "Resume   \u00B7   " + shortLeft(s.dur - s.pos) + " left" : "Play");
+        does.add(() -> playEpisode(series, e));
+        if (going) {
+            names.add("Play from beginning");
+            does.add(() -> playEpisode(series, episodes, e, true));
+        }
+        names.add(finished ? "Mark unwatched" : "Mark watched");
+        does.add(() -> {
+            String key = "e:" + e.id;
+            if (finished) IptvStore.forget(this, key);
+            else {
+                long dur = markedLength(e.secs);
+                IptvStore.mark(this, key, series.key(), series.clean, "S" + e.season + " E" + e.num + (e.title.isEmpty() ? "" : "   \u00B7   " + e.title),
+                        series.icon, dur, dur);
+            }
+            notice("Episode " + e.num + (finished ? " marked unwatched" : " marked watched"));
+            changed.run();
+        });
+        menu(seasonName(e.season) + "  \u00B7  Episode " + e.num, names.toArray(new String[0]), -1, c -> does.get(c).run());
     }
 
     /** Bumped by each trailer asked for and each time IPTV leaves the front: an older search's answer is dropped. */
