@@ -325,7 +325,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 vpnGate(pkg, Profiles.prefs(this).getString("last_app_label", ""), () -> {
                     launchedApp = true;
                     fromResume = true;
-                    Intent go = new Intent(this, IptvActivity.class).putExtra("item", was.itemKey)
+                    Intent go = iptvIntent(this, was.itemKey)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     if (was.dur <= 0) go.putExtra("tune", true);
                     else go.putExtra("play", true);
@@ -647,8 +647,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         return collectionIntent(c, new String[]{Today.CONNECTION_MARK + conn.kind, conn.key, conn.label});
     }
 
-    private static boolean ownStart(Intent i) {
+    static boolean ownStart(Intent i) {
         return i != null && OWN_WORD.equals(i.getStringExtra("own_word"));
+    }
+
+    /**
+     * A start of the IPTV player on a title (`item`, with `tune` or `play`) from this app itself: the player opens
+     * or plays a title only for a start carrying this word, never for another installed app's.
+     */
+    static Intent iptvIntent(Context c, String itemKey) {
+        return new Intent(c, IptvActivity.class).putExtra("item", itemKey).putExtra("own_word", OWN_WORD);
     }
 
     /** `am start -n com.gathin.tvhome/.Hooks --ez edit true` opens the home screen straight into edit mode (handy from a computer). */

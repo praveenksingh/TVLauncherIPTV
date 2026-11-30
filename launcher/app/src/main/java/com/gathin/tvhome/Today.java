@@ -2866,7 +2866,7 @@ final class Today {
         acts.addView(playWide(playWords, () -> {
             if (!mine.isEmpty()) {
                 stayOpen = true;
-                a.startActivity(new android.content.Intent(a, IptvActivity.class).putExtra("item", left != null ? left.itemKey : mine.get(0).key()));
+                a.startActivity(MainActivity.iptvIntent(a, left != null ? left.itemKey : mine.get(0).key()));
             } else if (watch != null) {
                 stayOpen = true;
                 Charts.started(a.prefs(), item);
@@ -5760,7 +5760,7 @@ final class Today {
         final IptvStore.Seen left = iptvLeft(mine);
         if (!mine.isEmpty()) quickRow(pane, left != null ? resumeWords(left.sub, left.pos, left.dur) : "Play on IPTV", () -> {
             stayOpen = page != null;
-            a.startActivity(new android.content.Intent(a, IptvActivity.class).putExtra("item", left != null ? left.itemKey : mine.get(0).key()));
+            a.startActivity(MainActivity.iptvIntent(a, left != null ? left.itemKey : mine.get(0).key()));
         });
         for (final int f : markOrder(listFlag)) {
             quickRow(pane, quickWords(f, flags, listFlag), () -> {

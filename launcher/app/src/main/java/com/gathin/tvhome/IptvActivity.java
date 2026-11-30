@@ -368,9 +368,11 @@ public class IptvActivity extends Activity {
     /** Opened from elsewhere: on a title this account has (the home screen's Watch Next), or on a tab. */
     private void open(Intent i) {
         if (i == null || !Xtream.signedIn(this)) return;
-        final String key = i.getStringExtra("item");
+        // A title is opened, tuned or played only for this app's own start (MainActivity.iptvIntent) or a test
+        // from a computer: this screen is open to other apps (its tile), and they must not start a title.
+        final String key = MainActivity.ownStart(i) || Kit.fromAdb(i, HOOKS) ? i.getStringExtra("item") : null;
         if (key != null) {
-            final Xtream.Item x = db.byKey(key);
+            final Xtream.Item found = db.byKey(key), x = allowed(found);
             // From a channel's tile on the home screen: the player tunes to it, Up and Down step through the
             // other channels on the home screen, and Back from the player goes back to the home screen.
             final boolean tune = i.getBooleanExtra("tune", false);
@@ -378,7 +380,7 @@ public class IptvActivity extends Activity {
             if (tune) {
                 around = new ArrayList<>();
                 for (String[] ch : HomeChannels.list(this)) {
-                    Xtream.Item c = db.byKey(ch[0]);
+                    Xtream.Item c = allowed(db.byKey(ch[0]));
                     if (c != null) around.add(c);
                 }
             }
@@ -394,6 +396,7 @@ public class IptvActivity extends Activity {
                 else playFilm(x, false);
             });
             else if (x != null) main.post(() -> activate(x, near));
+            else if (found != null) notice("That isn't in this profile's lists");
             else if (tune) notice("That channel is no longer in your provider's list");
         }
         // A search from the home screen: an ordinary start, from this app itself.
@@ -2236,6 +2239,15 @@ public class IptvActivity extends Activity {
         if (!Profiles.kid(this)) return out;
         for (Xtream.Cat c : cats != null ? cats : db.cats(kind)) if (ADULT.matcher(c.name).find()) out.add(c.id);
         return out;
+    }
+
+    /**
+     * `x`, or null in a child's profile when its category is one kept from the child (hidden, or for adults): a
+     * title opened by its key (the home screen's tiles, Resume) skips the lists that leave those out.
+     */
+    private Xtream.Item allowed(Xtream.Item x) {
+        if (x == null || !Profiles.kid(this)) return x;
+        return shut(x.kind, null).contains(x.cat) ? null : x;
     }
 
     /** Search results without the titles and channels of the categories kept from a child (see adultCats). */

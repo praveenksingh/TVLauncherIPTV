@@ -341,7 +341,7 @@ final class HomeChannels {
     /** Opens the IPTV player on this channel. */
     static void open(Context c, String id) {
         String key = is(id) ? id.substring(PREFIX.length()) : id;
-        c.startActivity(new Intent(c, IptvActivity.class).putExtra("item", key).putExtra("tune", true)
+        c.startActivity(MainActivity.iptvIntent(c, key).putExtra("tune", true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP));
     }
 }
