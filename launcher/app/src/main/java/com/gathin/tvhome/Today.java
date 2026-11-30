@@ -1129,6 +1129,7 @@ final class Today {
                 });
             }
             topLine(jumps, sections, built);
+            askCard();
             int now = fresh ? Math.min(3, sections.size()) : sections.size();
             while (built[0] < now) sections.get(built[0]++).run();
             if (now < sections.size()) {
@@ -1255,6 +1256,177 @@ final class Today {
         hs.addView(row);
         pinned.addView(hs);
         body.post(() -> markSection(scroll.getScrollY()));
+    }
+
+    // ---- "Did you like it?" for what was watched on IPTV ---------------------------------------------------
+
+    /**
+     * Up to three things watched on IPTV whose end-of-title question was missed (the TV switched off after),
+     * each {key, name, kind "film"/"series", year, poster address or ""}. The same queue as IPTV's, so an
+     * answer in one clears it in the other.
+     */
+    private List<String[]> askQueue() {
+        return new ArrayList<>();                // wired to IptvStore.toAsk/asked at merge
+    }
+
+    /** The question about `key` was answered (or skipped): it is not asked again, here or on IPTV. */
+    private void askDone(String key) {
+        // wired to IptvStore.toAsk/asked at merge
+    }
+
+    /** The card asking about one title, while it is on the page (null otherwise). */
+    private LinearLayout askCard;
+    /** Its three buttons, so they leave the page's selectable things when it changes. */
+    private final List<View> askButtons = new ArrayList<>();
+
+    /**
+     * A quiet one-line card at the top of Encore's body, above the first section: "You watched Dune — did you
+     * like it?" with Liked, Not for me and Skip. Never on a child's profile; it never takes the selector when the
+     * page opens (Up from the first section reaches it).
+     */
+    private void askCard() {
+        askCard = null;
+        askButtons.clear();
+        if (Charts.kid || Profiles.kid(a)) return;
+        List<String[]> q = askQueue();
+        if (q.isEmpty()) return;
+        LinearLayout card = new LinearLayout(a);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(rest(px(16)));
+        card.setPadding(px(10), px(8), px(10), px(8));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMargins(px(2), 0, 0, px(14));
+        body.addView(card, lp);
+        askCard = card;
+        fillAsk(card, q.get(0));
+    }
+
+    /** Puts the question about `w` in the card (in place of the last one, if any). */
+    private void fillAsk(final LinearLayout card, final String[] w) {
+        items.removeAll(askButtons);
+        askButtons.clear();
+        card.removeAllViews();
+        ImageView thumb = new ImageView(a);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        thumb.setBackgroundColor(0x22FFFFFF);
+        thumb.setClipToOutline(true);
+        thumb.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, android.graphics.Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(4));
+            }
+        });
+        card.addView(thumb, new LinearLayout.LayoutParams(px(28), px(42)));
+        if (w.length > 4 && w[4] != null && !w[4].isEmpty()) IptvStore.picture(w[4], thumb, px(28));
+        TextView words = text("You watched " + w[1] + " \u2014 did you like it?", 13, 0xE6FFFFFF);
+        words.setSingleLine(true);
+        words.setEllipsize(TextUtils.TruncateAt.END);
+        words.setMaxWidth(px(420));
+        words.setPadding(px(12), 0, px(16), 0);
+        card.addView(words);
+        Object[][] choices = {{"Liked", Library.LIKED}, {"Not for me", Library.DISLIKED}, {"Skip", 0}};
+        for (Object[] c : choices) {
+            final int flag = (Integer) c[1];
+            View b = pill((String) c[0], (Runnable) () -> answerAsk(w, flag));
+            askButtons.add(b);
+            card.addView(b);
+        }
+    }
+
+    /**
+     * An answer: Liked or Not for me finds the title in the catalogue (by name and year, off the main thread) and
+     * marks it as its page would (a like or a dislike marks it watched too); Skip only stops the question.
+     */
+    private void answerAsk(final String[] w, final int flag) {
+        if (flag == 0) {
+            askDone(w[0]);
+            nextAsk();
+            return;
+        }
+        final SharedPreferences p = a.prefs();
+        final boolean series = "series".equals(w[2]);
+        Ui.work(() -> {
+            String[] found = null;
+            boolean failed = false;
+            try {
+                for (String[] t : Charts.search(p, w[1])) {
+                    if (Charts.isSeries(t) != series) continue;
+                    if (w[3] == null || w[3].isEmpty() || w[3].equals(t[1])) {
+                        found = t;
+                        break;
+                    }
+                }
+            } catch (Exception e) {
+                failed = true;
+            }
+            final String[] t = found;
+            final boolean down = failed;
+            a.runOnUiThread(() -> {
+                if (down) {                      // asked again next time, when the catalogue answers
+                    a.notice("Could not reach the catalogue just now");
+                    return;
+                }
+                if (t != null) {
+                    int before = Library.flags(p, t[3]);
+                    if ((before & flag) == 0) {
+                        holdPlace(t[3]);
+                        Library.toggle(p, t, "", flag);
+                        Charts.refreshPicks(a);
+                        if (Extras.on(p, "x_badges")) Yours.tellNewBadges(a);
+                        youAsked = false;
+                    }
+                    a.notice(markNotice(flag, before, Library.flags(p, t[3])));
+                } else a.notice("Could not find " + w[1] + " in Encore");
+                askDone(w[0]);
+                nextAsk();
+            });
+        });
+    }
+
+    /** The next question in the same card, or the card goes, folding away without the page jumping. */
+    private void nextAsk() {
+        final LinearLayout card = askCard;
+        if (page == null || card == null || !card.isAttachedToWindow()) return;
+        View f = page.findFocus();
+        boolean had = f != null && askButtons.contains(f);
+        List<String[]> q = askQueue();
+        if (!q.isEmpty()) {
+            fillAsk(card, q.get(0));
+            if (had) askButtons.get(0).requestFocus();
+            return;
+        }
+        items.removeAll(askButtons);
+        askButtons.clear();
+        askCard = null;
+        if (had) {                               // the selector goes down to the first title, not off the page
+            for (View v : items) if (v.getTag() instanceof String[]) {
+                v.requestFocus();
+                break;
+            }
+        }
+        final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) card.getLayoutParams();
+        final int h = card.getHeight() + lp.bottomMargin;
+        if (scroll.getScrollY() >= card.getBottom()) {     // out of sight above: gone, with the page held still
+            body.removeView(card);
+            scroll.scrollBy(0, -h);
+            return;
+        }
+        card.animate().alpha(0f).setDuration(150).start();
+        android.animation.ValueAnimator fold = android.animation.ValueAnimator.ofInt(card.getHeight(), 0);
+        fold.setDuration(240);
+        fold.setStartDelay(120);
+        fold.addUpdateListener(an -> {
+            lp.height = (Integer) an.getAnimatedValue();
+            lp.bottomMargin = Math.round(px(14) * (1f - an.getAnimatedFraction()));
+            card.setLayoutParams(lp);
+        });
+        fold.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator an) {
+                if (card.getParent() == body) body.removeView(card);
+            }
+        });
+        fold.start();
     }
 
     /** The section bar's capsule and the strip it scrolls in, for the bar drawn now. */
