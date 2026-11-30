@@ -5651,7 +5651,8 @@ public class IptvActivity extends Activity {
         col.addView(say);
         final EditText code = field("The 11 digits shown on the other TV", InputType.TYPE_CLASS_NUMBER);
         code.setTag("first");
-        col.addView(code, new LinearLayout.LayoutParams(px(420), px(48)));
+        // Type on phone beside it, as the search box has: the digits typed on a phone land in the box.
+        col.addView(phoneRow(code, px(420), "Send this setup", "The code on the other TV"));
         final TextView state = text(Xtream.connections(this) == 1 ? "Note: this IPTV account plays on one TV at a time." : "", 13, 0xB8FFFFFF);
         LinearLayout acts = new LinearLayout(this);
         acts.setClipChildren(false);
