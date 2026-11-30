@@ -1252,7 +1252,8 @@ final class Connections {
         private static volatile java.io.File dir;
         private static final java.util.concurrent.ScheduledExecutorService writer =
                 java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
-        private static final Set<String> pending = new HashSet<>();
+        /** Each name's newest text-maker waiting to be written: a later ask replaces an earlier one's text. */
+        private static final Map<String, java.util.concurrent.Callable<String>> pending = new HashMap<>();
         private static final long WAIT_MS = 3000;
 
         /** Where the files go (the launcher says so as it starts). */
@@ -1282,33 +1283,47 @@ final class Connections {
             }
         }
 
-        /** Writes what `text` makes (null: nothing) to the file a few seconds from now, once for all asks till then. */
+        /**
+         * Writes what `text` makes (null: nothing) to the file a few seconds from now, once for all asks till then.
+         * The newest ask's text is the one written: a caller handing a text made now (not one read at write time)
+         * would otherwise lose a second, newer text asked for within the wait.
+         */
         static void later(final String name, final java.util.concurrent.Callable<String> text) {
             synchronized (pending) {
-                if (!pending.add(name)) return;
+                if (pending.put(name, text) != null) return;   // a write is already waiting: it takes this text
             }
-            writer.schedule(() -> {
-                synchronized (pending) {
-                    pending.remove(name);
-                }
-                java.io.File d = dir;
-                if (d == null) return;
-                try {
-                    String t = text.call();
-                    if (t == null) return;
-                    java.io.File tmp = new java.io.File(d, name + ".new");
-                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
-                        out.write(t.getBytes("UTF-8"));
-                    }
-                    if (!tmp.renameTo(new java.io.File(d, name))) tmp.delete();
-                } catch (Exception e) {
-                    Log.w(TAG, "kept write failed: " + e.getClass().getSimpleName());
-                }
-            }, WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+            writer.schedule(() -> write(name), WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
         }
 
-        /** Lite mode: the file goes (after any write already waiting). */
+        /** Writes the text waiting for `name`, if any is still waiting (a delete takes it away). */
+        static void write(String name) {
+            java.util.concurrent.Callable<String> text;
+            synchronized (pending) {
+                text = pending.remove(name);
+            }
+            java.io.File d = dir;
+            if (text == null || d == null) return;
+            try {
+                String t = text.call();
+                if (t == null) return;
+                java.io.File tmp = new java.io.File(d, name + ".new");
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                    out.write(t.getBytes("UTF-8"));
+                }
+                if (!tmp.renameTo(new java.io.File(d, name))) tmp.delete();
+            } catch (Exception e) {
+                Log.w(TAG, "kept write failed: " + e.getClass().getSimpleName());
+            }
+        }
+
+        /**
+         * Lite mode: the file goes, and any write still waiting for it is dropped (it made the file again a few
+         * seconds after it went).
+         */
         static void delete(final String name) {
+            synchronized (pending) {
+                pending.remove(name);
+            }
             writer.execute(() -> {
                 java.io.File d = dir;
                 if (d != null) new java.io.File(d, name).delete();
