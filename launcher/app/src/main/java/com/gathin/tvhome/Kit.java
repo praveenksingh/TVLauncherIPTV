@@ -829,4 +829,147 @@ final class Kit {
             return running != null;
         }
     }
+
+    // ---- the section bar's glass capsule ------------------------------------------------------------------
+
+    /** How stiff the capsule's edges spring when it moves: the edge in front (leading) arrives first. */
+    static final float LEADING_STIFFNESS = 900f, TRAILING_STIFFNESS = 320f;
+
+    /** {left edge's stiffness, right edge's} for a move to the right (`toRight`) or to the left. */
+    static float[] edgeStiffness(boolean toRight) {
+        return toRight ? new float[]{TRAILING_STIFFNESS, LEADING_STIFFNESS} : new float[]{LEADING_STIFFNESS, TRAILING_STIFFNESS};
+    }
+
+    /**
+     * One frosted capsule drawn behind a row of pills (Encore's section bar), as a background of the row: a
+     * translucent white body, a soft highlight across its top half and a thin bright rim; no blur, so it costs a
+     * few rounded rectangles a frame on the stick. It slides between pills on springs, its leading edge first and
+     * the trailing one catching up, so for a moment it stretches across the way it went. `lift` (0 resting, 1 the
+     * bar has the selector) makes it a little bigger and brighter: then it is the selector itself.
+     */
+    static final class GlassCapsule extends android.graphics.drawable.Drawable {
+        private final float grow, rimW;
+        private float left, right, top, bottom, lift;
+        private boolean placed;
+        private final android.graphics.Paint body = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                shine = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                rim = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                shade = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.RectF r = new android.graphics.RectF();
+        private final androidx.dynamicanimation.animation.SpringAnimation springL, springR, springLift;
+        private float shineFor = -1;
+
+        GlassCapsule(Context c) {
+            grow = px(c, 3);
+            rimW = Math.max(1, px(c, 1));
+            rim.setStyle(android.graphics.Paint.Style.STROKE);
+            rim.setStrokeWidth(rimW);
+            shade.setColor(0x26000000);
+            springL = spring(new Edge("left") {
+                @Override public float getValue(GlassCapsule g) { return g.left; }
+                @Override public void setValue(GlassCapsule g, float v) { g.left = v; g.invalidateSelf(); }
+            });
+            springR = spring(new Edge("right") {
+                @Override public float getValue(GlassCapsule g) { return g.right; }
+                @Override public void setValue(GlassCapsule g, float v) { g.right = v; g.invalidateSelf(); }
+            });
+            springLift = spring(new Edge("lift") {
+                @Override public float getValue(GlassCapsule g) { return g.lift * 100f; }
+                @Override public void setValue(GlassCapsule g, float v) { g.lift = v / 100f; g.invalidateSelf(); }
+            });
+            springLift.getSpring().setStiffness(600f).setDampingRatio(0.7f);
+        }
+
+        private abstract static class Edge extends androidx.dynamicanimation.animation.FloatPropertyCompat<GlassCapsule> {
+            Edge(String name) {
+                super(name);
+            }
+        }
+
+        private androidx.dynamicanimation.animation.SpringAnimation spring(Edge e) {
+            androidx.dynamicanimation.animation.SpringAnimation s = new androidx.dynamicanimation.animation.SpringAnimation(this, e);
+            s.setSpring(new androidx.dynamicanimation.animation.SpringForce().setDampingRatio(0.82f));
+            s.setMinimumVisibleChange(androidx.dynamicanimation.animation.DynamicAnimation.MIN_VISIBLE_CHANGE_PIXELS);
+            return s;
+        }
+
+        /** Goes to pill `v` (a child of the row it is drawn behind); `lifted` while the bar has the selector. */
+        void moveTo(View v, boolean lifted) {
+            if (v == null || v.getWidth() == 0) return;
+            top = v.getTop();
+            bottom = v.getBottom();
+            float l = v.getLeft(), rr = v.getRight();
+            if (!placed) {                       // the first time it is simply there
+                placed = true;
+                left = l;
+                right = rr;
+                lift = lifted ? 1f : 0f;
+                invalidateSelf();
+                return;
+            }
+            if (l != springTarget(springL, left) || rr != springTarget(springR, right)) {
+                float[] k = edgeStiffness(l > left);
+                springL.getSpring().setStiffness(k[0]);
+                springR.getSpring().setStiffness(k[1]);
+                springL.animateToFinalPosition(l);
+                springR.animateToFinalPosition(rr);
+            }
+            springLift.animateToFinalPosition(lifted ? 100f : 0f);
+            invalidateSelf();
+        }
+
+        private static float springTarget(androidx.dynamicanimation.animation.SpringAnimation s, float now) {
+            return s.isRunning() && s.getSpring() != null ? s.getSpring().getFinalPosition() : now;
+        }
+
+        /** Placed already (the first moveTo found its pill laid out). */
+        boolean placed() {
+            return placed;
+        }
+
+        @Override
+        public void draw(android.graphics.Canvas c) {
+            if (!placed || right <= left) return;
+            float g = grow * lift;
+            // Grown, but never past the row's own edges (the row is drawn as a layer, which would cut it off).
+            android.graphics.Rect b = getBounds();
+            r.set(Math.max(b.left, left - g), top - g * 0.6f, Math.min(b.right, right + g), bottom + g * 0.6f);
+            float rad = r.height() / 2f;
+            // A faint shade a little below: the capsule sits on the page rather than in it.
+            r.offset(0, rimW * 1.5f);
+            c.drawRoundRect(r, rad, rad, shade);
+            r.offset(0, -rimW * 1.5f);
+            body.setColor(blend(0x2EFFFFFF, 0x52FFFFFF, lift));
+            c.drawRoundRect(r, rad, rad, body);
+            // The highlight across the top half, as light catching curved glass.
+            if (shineFor != r.top) {
+                shineFor = r.top;
+                shine.setShader(new android.graphics.LinearGradient(0, r.top, 0, r.top + r.height() * 0.6f,
+                        0x55FFFFFF, 0x00FFFFFF, android.graphics.Shader.TileMode.CLAMP));
+            }
+            c.drawRoundRect(r, rad, rad, shine);
+            r.inset(rimW / 2f, rimW / 2f);
+            rim.setColor(blend(0x66FFFFFF, 0xE6FFFFFF, lift));
+            c.drawRoundRect(r, rad, rad, rim);
+        }
+
+        private static int blend(int x, int y, float t) {
+            t = Math.max(0f, Math.min(1f, t));
+            int a = (int) (((x >>> 24) & 0xFF) + (((y >>> 24) & 0xFF) - ((x >>> 24) & 0xFF)) * t);
+            return (a << 24) | (x & 0x00FFFFFF);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter cf) {
+        }
+
+        @Override
+        public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
+        }
+    }
 }

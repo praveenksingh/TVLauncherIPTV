@@ -498,7 +498,10 @@ final class Today {
         // Once for the window (a listener per page opened would pile up there): the hint follows the selector.
         if (!hintWatching) {
             hintWatching = true;
-            a.getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) -> hintMenu(now));
+            a.getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) -> {
+                hintMenu(now);
+                leftRow(now);
+            });
         }
         // Where the keys lead from here: filled in by every render (see wayHint()).
         way = keyHint(Glyph.KEY_DPAD, "");
@@ -848,6 +851,7 @@ final class Today {
         if (page == null) return;
         int y = scroll.getScrollY(), focusAt = items.indexOf(page.findFocus());
         String wantKey = keyOf(page.findFocus());
+        underGrid = place == null ? gridOf(page.findFocus()) : null;     // its row keeps its titles (see picksRow)
         // How far down the screen the selected thing is: drawn again, it stays at that height even when something
         // above it grew or shrank (a title joined the Liked row), so the page does not shift under the selector.
         int topWas = topInScroll(page.findFocus());
@@ -879,6 +883,7 @@ final class Today {
         // Each face's Menu action holds the face itself, so the weak map never let go of the old page's faces.
         menuOn.clear();
         barPills.clear();
+        barGlass = null;                         // the bar is made again with the page (topLine)
         forgetPictures(body);
         body.removeAllViews();
         pinned.removeAllViews();
@@ -1034,7 +1039,7 @@ final class Today {
                     // Films and series apart, each with its own row of pictures; then the viewer's own lists.
                     if (hasPicks) {
                         String why = Charts.because(p.getString("picks_why", ""), p.getString("picks_follow", ""));
-                        List<String[]> pf = unwatched(unmarkedPicks(Charts.picksOf(false))), ps = unwatched(unmarkedPicks(Charts.picksOf(true)));
+                        List<String[]> pf = picksRow("picks_f", false), ps = picksRow("picks_s", true);
                         if (!pf.isEmpty()) pictureBlock("Recommended Films", why, pf, "picks_f", null, 10);
                         if (!ps.isEmpty()) pictureBlock("Recommended Series", why, ps, "picks_s", null, 10);
                     }
@@ -1124,6 +1129,7 @@ final class Today {
                 });
             }
             topLine(jumps, sections, built);
+            askCard();
             int now = fresh ? Math.min(3, sections.size()) : sections.size();
             while (built[0] < now) sections.get(built[0]++).run();
             if (now < sections.size()) {
@@ -1193,6 +1199,8 @@ final class Today {
     private void topLine(final List<String[]> jumps, final List<Runnable> sections, final int[] built) {
         barPills.clear();
         barLit = -1;
+        barGlass = null;
+        barStrip = null;
         LinearLayout top = new LinearLayout(a);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(px(2), px(2), 0, 0);
@@ -1228,15 +1236,239 @@ final class Today {
         row.setPadding(px(2), px(8), px(20), px(6));
         row.setClipChildren(false);
         row.setClipToPadding(false);
+        // One glass capsule behind the names: it sits under the section on screen and slides as the page
+        // scrolls; while the bar has the selector it follows the selector, a little bigger and brighter.
+        final Kit.GlassCapsule glass = new Kit.GlassCapsule(a);
+        barGlass = glass;
+        barStrip = hs;
+        row.setBackground(glass);
+        row.setLayerType(View.LAYER_TYPE_HARDWARE, null);     // the row is redrawn as one picture as it moves
         for (final String[] j : jumps) {
             View pl = pill(j[0], (Runnable) () -> jumpTo(j[1], sections, built));
-            pl.setAlpha(0.6f);
+            barPill(pl);
             barPills.add(new Object[]{pl, j[1]});
             row.addView(pl);
         }
+        // Once the names have their places, the capsule is put under the section on screen.
+        row.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (barGlass == glass && !glass.placed() && barLit >= 0) glass.moveTo((View) barPills.get(barLit)[0], false);
+        });
         hs.addView(row);
         pinned.addView(hs);
         body.post(() -> markSection(scroll.getScrollY()));
+    }
+
+    // ---- "Did you like it?" for what was watched on IPTV ---------------------------------------------------
+
+    /**
+     * Up to three things watched on IPTV whose end-of-title question was missed (the TV switched off after),
+     * each {key, name, kind "film"/"series", year, poster address or ""}. The same queue as IPTV's, so an
+     * answer in one clears it in the other.
+     */
+    private List<String[]> askQueue() {
+        return new ArrayList<>();                // wired to IptvStore.toAsk/asked at merge
+    }
+
+    /** The question about `key` was answered (or skipped): it is not asked again, here or on IPTV. */
+    private void askDone(String key) {
+        // wired to IptvStore.toAsk/asked at merge
+    }
+
+    /** The card asking about one title, while it is on the page (null otherwise). */
+    private LinearLayout askCard;
+    /** Its three buttons, so they leave the page's selectable things when it changes. */
+    private final List<View> askButtons = new ArrayList<>();
+
+    /**
+     * A quiet one-line card at the top of Encore's body, above the first section: "You watched Dune — did you
+     * like it?" with Liked, Not for me and Skip. Never on a child's profile; it never takes the selector when the
+     * page opens (Up from the first section reaches it).
+     */
+    private void askCard() {
+        askCard = null;
+        askButtons.clear();
+        if (Charts.kid || Profiles.kid(a)) return;
+        List<String[]> q = askQueue();
+        if (q.isEmpty()) return;
+        LinearLayout card = new LinearLayout(a);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(rest(px(16)));
+        card.setPadding(px(10), px(8), px(10), px(8));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMargins(px(2), 0, 0, px(14));
+        body.addView(card, lp);
+        askCard = card;
+        fillAsk(card, q.get(0));
+    }
+
+    /** Puts the question about `w` in the card (in place of the last one, if any). */
+    private void fillAsk(final LinearLayout card, final String[] w) {
+        items.removeAll(askButtons);
+        askButtons.clear();
+        card.removeAllViews();
+        ImageView thumb = new ImageView(a);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        thumb.setBackgroundColor(0x22FFFFFF);
+        thumb.setClipToOutline(true);
+        thumb.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, android.graphics.Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(4));
+            }
+        });
+        card.addView(thumb, new LinearLayout.LayoutParams(px(28), px(42)));
+        if (w.length > 4 && w[4] != null && !w[4].isEmpty()) IptvStore.picture(w[4], thumb, px(28));
+        TextView words = text("You watched " + w[1] + " \u2014 did you like it?", 13, 0xE6FFFFFF);
+        words.setSingleLine(true);
+        words.setEllipsize(TextUtils.TruncateAt.END);
+        words.setMaxWidth(px(420));
+        words.setPadding(px(12), 0, px(16), 0);
+        card.addView(words);
+        Object[][] choices = {{"Liked", Library.LIKED}, {"Not for me", Library.DISLIKED}, {"Skip", 0}};
+        for (Object[] c : choices) {
+            final int flag = (Integer) c[1];
+            View b = pill((String) c[0], (Runnable) () -> answerAsk(w, flag));
+            askButtons.add(b);
+            card.addView(b);
+        }
+    }
+
+    /**
+     * An answer: Liked or Not for me finds the title in the catalogue (by name and year, off the main thread) and
+     * marks it as its page would (a like or a dislike marks it watched too); Skip only stops the question.
+     */
+    private void answerAsk(final String[] w, final int flag) {
+        if (flag == 0) {
+            askDone(w[0]);
+            nextAsk();
+            return;
+        }
+        final SharedPreferences p = a.prefs();
+        final boolean series = "series".equals(w[2]);
+        Ui.work(() -> {
+            String[] found = null;
+            boolean failed = false;
+            try {
+                for (String[] t : Charts.search(p, w[1])) {
+                    if (Charts.isSeries(t) != series) continue;
+                    if (w[3] == null || w[3].isEmpty() || w[3].equals(t[1])) {
+                        found = t;
+                        break;
+                    }
+                }
+            } catch (Exception e) {
+                failed = true;
+            }
+            final String[] t = found;
+            final boolean down = failed;
+            a.runOnUiThread(() -> {
+                if (down) {                      // asked again next time, when the catalogue answers
+                    a.notice("Could not reach the catalogue just now");
+                    return;
+                }
+                if (t != null) {
+                    int before = Library.flags(p, t[3]);
+                    if ((before & flag) == 0) {
+                        holdPlace(t[3]);
+                        Library.toggle(p, t, "", flag);
+                        Charts.refreshPicks(a);
+                        if (Extras.on(p, "x_badges")) Yours.tellNewBadges(a);
+                        youAsked = false;
+                    }
+                    a.notice(markNotice(flag, before, Library.flags(p, t[3])));
+                } else a.notice("Could not find " + w[1] + " in Encore");
+                askDone(w[0]);
+                nextAsk();
+            });
+        });
+    }
+
+    /** The next question in the same card, or the card goes, folding away without the page jumping. */
+    private void nextAsk() {
+        final LinearLayout card = askCard;
+        if (page == null || card == null || !card.isAttachedToWindow()) return;
+        View f = page.findFocus();
+        boolean had = f != null && askButtons.contains(f);
+        List<String[]> q = askQueue();
+        if (!q.isEmpty()) {
+            fillAsk(card, q.get(0));
+            if (had) askButtons.get(0).requestFocus();
+            return;
+        }
+        items.removeAll(askButtons);
+        askButtons.clear();
+        askCard = null;
+        if (had) {                               // the selector goes down to the first title, not off the page
+            for (View v : items) if (v.getTag() instanceof String[]) {
+                v.requestFocus();
+                break;
+            }
+        }
+        final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) card.getLayoutParams();
+        final int h = card.getHeight() + lp.bottomMargin;
+        if (scroll.getScrollY() >= card.getBottom()) {     // out of sight above: gone, with the page held still
+            body.removeView(card);
+            scroll.scrollBy(0, -h);
+            return;
+        }
+        card.animate().alpha(0f).setDuration(150).start();
+        android.animation.ValueAnimator fold = android.animation.ValueAnimator.ofInt(card.getHeight(), 0);
+        fold.setDuration(240);
+        fold.setStartDelay(120);
+        fold.addUpdateListener(an -> {
+            lp.height = (Integer) an.getAnimatedValue();
+            lp.bottomMargin = Math.round(px(14) * (1f - an.getAnimatedFraction()));
+            card.setLayoutParams(lp);
+        });
+        fold.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator an) {
+                if (card.getParent() == body) body.removeView(card);
+            }
+        });
+        fold.start();
+    }
+
+    /** The section bar's capsule and the strip it scrolls in, for the bar drawn now. */
+    private Kit.GlassCapsule barGlass;
+    private HorizontalScrollView barStrip;
+
+    /**
+     * A name in the section bar: no capsule of its own (the bar's glass capsule is its highlight and, while the
+     * bar has the selector, the selector), just a faint body so the names read as buttons. Its size is the
+     * ordinary pill's, so nothing moves.
+     */
+    private void barPill(final View pl) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setCornerRadius(px(12));
+        g.setColor(0x12FFFFFF);
+        pl.setBackground(g);
+        pl.setAlpha(0.6f);
+        pl.setOnFocusChangeListener((v, f) -> {
+            if (f && barGlass != null) barGlass.moveTo(v, true);
+            barShades();
+            // The selector left the bar (not just for the next name): the capsule goes back under the section.
+            if (!f) later.post(() -> {
+                if (barGlass == null || barFocused() || barLit < 0 || barLit >= barPills.size()) return;
+                barGlass.moveTo((View) barPills.get(barLit)[0], false);
+                barShades();
+            });
+        });
+    }
+
+    /** True while one of the bar's names has the selector. */
+    private boolean barFocused() {
+        for (Object[] b : barPills) if (((View) b[0]).isFocused()) return true;
+        return false;
+    }
+
+    /** The name under the capsule (and the selected one) is bright, the others quiet; the change fades. */
+    private void barShades() {
+        for (int i = 0; i < barPills.size(); i++) {
+            View v = (View) barPills.get(i)[0];
+            float want = i == barLit || v.isFocused() ? 1f : 0.6f;
+            if (v.getAlpha() != want) v.animate().alpha(want).setDuration(180).start();
+        }
     }
 
     /**
@@ -1268,7 +1500,16 @@ final class Today {
         int at = currentSection(tops, y, px(120));
         if (at == barLit) return;
         barLit = at;
-        for (int i = 0; i < barPills.size(); i++) ((View) barPills.get(i)[0]).setAlpha(i == at ? 1f : 0.6f);
+        barShades();
+        if (at < 0 || barGlass == null || barFocused()) return;     // the selector is in the bar: the capsule is with it
+        View pl = (View) barPills.get(at)[0];
+        barGlass.moveTo(pl, false);
+        // The name is brought into view when the bar is wider than the screen.
+        if (barStrip != null && pl.getWidth() > 0) {
+            int x = barStrip.getScrollX(), w = barStrip.getWidth(), pad = px(24);
+            if (pl.getLeft() - pad < x) barStrip.smoothScrollTo(Math.max(0, pl.getLeft() - pad), 0);
+            else if (pl.getRight() + pad > x + w) barStrip.smoothScrollTo(pl.getRight() + pad - w, 0);
+        }
     }
 
     /** The language a section stands for ("lang:hi" gives Hindi's row of Charts.LANGUAGES), or null. */
@@ -1565,14 +1806,14 @@ final class Today {
         unfollowedHere.clear();
         markedHere.clear();
         ownShown.clear();
-        Charts.held.clear();
+        picksShown.clear();
+        picksStale = null;
     }
 
     /** Before a mark on `id`: it keeps its place in every list on this visit (see markedHere). */
     private void holdPlace(String id) {
         if (id == null) return;
         markedHere.add(id);
-        Charts.held.add(id);
     }
 
     /** As Library.unwatched, but a title marked on this visit stays (dimmed). */
@@ -1590,6 +1831,76 @@ final class Today {
         List<String[]> out = new ArrayList<>();
         for (String[] t : titles) if (markedHere.contains(t[3]) || Library.flags(a.prefs(), t[3]) == 0) out.add(t);
         return out;
+    }
+
+    /**
+     * A row of recommendations as drawn now: `key` is its grid ("picks_f", "picks_s"). Fresh recommendations
+     * (after a mark here or in the IPTV player) show at once, except in the row under the selector: that one
+     * keeps the titles at their places until the selector leaves it (see leftRow), MOST_WAIT_MS at most.
+     */
+    private List<String[]> picksRow(String key, boolean series) {
+        List<String[]> fresh = unwatched(unmarkedPicks(Charts.picksOf(series))), was = picksShown.get(key);
+        long now = System.currentTimeMillis();
+        boolean keep = was != null && key.equals(underGrid) && Charts.keepsBack(keptSince, now);
+        if (keep && !sameTitles(was, fresh)) picksStale = key;
+        if (!keep) keptSince = now;
+        List<String[]> shown = keep ? was : fresh;
+        picksShown.put(key, shown);
+        return shown;
+    }
+
+    /** Each recommendations row as last drawn on this visit, by its grid (see picksRow). */
+    private final Map<String, List<String[]>> picksShown = new HashMap<>();
+    /** The grid the selector was in when the page was last drawn, else null. */
+    private String underGrid;
+    /** When the row under the selector began keeping its titles. */
+    private long keptSince;
+    /** The row keeping titles that are no longer the fresh ones: drawn again once the selector leaves it. */
+    private String picksStale;
+
+    /** True when two lists hold the same titles in the same order. */
+    static boolean sameTitles(List<String[]> x, List<String[]> y) {
+        if (x == null || y == null) return x == y;
+        if (x.size() != y.size()) return false;
+        for (int i = 0; i < x.size(); i++) if (!x.get(i)[3].equals(y.get(i)[3])) return false;
+        return true;
+    }
+
+    /** The grid a selected card or "All" card is in ("picks_f", "top0_1"...), or null. */
+    private static String gridOf(View v) {
+        Object g = v == null ? null : v.getTag(R.id.still_id);
+        return g instanceof String ? (String) g : null;
+    }
+
+    /** The selector moved to `now`: a recommendations row it left that kept old titles shows the fresh ones. */
+    private void leftRow(View now) {
+        if (picksStale == null || page == null || now == null || picksStale.equals(gridOf(now))) return;
+        if (!inPage(now)) return;
+        picksStale = null;
+        later.post(() -> {
+            if (page != null && open == null && detail == null && newsOpen == null) render();
+        });
+    }
+
+    /**
+     * Fresh recommendations came (MainActivity.picksChanged): the You count is asked again, and Encore's main
+     * page is drawn again when its recommendation rows would change. A title's page or a list page is left as it
+     * is (the main page is drawn afresh when Back returns to it).
+     */
+    void picksCame() {
+        youAsked = false;
+        if (page == null || mode != MOVIES || open != null || detail != null || newsOpen != null) return;
+        String[] keys = {"picks_f", "picks_s"};
+        String under = gridOf(page.findFocus());
+        boolean differs = false;
+        for (int i = 0; i < keys.length; i++) {
+            List<String[]> was = picksShown.get(keys[i]), fresh = unwatched(unmarkedPicks(Charts.picksOf(i == 1)));
+            if (was == null ? fresh.isEmpty() : sameTitles(was, fresh)) continue;
+            // The row under the selector would keep its titles anyway: it is drawn again when the selector leaves.
+            if (was != null && keys[i].equals(under)) picksStale = keys[i];
+            else differs = true;
+        }
+        if (differs) render();
     }
 
     /**
@@ -2536,12 +2847,15 @@ final class Today {
         }
         final android.content.Intent watch = service;
         final String watchName = serviceName;
-        String playWords = !mine.isEmpty() ? (mine.size() == 1 ? "Play on IPTV" : "On IPTV   ·   " + mine.size() + " versions")
+        // Begun on IPTV: how much is left (or the next episode), and Play opens the version that was begun.
+        final IptvStore.Seen left = iptvLeft(mine);
+        String playWords = left != null ? resumeWords(left.sub, left.pos, left.dur)
+                : !mine.isEmpty() ? (mine.size() == 1 ? "Play on IPTV" : "On IPTV   ·   " + mine.size() + " versions")
                 : watch != null ? "Watch on " + watchName : "Play trailer";
         acts.addView(playWide(playWords, () -> {
             if (!mine.isEmpty()) {
                 stayOpen = true;
-                a.startActivity(new android.content.Intent(a, IptvActivity.class).putExtra("item", mine.get(0).key()));
+                a.startActivity(new android.content.Intent(a, IptvActivity.class).putExtra("item", left != null ? left.itemKey : mine.get(0).key()));
             } else if (watch != null) {
                 stayOpen = true;
                 Charts.started(a.prefs(), item);
@@ -2627,7 +2941,8 @@ final class Today {
         setsDrawn = setsKey(sets, item);
 
         // The people in it, as round faces; their portraits come in one request.
-        boolean people = !Charts.kid && !info.people.isEmpty();
+        // Not when Extras "Follow people" is off: that switch is what puts the cast on a title page.
+        boolean people = !Charts.kid && !info.people.isEmpty() && Extras.on(a.prefs(), "x_people");
         if (people) {
             rowHeading("Cast & Crew");
             final LinearLayout faces = sideways();
@@ -3688,6 +4003,62 @@ final class Today {
         likeForIptv = t;
         iptvUnder = null;
         moreLike(t);
+    }
+
+    /**
+     * From the IPTV player: a title's own Encore page. `item` is Watch Next's entry for it ({title, year, tomato,
+     * id, country, ...}). Back from it goes back to the IPTV title page (see backToIptv).
+     */
+    void openTitleFromOutside(String[] item) {
+        if (item == null || item.length < 5 || item[0] == null || item[3] == null || item[4] == null) return;
+        if (page == null) forgetKept(MOVIES);
+        if (page == null) show(MOVIES, false);
+        if (page == null) return;
+        likeForIptv = null;
+        personNext = false;
+        openTitle(item);
+        iptvUnder = backs.isEmpty() ? null : backs.get(backs.size() - 1);   // what openTitle stepped from
+    }
+
+    /**
+     * From the IPTV player: a collection's page (`c` = {kind, Wikidata id, name}, as Franchise gives) or a
+     * connection's list (`c` = {CONNECTION_MARK + kind, key, label}, from Connections). Back from it goes back to
+     * the IPTV title page (see backToIptv).
+     */
+    void openCollectionFromOutside(String[] c) {
+        if (c == null || c.length < 3 || c[0] == null || c[1] == null || c[2] == null || c[1].isEmpty()) return;
+        if (Charts.kid || Profiles.kid(a)) return;                  // a child's title page shows neither row
+        if (page == null) forgetKept(MOVIES);
+        if (page == null) show(MOVIES, false);
+        if (page == null) return;
+        likeForIptv = null;
+        if (c[0].startsWith(CONNECTION_MARK))
+            openConnection(new Connections.Connection(c[0].substring(CONNECTION_MARK.length()), c[2], c[1]));
+        else openCollection(c);
+        iptvUnder = backs.isEmpty() ? null : backs.get(backs.size() - 1);
+    }
+
+    /** In front of a connection's kind in MainActivity.collectionIntent's array: a connection, not a collection. */
+    static final String CONNECTION_MARK = "connection:";
+
+    /** Where the IPTV player left one of `mine`: a film or episode begun, or a series' next episode; else null. */
+    private IptvStore.Seen iptvLeft(List<Xtream.Item> mine) {
+        if (mine == null || mine.isEmpty()) return null;
+        List<String> keys = new ArrayList<>();
+        for (Xtream.Item x : mine) keys.add(x.key());
+        for (IptvStore.Seen s : IptvStore.unfinished(a, 300)) if (keys.contains(s.itemKey)) return s;
+        return null;
+    }
+
+    /**
+     * What Play says for a title begun on IPTV: "Resume on IPTV · 1h 12m left" for a film, "Resume on IPTV ·
+     * S1 E3 · 12m left" for an episode, "Next on IPTV · S1 E4" for the episode after one watched to its end.
+     */
+    static String resumeWords(String sub, long pos, long dur) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^S(\\d+)\\s*E(\\d+)").matcher(sub == null ? "" : sub);
+        String ep = m.find() ? "S" + m.group(1) + " E" + m.group(2) : "";
+        if (pos == IptvStore.UP_NEXT) return ep.isEmpty() ? "Next episode on IPTV" : "Next on IPTV   ·   " + ep;
+        return "Resume on IPTV   ·   " + (ep.isEmpty() ? "" : ep + "   ·   ") + IptvActivity.shortLeft(Math.max(0, dur - pos)) + " left";
     }
 
     /** The title whose More like page the IPTV player asked for, until that page opens (openFetched). */
@@ -5387,9 +5758,10 @@ final class Today {
         pane.addView(name);
         // Play first, when it can play here: on IPTV, or the service its page found (that title's page is open).
         final List<Xtream.Item> mine = Xtream.matches(a, t[0], t[1], t[3].startsWith("ts"));
-        if (!mine.isEmpty()) quickRow(pane, "Play on IPTV", () -> {
+        final IptvStore.Seen left = iptvLeft(mine);
+        if (!mine.isEmpty()) quickRow(pane, left != null ? resumeWords(left.sub, left.pos, left.dur) : "Play on IPTV", () -> {
             stayOpen = page != null;
-            a.startActivity(new android.content.Intent(a, IptvActivity.class).putExtra("item", mine.get(0).key()));
+            a.startActivity(new android.content.Intent(a, IptvActivity.class).putExtra("item", left != null ? left.itemKey : mine.get(0).key()));
         });
         for (final int f : markOrder(listFlag)) {
             quickRow(pane, quickWords(f, flags, listFlag), () -> {

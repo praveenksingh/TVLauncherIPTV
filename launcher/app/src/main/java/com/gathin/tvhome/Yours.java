@@ -201,6 +201,9 @@ final class Yours {
 
     static void markedElsewhere() {
         marksElsewhere++;
+        // The recommendations leave the title at once, and a fresh list follows (for IPTV's Recommended too).
+        final MainActivity a = MainActivity.instance == null ? null : MainActivity.instance.get();
+        if (a != null) a.runOnUiThread(() -> Charts.refreshPicks(a));
     }
 
     static int marksElsewhere() {
