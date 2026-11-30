@@ -6047,16 +6047,21 @@ final class Today {
                 for (int i = 0; i < arr.length(); i++) items.add(new Headline(arr.getJSONArray(i).getString(0), arr.getJSONArray(i).getLong(1), arr.getJSONArray(i).optString(2)));
                 cache.put(url, items);
             }
-            // Logos already on disk.
-            File[] files = a.getFilesDir().listFiles();
-            if (files != null) {
+            // Logos already on disk: read in the background, not on the main thread as the home screen first shows
+            // (a few dozen pictures, each read and decoded). The Daily Brief draws them when it opens.
+            final File dir = a.getFilesDir();
+            Ui.work(() -> {
+                File[] files = dir.listFiles();
+                if (files == null) return;
                 for (File f : files) {
                     String n = f.getName();
                     if (!n.startsWith("logo_") || !n.endsWith(".png")) continue;
+                    String site = n.substring(5, n.length() - 4);
+                    if (logos.containsKey(site)) continue;
                     Bitmap b = BitmapFactory.decodeFile(f.getPath());
-                    if (b != null) logos.put(n.substring(5, n.length() - 4), b);
+                    if (b != null) logos.putIfAbsent(site, b);
                 }
-            }
+            });
         } catch (Exception e) {
             Log.w(TAG, "restore failed: " + e.getClass().getSimpleName());
         }
