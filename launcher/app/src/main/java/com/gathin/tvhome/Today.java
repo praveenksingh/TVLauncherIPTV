@@ -758,6 +758,7 @@ final class Today {
 
     /** Every key while the page is open. */
     boolean onKey(KeyEvent e) {
+        keyAt = android.os.SystemClock.uptimeMillis();      // down, repeat or up: fresh recommendations wait (picksSoon)
         if (quick != null) return quickKey(e);
         if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
         // A held direction key: a repeat that comes before the last move has been drawn is let go, so the selector
@@ -899,6 +900,7 @@ final class Today {
         forgetPictures(body);
         body.removeAllViews();
         pinned.removeAllViews();
+        picksBoxes.clear();
         renderGen++;
         // Built in steps only when nothing is to be found again further down: not under a sheet or search, whose
         // selector comes back here when it closes (see giveBack).
@@ -1052,8 +1054,8 @@ final class Today {
                     if (hasPicks) {
                         String why = Charts.because(p.getString("picks_why", ""), p.getString("picks_follow", ""));
                         List<String[]> pf = picksRow("picks_f", false), ps = picksRow("picks_s", true);
-                        if (!pf.isEmpty()) pictureBlock("Recommended Films", why, pf, "picks_f", null, 10);
-                        if (!ps.isEmpty()) pictureBlock("Recommended Series", why, ps, "picks_s", null, 10);
+                        picksBox("Recommended Films", why, pf, "picks_f");
+                        picksBox("Recommended Series", why, ps, "picks_s");
                     }
                     if (saved.isEmpty()) body.addView(note("WATCHLIST", "Nothing saved yet. Open a title and choose Watchlist to keep it here."));
                     else pictureBlock("Watchlist", saved.size() + (saved.size() == 1 ? " title" : " titles"), saved, "saved", null, 10);
@@ -1817,6 +1819,7 @@ final class Today {
         ownShown.clear();
         picksShown.clear();
         picksStale = null;
+        picksTall.clear();
     }
 
     /** Before a mark on `id`: it keeps its place in every list on this visit (see markedHere). */
@@ -1886,30 +1889,154 @@ final class Today {
         if (picksStale == null || page == null || now == null || picksStale.equals(gridOf(now))) return;
         if (!inPage(now)) return;
         picksStale = null;
-        later.post(() -> {
-            if (page != null && open == null && detail == null && newsOpen == null) render();
-        });
+        picksSoon();
     }
 
     /**
      * Fresh recommendations came (MainActivity.picksChanged): the You count is asked again, and Encore's main
-     * page is drawn again when its recommendation rows would change. A title's page or a list page is left as it
+     * page shows them in its recommendation rows (see picksSoon). A title's page or a list page is left as it
      * is (the main page is drawn afresh when Back returns to it).
      */
     void picksCame() {
         youAsked = false;
         if (page == null || mode != MOVIES || open != null || detail != null || newsOpen != null) return;
+        picksSoon();
+    }
+
+    /** How long after the last key (and the page's glide) fresh recommendations wait before they are drawn. */
+    static final int PICKS_QUIET_MS = 300;
+    /** When a key last came (down, repeat or up). */
+    private long keyAt;
+    private final Runnable picksRedraw = this::picksRedraw;
+
+    /**
+     * Fresh recommendations are drawn once the page is still: no key for PICKS_QUIET_MS and no glide running.
+     * Drawn at once, the page was rebuilt under a selector still gliding into the next row, and jumped.
+     */
+    private void picksSoon() {
+        later.removeCallbacks(picksRedraw);
+        later.postDelayed(picksRedraw, PICKS_QUIET_MS);
+    }
+
+    /** True while the viewer is moving: a key within PICKS_QUIET_MS, or the page still gliding. */
+    private boolean moving() {
+        boolean gliding = scroll instanceof Kit.Scroller && ((Kit.Scroller) scroll).glide != null && ((Kit.Scroller) scroll).glide.running();
+        return gliding || android.os.SystemClock.uptimeMillis() - keyAt < PICKS_QUIET_MS;
+    }
+
+    /**
+     * The recommendation rows whose titles changed are drawn again in their own place: nothing else on the page
+     * is rebuilt. The row under the selector keeps its titles until the selector leaves it (see picksRow). Only
+     * when a row has no place on the page yet (it was not drawn) is the whole page drawn again.
+     */
+    private void picksRedraw() {
+        if (page == null || mode != MOVIES || open != null || detail != null || newsOpen != null) return;
+        if (moving()) {
+            picksSoon();
+            return;
+        }
         String[] keys = {"picks_f", "picks_s"};
         String under = gridOf(page.findFocus());
-        boolean differs = false;
+        boolean whole = false;
+        List<Integer> inPlace = new ArrayList<>();
         for (int i = 0; i < keys.length; i++) {
             List<String[]> was = picksShown.get(keys[i]), fresh = unwatched(unmarkedPicks(Charts.picksOf(i == 1)));
             if (was == null ? fresh.isEmpty() : sameTitles(was, fresh)) continue;
             // The row under the selector would keep its titles anyway: it is drawn again when the selector leaves.
             if (was != null && keys[i].equals(under)) picksStale = keys[i];
-            else differs = true;
+            else if (picksBoxes.containsKey(keys[i]) && picksBoxes.get(keys[i]).isAttachedToWindow()) inPlace.add(i);
+            else whole = true;
         }
-        if (differs) render();
+        if (whole) {
+            render();
+            return;
+        }
+        for (int i : inPlace) redrawPicks(keys[i], i == 1);
+    }
+
+    /** Each recommendations row's own box on the main page as drawn now, by its grid: redrawn alone (redrawPicks). */
+    private final Map<String, LinearLayout> picksBoxes = new HashMap<>();
+    /** The tallest each recommendations row has been on this visit: it never gets shorter, so nothing below moves up. */
+    private final Map<String, Integer> picksTall = new HashMap<>();
+
+    /** A recommendations row (`key` its grid) in a box of its own, there even while it is empty (see redrawPicks). */
+    private void picksBox(String name, String why, List<String[]> titles, String key) {
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setTag(new String[]{name, why});
+        Integer tall = picksTall.get(key);
+        if (tall != null) box.setMinimumHeight(tall);
+        body.addView(box, new LinearLayout.LayoutParams(-1, -2));
+        picksBoxes.put(key, box);
+        fillPicks(box, titles, key);
+    }
+
+    /** Draws a recommendations row's titles into its box (nothing when there are none). */
+    private void fillPicks(LinearLayout box, List<String[]> titles, String key) {
+        if (titles.isEmpty()) return;
+        String[] words = (String[]) box.getTag();
+        LinearLayout whole = body;
+        body = box;                                  // pictureBlock draws into `body`
+        try {
+            pictureBlock(words[0], words[1], titles, key, null, 10);
+        } finally {
+            body = whole;
+        }
+    }
+
+    /**
+     * One recommendations row drawn again in its box with its fresh titles. Its cards take the old ones' place
+     * in the page's list of selectable things; the box keeps the height it had (an emptied row leaves its space),
+     * and when it grows above the selector the page follows, so the selector stays where it is on the screen.
+     */
+    private void redrawPicks(String key, boolean series) {
+        LinearLayout box = picksBoxes.get(key);
+        View f = page.findFocus();
+        underGrid = gridOf(f);
+        List<String[]> shown = picksRow(key, series);
+        int boxTop = topInScroll(box), fTop = topInScroll(f);
+        final int onScreen = fTop == Integer.MIN_VALUE ? Integer.MIN_VALUE : fTop - scroll.getScrollY();
+        int at = -1;
+        for (int i = items.size() - 1; i >= 0; i--) {
+            if (!inside(items.get(i), box)) continue;
+            remarks.remove(items.get(i));
+            menuOn.remove(items.get(i));
+            items.remove(i);
+            at = i;
+        }
+        if (at < 0) at = itemsBelow(boxTop);
+        int tall = Math.max(box.getHeight(), picksTall.containsKey(key) ? picksTall.get(key) : 0);
+        picksTall.put(key, tall);
+        box.setMinimumHeight(tall);
+        forgetPictures(box);
+        box.removeAllViews();
+        int from = items.size();
+        fillPicks(box, shown, key);
+        List<View> added = new ArrayList<>(items.subList(from, items.size()));
+        items.subList(from, items.size()).clear();
+        items.addAll(Math.min(at, items.size()), added);
+        if (f == null || onScreen == Integer.MIN_VALUE || boxTop == Integer.MIN_VALUE || boxTop > fTop) return;
+        final int gen = renderGen;
+        afterLayout(() -> {
+            if (page == null || gen != renderGen || page.findFocus() != f) return;
+            int top = topInScroll(f);
+            if (top != Integer.MIN_VALUE && top - scroll.getScrollY() != onScreen) scroll.scrollTo(0, Math.max(0, top - onScreen));
+        });
+    }
+
+    /** True when `v` is `box` or inside it. */
+    private static boolean inside(View v, View box) {
+        for (View p = v; p != null; p = p.getParent() instanceof View ? (View) p.getParent() : null) if (p == box) return true;
+        return false;
+    }
+
+    /** Where in the list of selectable things a row at `top` (down the page) goes: before the first one below it. */
+    private int itemsBelow(int top) {
+        for (int i = 0; i < items.size(); i++) {
+            int t = topInScroll(items.get(i));
+            if (t != Integer.MIN_VALUE && t > top) return i;
+        }
+        return items.size();
     }
 
     /**

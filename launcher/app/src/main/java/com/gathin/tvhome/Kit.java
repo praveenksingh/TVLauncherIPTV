@@ -295,6 +295,11 @@ final class Kit {
             this.across = across;
         }
 
+        /** True while a glide runs. */
+        boolean running() {
+            return run != null;
+        }
+
         /** Where the page is heading: the glide's end while one runs, else where it is. */
         int base() {
             return run != null ? target : across ? v.getScrollX() : v.getScrollY();
