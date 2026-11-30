@@ -1705,17 +1705,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         UiAudit.move(this, event, sheet == null || !sheet.isOpen());   // no words from the sheet: its rows name the weather place and saved keywords          // notes any odd jump of the selector in the log
-        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && Extras.on(prefs(), "x_sounds")) {
-            // Sounds (an extra): a soft system click for a move, a slightly fuller one for a press.
-            int k = event.getKeyCode();
-            int fx = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER ? android.media.AudioManager.FX_KEY_CLICK
-                    : k == KeyEvent.KEYCODE_DPAD_UP ? android.media.AudioManager.FX_FOCUS_NAVIGATION_UP
-                    : k == KeyEvent.KEYCODE_DPAD_DOWN ? android.media.AudioManager.FX_FOCUS_NAVIGATION_DOWN
-                    : k == KeyEvent.KEYCODE_DPAD_LEFT ? android.media.AudioManager.FX_FOCUS_NAVIGATION_LEFT
-                    : k == KeyEvent.KEYCODE_DPAD_RIGHT ? android.media.AudioManager.FX_FOCUS_NAVIGATION_RIGHT : -1;
-            android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
-            if (fx >= 0 && am != null) am.playSoundEffect(fx, 0.5f);
-        }
         if (vpnAsk != null) return vpnKey(event);
         if (search.isOpen()) return search.onKey(event);
         if (picker.isOpen()) return picker.onKey(event);

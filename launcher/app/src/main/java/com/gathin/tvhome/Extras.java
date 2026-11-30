@@ -31,7 +31,6 @@ final class Extras {
             {"x_holidays", "Holiday touch", "On holidays, IPTV opens with a little colour and a greeting", "1", "look"},
             {"x_season", "Seasonal dress", "A little snow in winter, a few leaves in autumn", "0", "look"},
             {"x_morning", "Morning screen", "Waking before 10 AM opens Prelude", "0", "home"},
-            {"x_sounds", "Sounds", "A soft click when you move and select", "0", "look"},
     };
 
     static final String[] THEMES = {"Blue", "Warm", "Cool", "Mono"};

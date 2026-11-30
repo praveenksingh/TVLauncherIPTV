@@ -35,7 +35,7 @@ public class ProfileExportTest {
         m.put("iptv_track_a_movie:99", "en\t1");
         m.put("marks_since", 1764000000000L);
         m.put("x_theme", 3);
-        m.put("x_sounds", true);
+        m.put("x_season", true);
         m.put("iptv_seen", "[{\"k\":\"movie:99\",\"n\":\"Film\",\"i\":\"" + SERVER + "/images/a.png\",\"t\":\"movie:99\",\"p\":61000,\"d\":7200000,\"a\":5}]");
         // must never travel
         m.put("server", SERVER);
