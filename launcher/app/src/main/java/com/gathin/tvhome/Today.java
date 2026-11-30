@@ -555,6 +555,8 @@ final class Today {
 
     void close() {
         closeQuick();
+        iptvUnder = null;                        // Encore was left some other way: Back no longer leads to IPTV
+        likeForIptv = null;
         if (page == null) return;
         stopWarming();
         keepPlace();
@@ -628,6 +630,8 @@ final class Today {
     /** Removes the page at once (the launcher is leaving the screen). */
     void dismissNow() {
         closeQuick();
+        iptvUnder = null;
+        likeForIptv = null;
         dropClosing();
         if (page == null) return;
         stopWarming();                       // as close(): nothing more is looked up for a page that went
@@ -785,6 +789,7 @@ final class Today {
                 // One step of the walk at a time: the page this one was opened from, exactly where it was left;
                 // on the page's own level, to the apps (the page keeps its place for when it is opened again).
                 if (deep()) {                                                // one page back, to where it was
+                    backToIptv();
                     open = null;
                     newsOpen = null;
                     detail = null;
@@ -3656,12 +3661,46 @@ final class Today {
         return t;
     }
 
-    /** From the IPTV player: a director's or actor's page, opened on Watch Next. `who` is {name, role, id}. */
+    /**
+     * From the IPTV player: a director's or actor's page, opened on Watch Next. `who` is {name, role, id}. Back
+     * from it goes back to the IPTV title page (see backToIptv).
+     */
     void openPersonFromOutside(String[] who) {
         if (page == null) forgetKept(MOVIES);
         if (who == null || who.length < 3) return;
         if (page == null) show(MOVIES, false);
-        if (page != null) openPerson(who);
+        if (page == null) return;
+        likeForIptv = null;
+        openPerson(who);
+        iptvUnder = backs.isEmpty() ? null : backs.get(backs.size() - 1);   // what openPerson stepped from
+    }
+
+    /**
+     * From the IPTV player's "More in Encore" card: the More like page for its title `t` (Watch Next's entry),
+     * opened on Encore. Back from that page goes back to the IPTV title page (see backToIptv).
+     */
+    void openLikeFromOutside(String[] t) {
+        if (t == null || t.length < 5 || t[3] == null || t[4] == null) return;
+        if (!Extras.on(a.prefs(), "x_similar") || Charts.kid || Profiles.kid(a)) return;
+        if (page == null) forgetKept(MOVIES);
+        if (page == null) show(MOVIES, false);
+        if (page == null) return;
+        likeForIptv = t;
+        iptvUnder = null;
+        moreLike(t);
+    }
+
+    /** The title whose More like page the IPTV player asked for, until that page opens (openFetched). */
+    private String[] likeForIptv;
+    /** The page under that More like page (or person page): Back onto it goes back to the IPTV player instead. */
+    private Object[] iptvUnder;
+
+    /** Back from the More like or person page the IPTV player opened: Encore steps back as usual, and IPTV comes back in front. */
+    private void backToIptv() {
+        if (iptvUnder == null || backs.isEmpty() || backs.get(backs.size() - 1) != iptvUnder) return;
+        iptvUnder = null;
+        // An ordinary start of the IPTV screens, with nothing attached: they come back as they were left.
+        a.startActivity(new android.content.Intent(a, IptvActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     /** Opens one of the viewer's own lists (the watchlist, liked, watched) as a page, from anywhere. */
@@ -3815,6 +3854,11 @@ final class Today {
     private void openFetched(final int mode, String heading, String note, final String[] like, final String likeGenres, boolean push,
                              final java.util.concurrent.Callable<List<String[]>> load) {
         if (push) push();
+        // The More like page the IPTV player asked for: what it was opened on is where Back leaves Encore.
+        if (push && like != null && like == likeForIptv) {
+            iptvUnder = backs.isEmpty() ? null : backs.get(backs.size() - 1);
+            likeForIptv = null;
+        }
         final int[] asked = {mode, 0};
         detail = asked;
         detailKind = 0;
