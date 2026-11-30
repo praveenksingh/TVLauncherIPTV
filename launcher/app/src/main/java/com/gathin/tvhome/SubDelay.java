@@ -40,6 +40,11 @@ final class SubDelay {
         return Math.max(-MAX_MS, Math.min(MAX_MS, ms + Integer.signum(dir) * STEP_MS));
     }
 
+    /** A kept delay, within ±10 seconds and on the quarter-second steps the row moves in. */
+    static int clamp(int ms) {
+        return Math.max(-MAX_MS, Math.min(MAX_MS, Math.round(ms / (float) STEP_MS) * STEP_MS));
+    }
+
     /** "0.0 s", "+1.25 s later", "−0.5 s earlier": what the options row shows. */
     static String label(int ms) {
         if (ms == 0) return "0.0 s";

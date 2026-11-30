@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -821,4 +822,240 @@ final class IptvStore {
         if (on) p.edit().putString(id, today()).apply();
         else p.edit().remove(id).apply();
     }
+
+    // ---- the player's memory per series (and per film): subtitle size, timing and picture type ----------------
+
+    /** Subtitle size (0 small, 1 medium, 2 large), timing in ms and picture type (-1: none kept), as one string. */
+    static String writeLook(int subSize, int delay, int picture) {
+        return subSize + "," + delay + "," + picture;
+    }
+
+    /** What writeLook kept: {size, timing, picture}; {1, 0, -1} (medium, on time, none kept) if nothing or garbled. */
+    static int[] readLook(String kept) {
+        int[] out = {1, 0, -1};
+        if (kept == null || kept.isEmpty()) return out;
+        String[] f = kept.split(",");
+        try {
+            if (f.length > 0) out[0] = Math.max(0, Math.min(2, Integer.parseInt(f[0])));
+            if (f.length > 1) out[1] = SubDelay.clamp(Integer.parseInt(f[1]));
+            if (f.length > 2) out[2] = Math.max(-1, Math.min(PictureMode.NAMES.length - 1, Integer.parseInt(f[2])));
+        } catch (NumberFormatException e) {
+            return new int[]{1, 0, -1};
+        }
+        return out;
+    }
+
+    /** The picture type a title starts with: its series' (or film's) own when kept, else the last one chosen anywhere. */
+    static int pictureFor(int kept, int lastChosen) {
+        int m = kept >= 0 ? kept : lastChosen;
+        return m >= 0 && m < PictureMode.NAMES.length ? m : PictureMode.NORMAL;
+    }
+
+    /** The pref names that hold what the player keeps for one film or series (audio, subtitles, the rest). */
+    static String[] keptFor(String itemKey) {
+        return new String[]{"iptv_track_a_" + itemKey, "iptv_track_s_" + itemKey, "iptv_look_" + itemKey};
+    }
+
+    // ---- Encore's catalogue entry for an IPTV title, and marks made from the player ---------------------------
+
+    /**
+     * Encore's entry for `x`: the viewer's own (already in their lists, no network) first, else the catalogue's,
+     * with IPTV's own matching (IptvActivity.pick). Null when none fits. Network call: off the main thread.
+     */
+    static String[] catalogueEntry(Context c, Xtream.Item x) throws Exception {
+        SharedPreferences p = Profiles.prefs(c);
+        String[] h = IptvActivity.pick(x, x.clean, ownEntries(p));
+        if (h != null) return h;
+        h = IptvActivity.pick(x, x.clean, Charts.search(p, x.clean));
+        String shorter = IptvActivity.withoutLanguage(x.clean);
+        if (h == null && shorter != null) h = IptvActivity.pick(x, shorter, Charts.search(p, shorter));
+        return h;
+    }
+
+    /** The viewer's Library entries in the shape a catalogue search gives (name, year, -, id, poster, imdb). */
+    static List<String[]> ownEntries(SharedPreferences p) {
+        List<String[]> mine = new ArrayList<>();
+        for (JSONArray t : Library.raw(p))
+            mine.add(new String[]{t.optString(0), t.optString(1), t.optString(2), t.optString(3), t.optString(4), t.optString(11)});
+        return mine;
+    }
+
+    /** A film (not an episode, not a channel) played past its credits: Encore marks it watched. */
+    static boolean filmDone(boolean live, boolean episode, long pos, long dur) {
+        return !live && !episode && dur > 0 && pos > dur * 0.93;
+    }
+
+    /** The end-of-title question may be asked: not live TV, not a child's profile, not answered, not marked either way. */
+    static boolean mayAsk(boolean live, boolean kid, boolean answered, int flags) {
+        return !live && !kid && !answered && (flags & (Library.LIKED | Library.DISLIKED)) == 0;
+    }
+
+    /** The question's three answers, in Encore's own mark words. */
+    static String[] answers() {
+        return new String[]{"\uD83D\uDC4D " + Today.markLabel(Library.LIKED, false),
+                "\uD83D\uDC4E " + Today.markLabel(Library.DISLIKED, false), "Skip"};
+    }
+
+    /** The flag an answer sets (0 for Skip). */
+    static int answerFlag(int answer) {
+        return answer == 0 ? Library.LIKED : answer == 1 ? Library.DISLIKED : 0;
+    }
+
+    // ---- "Did you like it?" asked later: films and series watched in the player wait here --------------------
+
+    static final long ASK_FOR_MS = 14L * 24 * 3600_000L;
+    static final int ASK_MOST = 3, ASK_KEEP = 20, ASKED_KEEP = 400;
+
+    /** A film enters the queue at 40% watched; a series when any of its episodes has. */
+    static boolean watchedEnough(long pos, long dur) {
+        return dur > 0 && pos >= dur * 0.4;
+    }
+
+    /**
+     * Up to three titles waiting for "Did you like it?", newest first: {key, name, kind ("film"/"series"), year,
+     * poster or ""}. Not on a child's profile; never one already liked or disliked in Encore, nor one asked before.
+     */
+    static List<String[]> toAsk(Context c) {
+        if (Profiles.kid(c)) return new ArrayList<>();
+        SharedPreferences p = Profiles.prefs(c);
+        final List<String[]> mine = ownEntries(p);
+        return pending(p.getString("iptv_ask", ""), p.getString("iptv_asked", ""), System.currentTimeMillis(), ASK_MOST,
+                e -> markedEither(p, mine, e));
+    }
+
+    /** Answered or skipped (here, on the title page or on Today): it is never asked again. */
+    static void asked(Context c, String key) {
+        SharedPreferences p = Profiles.prefs(c);
+        p.edit().putString("iptv_asked", withKey(p.getString("iptv_asked", ""), key, ASKED_KEEP))
+                .putString("iptv_ask", without(p.getString("iptv_ask", ""), key)).apply();
+    }
+
+    static boolean wasAsked(Context c, String key) {
+        return hasKey(Profiles.prefs(c).getString("iptv_asked", ""), key);
+    }
+
+    /** Puts a title in the queue (see watchedEnough); nothing for a child's profile or one asked before. */
+    static void addToAsk(Context c, String key, String name, boolean series, String year, String poster) {
+        if (Profiles.kid(c)) return;
+        SharedPreferences p = Profiles.prefs(c);
+        String was = p.getString("iptv_ask", "");
+        String now = queued(was, p.getString("iptv_asked", ""), new String[]{key, name, series ? "series" : "film", year, poster},
+                System.currentTimeMillis());
+        if (!now.equals(was)) p.edit().putString("iptv_ask", now).apply();
+    }
+
+    /** Whether the Library already has a like or dislike for queue entry `e` (matched by name and year). */
+    private static boolean markedEither(SharedPreferences p, List<String[]> mine, String[] e) {
+        Xtream.Item x = new Xtream.Item();
+        x.kind = "series".equals(e[2]) ? Xtream.SERIES : Xtream.MOVIES;
+        x.clean = e[1];
+        x.year = e[3];
+        String[] h = IptvActivity.pick(x, x.clean, mine);
+        return h != null && (Library.flags(p, h[3]) & (Library.LIKED | Library.DISLIKED)) != 0;
+    }
+
+    /**
+     * The queue is one line per title, newest first: key, name, kind, year, poster and the time it entered, split by
+     * tabs (plain text, not JSON, so the rules can be tested on the computer).
+     */
+    private static List<String[]> lines(String queue) {
+        List<String[]> out = new ArrayList<>();
+        if (queue == null) return out;
+        for (String l : queue.split("\n")) {
+            String[] f = l.split("\t", -1);
+            if (f.length == 6 && !f[0].isEmpty()) out.add(f);
+        }
+        return out;
+    }
+
+    private static String clean(String s) {
+        return s == null ? "" : s.replace('\t', ' ').replace('\n', ' ');
+    }
+
+    /** The queue with `e` added in front; unchanged if asked before or already waiting (it keeps its day). */
+    static String queued(String queue, String asked, String[] e, long now) {
+        if (e[0] == null || e[0].isEmpty() || hasKey(asked, e[0])) return queue == null ? "" : queue;
+        List<String[]> was = lines(queue);
+        for (String[] f : was) if (f[0].equals(e[0])) return queue;
+        List<String> out = new ArrayList<>();
+        out.add(clean(e[0]) + "\t" + clean(e[1]) + "\t" + clean(e[2]) + "\t" + clean(e[3]) + "\t" + clean(e[4]) + "\t" + now);
+        for (String[] f : was) {
+            if (out.size() >= ASK_KEEP) break;
+            if (now - at(f) < ASK_FOR_MS) out.add(joined(Arrays.asList(f), "\t"));     // the expired ones go as it is written
+        }
+        return joined(out, "\n");
+    }
+
+    private static long at(String[] f) {
+        try {
+            return Long.parseLong(f[5]);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /** What `toAsk` gives from the stored queue: unexpired, not asked, not marked (`marked`), newest first, at most `most`. */
+    static List<String[]> pending(String queue, String asked, long now, int most, java.util.function.Predicate<String[]> marked) {
+        List<String[]> out = new ArrayList<>();
+        for (String[] f : lines(queue)) {
+            if (out.size() >= most) break;
+            String[] e = Arrays.copyOf(f, 5);
+            if (now - at(f) >= ASK_FOR_MS || hasKey(asked, e[0]) || marked.test(e)) continue;
+            out.add(e);
+        }
+        return out;
+    }
+
+    static String without(String queue, String key) {
+        List<String> out = new ArrayList<>();
+        for (String[] f : lines(queue)) if (!f[0].equals(key)) out.add(joined(Arrays.asList(f), "\t"));
+        return joined(out, "\n");
+    }
+
+    /** A list of keys split by newlines (keys hold ":"), newest first, at most `most`. */
+    static String withKey(String list, String key, int most) {
+        List<String> all = new ArrayList<>();
+        all.add(key);
+        for (String k : list.split("\n")) if (!k.isEmpty() && !k.equals(key) && all.size() < most) all.add(k);
+        return joined(all, "\n");
+    }
+
+    static boolean hasKey(String list, String key) {
+        return ("\n" + list + "\n").contains("\n" + key + "\n");
+    }
+
+    // ---- live TV: what is on now and next ------------------------------------------------------------------
+
+    /** "Now: News until 9:00   ·   Next: Film" from a channel's schedule (soonest first); "" when nothing is known. */
+    static String nowNext(List<IptvDb.Show> shows, long now, java.text.DateFormat at) {
+        IptvDb.Show on = null, next = null;
+        for (IptvDb.Show s : shows) {
+            if (s.stop <= now) continue;
+            if (on == null && s.start <= now) on = s;
+            else if (next == null && s.start > now) next = s;
+        }
+        StringBuilder b = new StringBuilder();
+        if (on != null) b.append("Now: ").append(on.title).append(on.stop > on.start ? " until " + at.format(new java.util.Date(on.stop)) : "");
+        if (next != null) b.append(b.length() > 0 ? "   \u00B7   " : "").append("Next: ").append(next.title);
+        return b.toString();
+    }
+
+    /** One version of a film in a few words, as its title page's Version menu says it (language, quality). */
+    static String versionWords(String lang, int q, String notes) {
+        List<String> parts = new ArrayList<>();
+        if (lang != null && !lang.isEmpty()) parts.add(lang.substring(0, 1).toUpperCase(java.util.Locale.US) + lang.substring(1));
+        if (q < 0) parts.add("Filmed in a cinema");
+        else if (q > 0 && q < VERSION_Q.length) parts.add(VERSION_Q[q]);
+        if (parts.isEmpty()) parts.add(notes == null || notes.isEmpty() ? "Standard" : notes);
+        return joined(parts, "   \u00B7   ");
+    }
+
+    /** Words joined by `between` (TextUtils.join is not there in the unit tests). */
+    private static String joined(List<String> words, String between) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < words.size(); i++) b.append(i > 0 ? between : "").append(words.get(i));
+        return b.toString();
+    }
+
+    private static final String[] VERSION_Q = {"", "HD", "Full HD", "4K"};
 }

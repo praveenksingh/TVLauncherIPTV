@@ -59,6 +59,8 @@ public class IptvPlayer extends Activity implements Player.Listener {
         String url = "", alt = "", title = "", sub = "", key = "", itemKey = "", icon = "", year = "";
         boolean live, fromStart;
         int num, season, episode;                  // an episode's season and number, for finding its subtitles
+        /** The channel, film or series this is (a series for an episode): its schedule, versions and Encore entry. */
+        Xtream.Item item;
 
         static Entry live(Context c, Xtream.Item x) {
             Entry e = new Entry();
@@ -70,6 +72,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             e.key = e.itemKey = x.key();
             e.icon = x.icon;
             e.live = true;
+            e.item = x;
             return e;
         }
 
@@ -81,6 +84,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             e.year = x.year;
             e.key = e.itemKey = x.key();
             e.icon = x.icon;
+            e.item = x;
             return e;
         }
 
@@ -94,6 +98,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             e.season = ep.season;
             e.episode = ep.num;
             e.icon = series.icon;
+            e.item = series;
             return e;
         }
     }
@@ -140,6 +145,12 @@ public class IptvPlayer extends Activity implements Player.Listener {
     private String framesFor = "";
     private volatile long wantFrame = -1;
     private boolean noPreviews;
+    /** The picture type chosen (PictureMode), and the GPU view that draws it while one other than Normal is on. */
+    private int picture;
+    private PictureView look;
+    /** The playing picture's size and colour transfer, for PictureMode.allowed; a GPU failure turns types off here. */
+    private int videoW, videoH, videoTransfer = -1;
+    private boolean pictureBroken;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -182,6 +193,14 @@ public class IptvPlayer extends Activity implements Player.Listener {
         FrameLayout.LayoutParams skl = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
         skl.setMargins(0, 0, px(48), px(110));
         root.addView(skipLine, skl);
+        // "Did you like it?": one quiet line over the next-episode card, or alone once a title has stopped.
+        askLine = text("", 14, 0xF2FFFFFF);
+        askLine.setPadding(px(18), px(9), px(18), px(10));
+        askLine.setBackground(glass(20, 0xD0101016));
+        askLine.setVisibility(View.GONE);
+        FrameLayout.LayoutParams al = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        al.setMargins(0, 0, px(60), px(212));
+        root.addView(askLine, al);
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
                 .setUserAgent("Mozilla/5.0 (Linux; Android 7.1) tvhome-iptv").setConnectTimeoutMs(15000).setReadTimeoutMs(20000);
         // The stick has 1.5 GB and the app one heap of 192 MB shared with IPTV's posters: left to itself the player
@@ -388,7 +407,27 @@ public class IptvPlayer extends Activity implements Player.Listener {
         title.setText(now.title);
         sub.setText(now.sub);
         subtitles.setText("");
-        subDelay.set(0);                         // a timing fixed for one film is wrong for the next
+        hideAsk();
+        endScreen = false;
+        videoW = videoH = 0;
+        videoTransfer = -1;
+        likeEntry = null;
+        likeInfo = null;
+        canAsk = looking = mayAsk = false;
+        versions = null;
+        nowNext = null;
+        // What this series (or film) kept: subtitle size and timing, picture type. The timing fixed for one
+        // episode holds for the next; a film keeps its own for when it is started again. Live TV keeps nothing.
+        android.content.SharedPreferences kp = Profiles.prefs(this);
+        int[] kept = IptvStore.readLook(now.live ? "" : kp.getString("iptv_look_" + now.itemKey, ""));
+        if (!now.live) {
+            subSize = kept[0];
+            subtitles.setTextSize(TypedValue.COMPLEX_UNIT_SP, SUB_SP[subSize]);
+        }
+        subDelay.set(now.live ? 0 : kept[1]);
+        setPicture(IptvStore.pictureFor(now.live ? -1 : kept[2], kp.getInt("iptv_picture", PictureMode.NORMAL)));
+        if (now.live) loadNowNext(now);
+        else if (!episode()) loadVersions(now);
         hint.setText(now.live ? "Up / Down: channel      OK: channel list      Left: previous channel      Menu: options, favourite, home screen"
                 : "OK: play / pause      Left / Right: 5 seconds (hold to go faster)      Down: audio, subtitles, more");
         timeAll.setVisibility(now.live ? View.INVISIBLE : View.VISIBLE);
@@ -604,7 +643,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             started = true;
         } else if (state == Player.STATE_ENDED && !now.live) {
             remember();
-            if (stopAfter || index + 1 >= queue.size()) finish();
+            if (stopAfter || index + 1 >= queue.size()) endOrAsk();
             else offerNext();
         } else if (state == Player.STATE_ENDED) {
             // A live channel never "ends": the provider closed it. Open it again, or say so.
@@ -637,7 +676,9 @@ public class IptvPlayer extends Activity implements Player.Listener {
 
     @Override
     public void onTracksChanged(Tracks tracks) {
-        if (now == null || player == null || tracks.isEmpty() || now.key.equals(choiceFor)) return;
+        if (now == null || player == null || tracks.isEmpty()) return;
+        videoOf(tracks);
+        if (now.key.equals(choiceFor)) return;
         choiceFor = now.key;
         try {
             androidx.media3.common.TrackSelectionParameters.Builder b = player.getTrackSelectionParameters().buildUpon();
@@ -677,6 +718,22 @@ public class IptvPlayer extends Activity implements Player.Listener {
             if (changed) player.setTrackSelectionParameters(b.build());
         } catch (Exception e) {
             Log.w(TAG, "kept tracks not applied: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** The playing picture's size and colour transfer; a picture type is put on again or taken off (HDR, 4K). */
+    private void videoOf(Tracks tracks) {
+        for (Tracks.Group g : tracks.getGroups()) {
+            if (g.getType() != C.TRACK_TYPE_VIDEO) continue;
+            for (int i = 0; i < g.length; i++) {
+                if (!g.isTrackSelected(i)) continue;
+                Format f = g.getTrackFormat(i);
+                videoW = Math.max(0, f.width);
+                videoH = Math.max(0, f.height);
+                videoTransfer = f.colorInfo == null ? -1 : f.colorInfo.colorTransfer;
+                applyPicture();
+                return;
+            }
         }
     }
 
@@ -754,6 +811,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             lp.width = Math.round(h * video);
         }
         surface.setLayoutParams(lp);
+        if (look != null) look.setLayoutParams(new FrameLayout.LayoutParams(lp));
     }
 
     @Override
@@ -781,6 +839,12 @@ public class IptvPlayer extends Activity implements Player.Listener {
                 if (resumedAt > 0 && dur > 0 && dur != C.TIME_UNSET) bar.mark = resumedAt / (float) dur;
                 bar.invalidate();
                 prompt(pos, dur);
+                if (dur > 0 && dur != C.TIME_UNSET) {
+                    watchedSoFar(pos, dur);
+                    if (pos > dur * 0.93) nearEnd();
+                }
+            } else if (n % 60 == 0) {
+                showNowNext();                   // the programme on now changes while the channel plays
             }
             watchFreeze();
             // The TV stays awake only while the picture moves (or a short while after it stopped, so loading and a
@@ -866,11 +930,367 @@ public class IptvPlayer extends Activity implements Player.Listener {
         countdown = 10;
         nextCard.setVisibility(View.VISIBLE);
         main.post(count);
+        nearEnd();
+        if (canAsk) showAsk();
     }
 
     private void cancelNext() {
         main.removeCallbacks(count);
         nextCard.setVisibility(View.GONE);
+        hideAsk();
+    }
+
+    // ---- what Encore learns from the player: watched, liked, disliked -----------------------------------------
+
+    /** Subtitle sizes in sp: small, medium, large. */
+    private static final int[] SUB_SP = {17, 22, 28};
+    private TextView askLine;
+    private static final String[] ANSWERS = IptvStore.answers();
+    /** The answer the selector is on (-1: none yet, so OK still plays the next episode), and the stopped end screen. */
+    private int askAt = -1;
+    private boolean endScreen;
+    /** Encore's entry for what is playing and its details, once looked up near the end; whether to ask about it. */
+    private String[] likeEntry;
+    private Charts.Info likeInfo;
+    private boolean canAsk, looking, mayAsk;
+    private String endFor = "", queuedFor = "";
+    /** Titles asked about on this run of the app: a series is not asked again at every episode of an evening. */
+    private static final java.util.Set<String> shownAsk = new java.util.HashSet<>();
+
+    /** A film or episode watched to 40%: it waits for "Did you like it?" (IptvStore.toAsk), once per film or series. */
+    private void watchedSoFar(long pos, long dur) {
+        if (now.live || now.item == null || now.itemKey.equals(queuedFor) || !IptvStore.watchedEnough(pos, dur)) return;
+        queuedFor = now.itemKey;
+        IptvStore.addToAsk(this, now.itemKey, now.title, episode(), now.item.year, now.icon);
+    }
+
+    /**
+     * Past the credits (93%): Encore's entry for the film or series is looked up once, off the main thread. A film
+     * is marked watched in Encore's Library (once: never unmarked by a second viewing), and whether to ask
+     * "Did you like it?" is settled, for the end card or the end screen.
+     */
+    private void nearEnd() {
+        if (now == null || now.live || now.item == null || now.key.equals(endFor)) return;
+        endFor = now.key;
+        final Entry e = now;
+        final boolean film = !episode();
+        final boolean ask = !Profiles.kid(this) && !shownAsk.contains(e.itemKey) && !IptvStore.wasAsked(this, e.itemKey);
+        mayAsk = ask;
+        if (!film && !ask) return;
+        looking = true;
+        final android.content.SharedPreferences p = Profiles.prefs(this);
+        Ui.work(() -> {
+            String[] m = null;
+            Charts.Info info = null;
+            try {
+                m = IptvStore.catalogueEntry(this, e.item);
+                if (m != null) info = Charts.infoKept(m);
+            } catch (Exception ex) {
+                Log.w(TAG, "catalogue lookup failed: " + ex.getClass().getSimpleName());
+            }
+            int flags = 0;
+            if (m != null) {
+                synchronized (Library.class) {             // the same lock as Library.toggle: a like meanwhile is seen
+                    flags = Library.flags(p, m[3]);
+                    if (film && (flags & Library.WATCHED) == 0) {
+                        Library.toggle(p, m, info == null ? "" : info.genreCodes, Library.WATCHED, IptvActivity.peopleOf(info), info == null ? 0 : info.minutes);
+                        flags = Library.flags(p, m[3]);
+                        Yours.markedElsewhere();
+                    }
+                }
+            }
+            final String[] found = m;
+            final Charts.Info details = info;
+            final int marks = flags;
+            main.post(() -> {
+                if (now != e || player == null) return;     // another title meanwhile: play() started afresh
+                looking = false;
+                likeEntry = found;
+                likeInfo = details;
+                canAsk = found != null && ask && IptvStore.mayAsk(e.live, false, false, marks);
+                if (canAsk && (nextCard.getVisibility() == View.VISIBLE || endScreen)) showAsk();
+                else if (endScreen && !canAsk) finish();
+            });
+        });
+    }
+
+    /** The question, on the next-episode card or the stopped end screen; it counts as asked for this run. */
+    private void showAsk() {
+        if (!canAsk || likeEntry == null) return;
+        main.removeCallbacks(leave);
+        shownAsk.add(now.itemKey);
+        askAt = -1;
+        drawAsk();
+        askLine.setVisibility(View.VISIBLE);
+    }
+
+    private void hideAsk() {
+        main.removeCallbacks(leave);
+        if (askLine != null) askLine.setVisibility(View.GONE);
+        askAt = -1;
+    }
+
+    /** "Did you like it?   👍 Like   👎 Dislike   Skip", the answer the selector is on in white with dark words. */
+    private void drawAsk() {
+        android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder("Did you like it?   ");
+        for (int i = 0; i < ANSWERS.length; i++) {
+            int from = b.length();
+            b.append(" ").append(ANSWERS[i]).append(" ");
+            if (i == askAt) {
+                b.setSpan(new android.text.style.BackgroundColorSpan(0xFFFFFFFF), from, b.length(), 0);
+                b.setSpan(new android.text.style.ForegroundColorSpan(0xFF101016), from, b.length(), 0);
+            }
+            b.append("  ");
+        }
+        b.append(askAt < 0 ? "\nLeft / Right: answer" : "\nOK: choose");
+        if (endScreen) b.append("      Back: leave");
+        askLine.setText(b);
+    }
+
+    /** Left or Right on the question: the selector moves, and the next episode waits while an answer is chosen. */
+    private void moveAsk(int by) {
+        main.removeCallbacks(count);
+        askAt = askAt < 0 ? 0 : (askAt + by + ANSWERS.length) % ANSWERS.length;
+        drawAsk();
+        if (nextCard.getVisibility() == View.VISIBLE) nextCard.setText("Next   ·   " + queue.get(index + 1).sub + "\nWaiting      OK: answer      Back: stop here");
+    }
+
+    /** An answer: Like or Dislike goes to Encore's Library (which marks it watched too); Skip only stops the asking. */
+    private void answer(int which) {
+        final int flag = IptvStore.answerFlag(which);
+        final String[] m = likeEntry;
+        final Charts.Info info = likeInfo;
+        IptvStore.asked(this, now.itemKey);
+        canAsk = false;
+        hideAsk();
+        if (flag != 0 && m != null) {
+            final android.content.SharedPreferences p = Profiles.prefs(this);
+            Ui.work(() -> {
+                int before, after;
+                synchronized (Library.class) {
+                    before = Library.flags(p, m[3]);
+                    if ((before & flag) == 0) Library.toggle(p, m, info == null ? "" : info.genreCodes, flag, IptvActivity.peopleOf(info), info == null ? 0 : info.minutes);
+                    after = Library.flags(p, m[3]);
+                }
+                Yours.markedElsewhere();
+                final String said = IptvStore.markNotice(flag, before, after, false);
+                main.post(() -> {
+                    if (player != null) flash(said);
+                });
+            });
+        }
+        if (endScreen) main.postDelayed(leave, flag != 0 ? 1600 : 300);
+        else if (nextCard.getVisibility() == View.VISIBLE) main.post(count);
+    }
+
+    private final Runnable leave = this::finish;
+
+    /**
+     * The title has stopped (its end, or Back past the credits): the question if it is due, else leave. While its
+     * entry is still being looked up the screen waits a few seconds for it.
+     */
+    private void endOrAsk() {
+        nearEnd();
+        if (canAsk) {
+            endScreen = true;
+            showControls(false);
+            showAsk();
+        } else if (looking && mayAsk) {
+            endScreen = true;
+            showControls(false);
+            main.postDelayed(leave, 3000);
+        } else finish();
+    }
+
+    // ---- live TV: now and next ---------------------------------------------------------------------------------
+
+    /** What is on now and next for the channel `e`, from its schedule (kept on the stick for hours), under its name. */
+    private List<IptvDb.Show> nowNext;
+
+    private void loadNowNext(final Entry e) {
+        if (e.item == null) return;
+        Ui.work(() -> {
+            final List<IptvDb.Show> shows = Xtream.schedule(this, e.item.id, false);
+            main.post(() -> {
+                if (now != e) return;
+                nowNext = shows;
+                showNowNext();
+            });
+        });
+    }
+
+    private void showNowNext() {
+        if (now == null || !now.live) return;
+        String words = nowNext == null ? "" : IptvStore.nowNext(nowNext, System.currentTimeMillis(), new java.text.SimpleDateFormat("h:mm", Locale.US));
+        sub.setText(words.isEmpty() ? now.sub : now.sub + "   ·   " + words);
+    }
+
+    /** The channel list's rows say what is on, from schedules already kept on the stick (no asking the provider). */
+    private void fillChannelGuide(final List<View> rows, final List<Entry> list) {
+        Ui.work(() -> {
+            IptvDb db = IptvDb.get(this);
+            for (int i = 0; i < list.size() && i < rows.size(); i++) {
+                Entry e = list.get(i);
+                if (e.item == null || !e.live) continue;
+                List<IptvDb.Show> shows;
+                try {
+                    shows = db.guide(e.item.id, 1);
+                } catch (Exception ex) {
+                    return;
+                }
+                if (shows.isEmpty() || shows.get(0).start > System.currentTimeMillis()) continue;
+                final View r = rows.get(i);
+                final String what = "   ·   " + shows.get(0).title;
+                main.post(() -> {
+                    if (channels == null || !r.isAttachedToWindow() || !(r instanceof LinearLayout)) return;
+                    View n = ((LinearLayout) r).getChildAt(0);
+                    if (n instanceof TextView) ((TextView) n).append(what);
+                });
+            }
+        });
+    }
+
+    // ---- other versions of a film ------------------------------------------------------------------------------
+
+    /** The film's other versions (languages, qualities), each kind once, best first; null until read. */
+    private List<Xtream.Item> versions;
+
+    private void loadVersions(final Entry e) {
+        if (e.item == null || e.item.row == 0) return;
+        Ui.work(() -> {
+            List<Xtream.Item> every;
+            try {
+                every = IptvDb.get(this).versions(e.item, Xtream.rank(this));
+            } catch (Exception ex) {
+                return;
+            }
+            List<String> labels = new ArrayList<>();
+            int here = -1;
+            for (int i = 0; i < every.size(); i++) {
+                labels.add(versionName(every.get(i)));
+                if (every.get(i).key().equals(e.item.key())) here = i;
+            }
+            final List<Xtream.Item> kept = new ArrayList<>();
+            for (int i : IptvStore.once(labels, here)) kept.add(every.get(i));
+            main.post(() -> {
+                if (now == e) versions = kept;
+            });
+        });
+    }
+
+    private static String versionName(Xtream.Item x) {
+        return IptvStore.versionWords(x.lang, x.q, Xtream.notes(x.name));
+    }
+
+    /** Another version of this film, at the same place: its position is handed over, the old one's forgotten. */
+    private void switchVersion(Xtream.Item v) {
+        long pos = player.getCurrentPosition(), dur = player.getDuration();
+        Entry e = Entry.film(this, v);
+        if (dur > 0 && dur != C.TIME_UNSET && pos > 30_000) IptvStore.mark(this, e.key, e.itemKey, e.title, e.sub, e.icon, pos, dur);
+        else e.fromStart = true;
+        IptvStore.forget(this, now.key);
+        // What was kept for the film (timing, size, picture) goes with it to the other copy.
+        android.content.SharedPreferences p = Profiles.prefs(this);
+        String look = p.getString("iptv_look_" + now.itemKey, null);
+        if (look != null) p.edit().putString("iptv_look_" + e.itemKey, look).apply();
+        queue.set(index, e);
+        closePanels();
+        play(index);
+    }
+
+    // ---- picture types -------------------------------------------------------------------------------------------
+
+    /** Chooses a picture type; it is drawn only where PictureMode allows (not HDR, not 4K), else the plain picture. */
+    private void setPicture(int m) {
+        picture = m;
+        applyPicture();
+    }
+
+    private void applyPicture() {
+        if (picture == PictureMode.NORMAL || pictureBroken || !PictureMode.allowed(videoW, videoH, videoTransfer)) {
+            plainPicture();
+            return;
+        }
+        if (look != null) {
+            look.setMode(picture);
+            return;
+        }
+        if (videoW == 0) return;                 // not before the picture's size is known: a 4K or HDR film never gets one
+        try {
+            final PictureView[] me = new PictureView[1];
+            me[0] = new PictureView(this, out -> {
+                if (look != me[0] || player == null) return;          // an old view saying goodbye
+                if (out != null) {
+                    player.setVideoSurface(out);
+                    surface.setVisibility(View.INVISIBLE);
+                } else {
+                    surface.setVisibility(View.VISIBLE);
+                    player.setVideoSurfaceView(surface);
+                }
+            });
+            me[0].onFail(this::pictureFailed);
+            me[0].setMode(picture);
+            look = me[0];
+            root.addView(look, 1, new FrameLayout.LayoutParams((FrameLayout.LayoutParams) surface.getLayoutParams()));
+        } catch (Throwable t) {
+            Log.w(TAG, "picture types off: " + t.getClass().getSimpleName());
+            pictureFailed();
+        }
+    }
+
+    /** Back to the player drawing straight to its SurfaceView. The GPU view goes a moment later, once it has let go. */
+    private void plainPicture() {
+        if (look == null) return;
+        final PictureView old = look;
+        look = null;
+        surface.setVisibility(View.VISIBLE);
+        if (player != null) player.setVideoSurfaceView(surface);
+        try {
+            old.release();
+        } catch (Throwable t) {
+            Log.w(TAG, "picture view release: " + t.getClass().getSimpleName());
+        }
+        main.postDelayed(() -> root.removeView(old), 500);
+    }
+
+    /** The GPU path failed: plain picture and Normal for the rest of this viewing, without a word on screen. */
+    private void pictureFailed() {
+        pictureBroken = true;
+        picture = PictureMode.NORMAL;
+        plainPicture();
+    }
+
+    /** The picture type chosen in the sheet: kept as the usual one, and for this series or film. */
+    private void choosePicture(int m) {
+        Profiles.prefs(this).edit().putInt("iptv_picture", m).apply();
+        setPicture(m);
+        saveLook();
+    }
+
+    // ---- what is kept per series (and per film) ------------------------------------------------------------------
+
+    /** Subtitle size, timing and picture type, kept for this series or film (not for a channel). */
+    private void saveLook() {
+        if (now == null || now.live) return;
+        Profiles.prefs(this).edit().putString("iptv_look_" + now.itemKey, IptvStore.writeLook(subSize, subDelay.get(), picture)).apply();
+    }
+
+    private boolean keptAny() {
+        android.content.SharedPreferences p = Profiles.prefs(this);
+        for (String k : IptvStore.keptFor(now.itemKey)) if (p.contains(k)) return true;
+        return false;
+    }
+
+    /** Forgets every choice kept for this series or film: it starts with IPTV Settings' choices next time. */
+    private void forgetKept() {
+        android.content.SharedPreferences.Editor ed = Profiles.prefs(this).edit();
+        for (String k : IptvStore.keptFor(now.itemKey)) ed.remove(k);
+        ed.apply();
+        subSize = 1;
+        subtitles.setTextSize(TypedValue.COMPLEX_UNIT_SP, SUB_SP[subSize]);
+        subDelay.set(0);
+        setPicture(IptvStore.pictureFor(-1, Profiles.prefs(this).getInt("iptv_picture", PictureMode.NORMAL)));
+        flash("Forgotten: this " + (episode() ? "series" : "film") + " starts with your IPTV Settings next time");
     }
 
     // ---- controls --------------------------------------------------------------------------------------
@@ -1058,6 +1478,21 @@ public class IptvPlayer extends Activity implements Player.Listener {
             }
             return super.dispatchKeyEvent(e);
         }
+        // "Did you like it?": Left / Right choose an answer, OK gives it. Until one is chosen OK keeps its usual job.
+        if (askLine.getVisibility() == View.VISIBLE) {
+            if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (first) moveAsk(key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+                return true;
+            }
+            if (askAt >= 0 && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER)) {
+                if (first) answer(askAt);
+                return true;
+            }
+        }
+        if (endScreen) {                         // the title has stopped: Back leaves, nothing else plays
+            if (first && key == KeyEvent.KEYCODE_BACK) finish();
+            return true;
+        }
         if (nextCard.getVisibility() == View.VISIBLE) {
             if (first && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) play(index + 1);
             else if (first && key == KeyEvent.KEYCODE_BACK) finish();
@@ -1090,7 +1525,13 @@ public class IptvPlayer extends Activity implements Player.Listener {
                         // here. (Only Back counts: the sleep timer, Home or the screensaver teach nothing.)
                         if (skips != null && player.isPlaying() && player.getDuration() != C.TIME_UNSET
                                 && Skips.learnLeave(skips, player.getCurrentPosition(), player.getDuration())) saveSkips();
-                        finish();
+                        // Back past the credits: the picture stops, and the question is asked if it is due.
+                        long dur = player.getDuration();
+                        if (!now.live && dur > 0 && dur != C.TIME_UNSET && player.getCurrentPosition() > dur * 0.93) {
+                            remember();
+                            player.pause();
+                            endOrAsk();
+                        } else finish();
                     }
                 }
                 return true;
@@ -1298,7 +1739,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         if (now.live) {
             label(body, "CHANNEL");
             final boolean fav = IptvStore.favourite(this, now.key);
-            tag("fav", row(body, fav ? "♥  Favourite" : "♡  Add to favourites", fav, () -> {
+            tag("fav", row(body, fav ? "★  Favourite" : "☆  Add to favourites", fav, () -> {
                 boolean on = IptvStore.toggleFavourite(this, now.key);
                 flash(now.title + (on ? " added to favourites" : " removed from favourites"));
                 showSheet();
@@ -1361,7 +1802,8 @@ public class IptvPlayer extends Activity implements Player.Listener {
                 final String[] sizes = {"Small", "Medium", "Large"};
                 tag("sub:size", row(body, "Size   ·   " + sizes[subSize], false, () -> {
                     subSize = (subSize + 1) % 3;
-                    subtitles.setTextSize(TypedValue.COMPLEX_UNIT_SP, new int[]{17, 22, 28}[subSize]);
+                    subtitles.setTextSize(TypedValue.COMPLEX_UNIT_SP, SUB_SP[subSize]);
+                    saveLook();
                     showSheet();
                 }));
                 // Left / Right on this row move the subtitles later or earlier (see dispatchKeyEvent); OK puts them back.
@@ -1371,6 +1813,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
                         return;
                     }
                     subDelay.set(0);
+                    saveLook();
                     showSheet();
                     flash("Subtitle timing back to normal");
                 }));
@@ -1385,7 +1828,22 @@ public class IptvPlayer extends Activity implements Player.Listener {
                 showSheet();
             }));
         }
-        label(body, "PICTURE");
+        // Picture types: drawn through the GPU, only for ordinary pictures up to 1080p (HDR and 4K go to the TV as sent).
+        label(body, "PICTURE   ·   DYNAMIC SUGGESTED");
+        if (pictureBroken || !PictureMode.allowed(videoW, videoH, videoTransfer)) {
+            TextView note = text("Not for HDR or 4K: the TV's own picture settings apply", 12, 0x99FFFFFF);
+            note.setPadding(px(14), px(4), px(14), 0);
+            body.addView(note);
+        } else {
+            for (int i = 0; i < PictureMode.NAMES.length; i++) {
+                final int m = i;
+                tag("look:" + i, row(body, PictureMode.NAMES[i], picture == i, () -> {
+                    choosePicture(m);
+                    showSheet();
+                }));
+            }
+        }
+        label(body, "PICTURE SIZE");
         final String[] shapes = {"Fit the screen", "Fill the screen", "Stretch"};
         for (int i = 0; i < shapes.length; i++) {
             final int a = i;
@@ -1439,6 +1897,23 @@ public class IptvPlayer extends Activity implements Player.Listener {
                 player.seekTo(0);
                 closePanels();
             });
+            // Other copies of this film (languages, qualities): another one plays from the same place.
+            if (versions != null && versions.size() > 1) {
+                label(body, "VERSION");
+                for (final Xtream.Item v : versions) {
+                    final boolean here = v.key().equals(now.key);
+                    tag("version:" + v.key(), row(body, versionName(v), here, () -> {
+                        if (!here) switchVersion(v);
+                    }));
+                }
+            }
+            if (keptAny()) {
+                label(body, episode() ? "KEPT FOR THIS SERIES" : "KEPT FOR THIS FILM");
+                tag("forget", row(body, "Forget audio, subtitle and picture choices", false, () -> {
+                    forgetKept();
+                    showSheet();
+                }));
+            }
         }
         // After a choice the sheet is rebuilt: focus returns to the same row.
         if (was != null) {
@@ -1461,7 +1936,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
             subDelay.set(SubDelay.step(subDelay.get(), key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1));
             View name = ((LinearLayout) f).getChildAt(0);
             if (name instanceof TextView) ((TextView) name).setText(delayName());
-        }
+        } else saveLook();                       // let go: the timing is kept for this series (or film)
         return true;
     }
 
@@ -1558,6 +2033,7 @@ public class IptvPlayer extends Activity implements Player.Listener {
         }
         final View focus = here;
         if (focus != null) focus.post(focus::requestFocus);
+        fillChannelGuide(new ArrayList<>(channelRows), new ArrayList<>(queue));
     }
 
     /** The channel list's rows, in order, so Up and Down can step by place (see dispatchKeyEvent). */
@@ -1631,6 +2107,13 @@ public class IptvPlayer extends Activity implements Player.Listener {
         });
         thumbs.shutdown();
         releaseEffects();
+        if (look != null) {
+            try {
+                look.release();
+            } catch (Throwable ignored) {
+            }
+            look = null;
+        }
         if (player != null) {
             player.removeListener(this);
             player.release();
