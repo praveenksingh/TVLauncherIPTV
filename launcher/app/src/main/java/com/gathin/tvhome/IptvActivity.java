@@ -993,7 +993,7 @@ public class IptvActivity extends Activity {
         return Kit.shape(this, radiusDp, fill, rim);
     }
 
-    private static final int INK = Ui.INK, INK_SOFT = Ui.INK_SOFT;
+    private static final int INK = Ui.INK;
 
     /**
      * What is selected, as on an Apple TV: it turns white and its words turn dark, so there is never a doubt
