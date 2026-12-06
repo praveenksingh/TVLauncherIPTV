@@ -1071,3 +1071,101 @@ public class LogicTest {
         }
     }
 }
+
+// ---- ChannelLogos compact/matching edge cases ----
+
+@Test
+public void channelLogosCompactNormalizesCorrectly() {
+    assertEquals("sky sports f1", ChannelLogos.normalise("UK: SKY SPORTS F1 ᴴᴰ"));
+    assertEquals("cnbc", ChannelLogos.normalise("US | CNBC FHD (backup)"));
+    assertEquals("sky sports f1", ChannelLogos.normalise("skysportspl"));
+    assertEquals("sky sports f1", ChannelLogos.normalise("skysportsme"));
+    assertEquals("sky sports f1", ChannelLogos.normalise("skyf1"));
+    assertEquals("sky sports f1", ChannelLogos.normalise("skysportsformula1"));
+    assertEquals("tntsports1", ChannelLogos.normalise("tntsport1"));
+    assertEquals("tntsports1", ChannelLogos.normalise("btsport1"));
+    assertEquals("sky sports f1", ChannelLogos.compact("UK: SKY SPORTS F1"));
+    assertEquals("cnbc", ChannelLogos.compact("US | CNBC FHD"));
+    assertEquals("skysportspremierleague", ChannelLogos.compact("skysportspl"));
+    assertEquals("skysportsmainevent", ChannelLogos.compact("skysportsme"));
+}
+
+@Test
+public void channelLogosLogoScoreValidFormats() {
+    assertEquals(5, ChannelLogos.logoScore("PNG", "", true, 200, 200));   // own logo + inUse + >=128 + PNG
+    assertEquals(4, ChannelLogos.logoScore("PNG", "", false, 200, 200));  // not inUse + >=128 + PNG
+    assertEquals(3, ChannelLogos.logoScore("PNG", "", true, 64, 64));    // inUse + >=128 is false (64<128) + PNG
+    assertEquals(2, ChannelLogos.logoScore("PNG", "", false, 64, 64));   // not inUse + >=128 is false + PNG
+    assertEquals(1, ChannelLogos.logoScore("JPEG", "", false, 128, 64)); // format + width>=128
+    assertEquals(0, ChannelLogos.logoScore("GIF", "", false, 64, 64));   // invalid format
+    assertEquals(-1, ChannelLogos.logoScore("AVIF", "", false, 64, 64)); // invalid format
+}
+
+@Test
+public void channelLogosSameProviderListed() {
+    assertTrue(ChannelLogos.same("UK: SKY SPORTS F1", "US | CNBC FHD"));
+    assertTrue(ChannelLogos.same("skysportspl", "skysportsmainevent"));
+    assertFalse(ChannelLogos.same("random", "other"));
+    assertFalse(ChannelLogos.same(null, "anything"));
+    assertFalse(ChannelLogos.same("anything", null));
+}
+
+// ---- PictureMode LUT/matrix invariants ----
+
+@Test
+public void pictureModeClampInvariants() {
+    assertEquals(0f, PictureMode.clamp(-0.5f));
+    assertEquals(1f, PictureMode.clamp(1.5f));
+    assertEquals(0.5f, PictureMode.clamp(0.5f));
+    assertEquals(0f, PictureMode.clamp(0f));
+}
+
+@Test
+public void pictureModeClampStepInvariants() {
+    assertEquals(0.1f, PictureMode.clampStep(0.2f, 0.1f));
+    assertEquals(-0.1f, PictureMode.clampStep(-0.2f, 0.1f));
+    assertEquals(0.1f, PictureMode.clampStep(0.3f, 0.1f));  // capped at cap
+    assertEquals(-0.1f, PictureMode.clampStep(-0.3f, 0.1f)); // capped at -cap
+}
+
+@Test
+public void pictureModeCurveInvariants() {
+    // Black stays black, white stays white
+    assertEquals(0f, PictureMode.curve(PLAIN, 0f));
+    assertEquals(1f, PictureMode.curve(PLAIN, 1f));
+    // Dynamic lift raises dark tones
+    assertTrue(PictureMode.curve(new Look(0.5f, 1f, 0f, 0f, 1f, 1f, 0f), 0.1f) > 0.1f);
+}
+
+@Test
+public void pictureModeMatrixInvariants() {
+    float[] m = PictureMode.matrix(PLAIN);
+    // Identity-like matrix for PLAIN look
+    assertEquals(0.2126f + 0.7152f + 0.0722f, m[0] + m[3] + m[6], 0.001f); // sum of each row should be ~1
+    assertEquals(0.2126f + 0.7152f + 0.0722f, m[1] + m[4] + m[7], 0.001f);
+    assertEquals(0.2126f + 0.7152f + 0.0722f, m[2] + m[5] + m[8], 0.001f);
+}
+
+@Test
+public void pictureModeTableRanges() {
+    byte[] table = PictureMode.table(PLAIN);
+    assertEquals(256, table.length);
+    // For PLAIN (gamma=1, no lift/rolloff/contrast/gain), curve(x) = x, so table[i] = i
+    for (int i = 0; i < 256; i++) {
+        assertEquals(i, table[i]);
+    }
+}
+
+@Test
+public void pictureModeAllowedInvariants() {
+    // HDR disallowed regardless of dimensions
+    assertFalse(PictureMode.allowed(1920, 1080, 6));  // HDR10
+    assertFalse(PictureMode.allowed(1920, 1080, 7));  // HLG
+    // SD allowed
+    assertTrue(PictureMode.allowed(720, 576, 1));     // SD, not HDR
+    // HD allowed
+    assertTrue(PictureMode.allowed(1920, 1080, 1));   // HD, not HDR
+    // Very large disallowed
+    assertFalse(PictureMode.allowed(3840, 2160, 1));  // 4K
+}
+}
