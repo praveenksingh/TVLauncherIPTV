@@ -28,7 +28,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -6127,14 +6126,10 @@ final class Today {
         File f = new File(a.getFilesDir(), "logo_" + site + ".png");
         try {
             if (!f.exists()) {
-                HttpURLConnection c = (HttpURLConnection) new URL("https://www.google.com/s2/favicons?sz=128&domain=" + site).openConnection();
-                c.setConnectTimeout(8000);
-                c.setReadTimeout(8000);
-                try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(f)) {
-                    byte[] buf = new byte[4096];
-                    for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
-                } finally {
-                    c.disconnect();
+                byte[] icon = Net.getBytes("https://www.google.com/s2/favicons?sz=128&domain=" + site,
+                        8000, 8000, 256 * 1024, null, false);
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write(icon);
                 }
             }
             Bitmap b = BitmapFactory.decodeFile(f.getPath());

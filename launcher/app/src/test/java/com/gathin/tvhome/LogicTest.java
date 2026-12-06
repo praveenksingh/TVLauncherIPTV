@@ -785,4 +785,289 @@ public class LogicTest {
         assertEquals("Happy New Year", holiday(2027, 1, 1));
         assertNull(holiday(2026, 3, 10));
     }
+
+    // ---- Net: the one way out to the web ---------------------------------------------------------------------
+
+    /** A reply a loopback server gives: a status, an optional redirect, and a short body. */
+    private static final class Answer {
+        int code = 200;
+        String body = "ok";
+        String location;
+        String retryAfter;
+
+        static Answer code(int code) {
+            Answer a = new Answer();
+            a.code = code;
+            return a;
+        }
+
+        static Answer redirect(int code, String to) {
+            Answer a = code(code);
+            a.location = to;
+            return a;
+        }
+
+        static Answer text(String body) {
+            Answer a = new Answer();
+            a.body = body;
+            return a;
+        }
+    }
+
+    private interface Route {
+        Answer handle(String method, String path, String body) throws Exception;
+    }
+
+    /** A one-connection-at-a-time HTTP/1.1 server on the loopback, for watching what Net really sends. */
+    private static final class Web implements AutoCloseable {
+        private final java.net.ServerSocket server;
+        private final Thread thread;
+        private volatile Route route;
+        private volatile String method, path, body;
+        private volatile int hits;
+
+        Web() throws java.io.IOException {
+            server = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress());
+            thread = new Thread(this::serve, "test-web");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        String base() {
+            return "http://127.0.0.1:" + server.getLocalPort();
+        }
+
+        void route(Route route) {
+            this.route = route;
+        }
+
+        String method() {
+            return method;
+        }
+
+        String path() {
+            return path;
+        }
+
+        String body() {
+            return body;
+        }
+
+        int hits() {
+            return hits;
+        }
+
+        private void serve() {
+            while (!server.isClosed()) {
+                try (java.net.Socket s = server.accept()) {
+                    s.setSoTimeout(5000);
+                    java.io.InputStream in = s.getInputStream();
+                    java.io.OutputStream out = s.getOutputStream();
+                    String request = line(in);
+                    if (request == null) continue;
+                    String[] first = request.split(" ");
+                    String m = first.length > 0 ? first[0] : "";
+                    String p = first.length > 1 ? first[1] : "/";
+                    java.util.Map<String, String> headers = new java.util.HashMap<>();
+                    for (String header; (header = line(in)) != null && !header.isEmpty(); ) {
+                        int at = header.indexOf(':');
+                        if (at > 0) headers.put(header.substring(0, at).trim().toLowerCase(java.util.Locale.US),
+                                header.substring(at + 1).trim());
+                    }
+                    if ("100-continue".equalsIgnoreCase(headers.get("expect"))) {
+                        out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                        out.flush();
+                    }
+                    int length;
+                    try {
+                        length = Integer.parseInt(headers.getOrDefault("content-length", "0"));
+                    } catch (NumberFormatException e) {
+                        length = 0;
+                    }
+                    byte[] sent = new byte[length];
+                    int got = 0;
+                    while (got < length) {
+                        int n = in.read(sent, got, length - got);
+                        if (n < 0) break;
+                        got += n;
+                    }
+                    method = m;
+                    path = p;
+                    body = new String(sent, 0, got, StandardCharsets.UTF_8);
+                    hits++;
+                    Answer answer = route == null ? new Answer() : route.handle(m, p, body);
+                    byte[] payload = answer.body == null ? new byte[0] : answer.body.getBytes(StandardCharsets.UTF_8);
+                    String head = "HTTP/1.1 " + answer.code + " " + reason(answer.code) + "\r\n"
+                            + "Connection: close\r\n"
+                            + (answer.location == null ? "" : "Location: " + answer.location + "\r\n")
+                            + (answer.retryAfter == null ? "" : "Retry-After: " + answer.retryAfter + "\r\n")
+                            + "Content-Length: " + payload.length + "\r\n\r\n";
+                    out.write(head.getBytes(StandardCharsets.ISO_8859_1));
+                    out.write(payload);
+                    out.flush();
+                } catch (Exception ignored) {
+                    // a client that stopped reading at its cap is not the server's problem
+                }
+            }
+        }
+
+        private static String line(java.io.InputStream in) throws java.io.IOException {
+            java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+            int c = in.read();
+            if (c < 0) return null;
+            while (c >= 0 && c != '\n') {
+                if (c != '\r') b.write(c);
+                c = in.read();
+            }
+            return b.toString("ISO-8859-1");
+        }
+
+        private static String reason(int code) {
+            switch (code) {
+                case 200:
+                    return "OK";
+                case 301:
+                    return "Moved Permanently";
+                case 302:
+                    return "Found";
+                case 303:
+                    return "See Other";
+                case 307:
+                    return "Temporary Redirect";
+                case 308:
+                    return "Permanent Redirect";
+                case 429:
+                    return "Too Many Requests";
+                default:
+                    return "Status";
+            }
+        }
+
+        @Override
+        public void close() throws Exception {
+            server.close();
+            thread.join(2000);
+        }
+    }
+
+    private interface Call {
+        Object run() throws Exception;
+    }
+
+    private static void assertRejected(String message, Call call) {
+        try {
+            call.run();
+            org.junit.Assert.fail("should have been refused");
+        } catch (java.io.IOException e) {
+            if (message != null) {
+                assertNotNull(e.getMessage());
+                assertTrue(e.getMessage(), e.getMessage().contains(message));
+            }
+        } catch (Exception e) {
+            org.junit.Assert.fail("wrong failure: " + e);
+        }
+    }
+
+    @Test
+    public void netFollowsRedirectsAcrossHostsAndPaths() throws Exception {
+        try (Web a = new Web(); Web b = new Web()) {
+            a.route((m, p, b1) -> p.equals("/one") ? Answer.redirect(302, "/two")
+                    : p.equals("/two") ? Answer.redirect(301, b.base() + "/three") : Answer.code(404));
+            b.route((m, p, b1) -> p.equals("/three") ? Answer.text("landed") : Answer.code(404));
+            assertEquals("landed", Net.getString(a.base() + "/one", 2000, 2000, 4096, null, false));
+        }
+    }
+
+    @Test
+    public void netRefusesAddressesThatAreNotWebPages() throws Exception {
+        assertRejected("not a web address", () -> Net.getString("file:///etc/passwd", 1000, 1000, 1024, null, false));
+        try (Web a = new Web()) {
+            a.route((m, p, b) -> Answer.redirect(302, "file:///etc/passwd"));
+            assertRejected("not a web address", () -> Net.getString(a.base() + "/x", 2000, 2000, 1024, null, false));
+        }
+        try (Web a = new Web()) {
+            a.route((m, p, b) -> Answer.redirect(302, "intent://scan/#Intent;scheme=zxing;end"));
+            assertRejected("unknown protocol", () -> Net.getString(a.base() + "/x", 2000, 2000, 1024, null, false));
+        }
+    }
+
+    @Test
+    public void netTakesAnHttpsRedirectAndOnlyFailsToConnect() throws Exception {
+        int closed;
+        try (java.net.ServerSocket spare = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+            closed = spare.getLocalPort();
+        }
+        try (Web a = new Web()) {
+            a.route((m, p, b) -> Answer.redirect(302, "https://127.0.0.1:" + closed + "/x"));
+            try {
+                Net.getString(a.base() + "/x", 1000, 1000, 1024, null, false);
+                org.junit.Assert.fail("nothing is listening on that https port");
+            } catch (java.io.IOException e) {
+                assertFalse("https must not be refused as a non-web address: " + e.getMessage(),
+                        e.getMessage() != null && e.getMessage().contains("not a web address"));
+            }
+        }
+    }
+
+    @Test
+    public void netStopsReadingAtTheCap() throws Exception {
+        final int size = 64 * 1024;
+        char[] many = new char[size];
+        Arrays.fill(many, 'x');
+        try (Web a = new Web()) {
+            a.route((m, p, b) -> Answer.text(new String(many)));
+            byte[] got = Net.getBytes(a.base() + "/big", 2000, 2000, 4096, null, false);
+            assertTrue("bounded by the reader: " + got.length, got.length <= 4096 + 16384);
+            assertTrue(got.length < size);
+        }
+    }
+
+    @Test
+    public void sparqlGoesInTheAddressUnlessItIsLong() throws Exception {
+        Franchise.quietUntil = 0;
+        try (Web a = new Web()) {
+            a.route((m, p, b) -> Answer.text("ok"));
+            assertEquals("ok", Net.sparql(a.base(), "SELECT * WHERE { ?s ?p ?o }", "text/csv", "test"));
+            assertEquals("GET", a.method());
+            assertTrue(a.path().startsWith("/?query="));
+
+            StringBuilder longQuery = new StringBuilder("SELECT * WHERE { VALUES ?x { ");
+            for (int i = 0; i < 2000; i++) longQuery.append("wd:Q").append(i).append(' ');
+            longQuery.append("} }");
+            assertEquals("ok", Net.sparql(a.base(), longQuery.toString(), "text/csv", "test"));
+            assertEquals("POST", a.method());
+            assertTrue(a.body().startsWith("query="));
+            assertFalse(Connections.fitsAddress(a.body()));
+        } finally {
+            Franchise.quietUntil = 0;
+        }
+    }
+
+    @Test
+    public void sparqlBacksOffForAsLongAsWikidataAsks() throws Exception {
+        Franchise.quietUntil = 0;
+        try (Web a = new Web()) {
+            a.route((m, p, b) -> {
+                Answer answer = Answer.code(429);
+                answer.retryAfter = "30";
+                return answer;
+            });
+            try {
+                Net.sparql(a.base(), "SELECT * WHERE { ?s ?p ?o }", "text/csv", "test");
+                org.junit.Assert.fail("429 must back off");
+            } catch (Franchise.Busy expected) {
+                long quiet = Franchise.quietMs();
+                assertTrue("quiet for about 30 s: " + quiet, quiet > 25_000 && quiet <= 30_000);
+            }
+            int hits = a.hits();
+            try {
+                Net.sparql(a.base(), "SELECT * WHERE { ?s ?p ?o }", "text/csv", "test");
+                org.junit.Assert.fail("still quiet");
+            } catch (Franchise.Busy expected) {
+                assertEquals("nothing sent while quiet", hits, a.hits());
+            }
+        } finally {
+            Franchise.quietUntil = 0;
+        }
+    }
 }
