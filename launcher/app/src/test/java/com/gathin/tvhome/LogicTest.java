@@ -1159,4 +1159,33 @@ public class LogicTest {
         // Very large disallowed
         assertFalse(PictureMode.allowed(3840, 2160, 1));  // 4K
     }
+
+    @Test
+    public void vpnGateAndWatcherInvariants() {
+        assertTrue(Vpn.required("com.netflix.ninja"));
+        assertFalse(Vpn.required("com.amazon.firetv.youtube"));
+        assertFalse(Vpn.required(null));
+
+        assertTrue(Vpn.tunnelName("tun0"));
+        assertTrue(Vpn.tunnelName("wg0"));
+        assertTrue(Vpn.tunnelName("ppp0"));
+        assertFalse(Vpn.tunnelName("tunl0"));
+        assertFalse(Vpn.tunnelName("wlan0"));
+        assertFalse(Vpn.tunnelName(null));
+
+        // Surfshark Kill Switch disconnected sinkhole (10.0.0.2/32) must NOT count as VPN connected
+        assertFalse(Vpn.realTunnelIpv4("10.0.0.2", 32));
+        assertFalse(Vpn.realTunnelIpv4("127.0.0.1", 8));
+        assertTrue(Vpn.realTunnelIpv4("10.14.0.2", 16));
+        assertTrue(Vpn.realTunnelIpv4("10.8.0.6", 24));
+
+        assertTrue(HomeWatchService.netflixLine("I/ActivityManager(  541): START u0 {act=android.intent.action.MAIN cmp=com.netflix.ninja/.MainActivity} from uid 1000"));
+        assertFalse(HomeWatchService.netflixLine("I/ActivityManager(  541): START u0 {act=android.intent.action.MAIN cmp=com.amazon.firetv.youtube/.MainActivity} from uid 1000"));
+
+        assertTrue(ShellMain.allowedStart("com.surfshark.vpnclient.android/.StartActivity"));
+        assertTrue(ShellMain.allowedStart("com.netflix.ninja/.MainActivity"));
+        assertFalse(ShellMain.allowedStart("com.android.settings/.Settings"));
+        assertFalse(ShellMain.allowedStart("com.netflix.ninja/.MainActivity; reboot"));
+        assertFalse(ShellMain.allowedStart(null));
+    }
 }
