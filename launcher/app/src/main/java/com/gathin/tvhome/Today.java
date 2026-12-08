@@ -149,7 +149,7 @@ final class Today {
     }
 
     /** Headlines by feed address. Loaded from disk at start, refreshed in the background, shown from here. */
-    private static final Map<String, List<Headline>> cache = new HashMap<>();
+    private static final Map<String, List<Headline>> cache = new java.util.concurrent.ConcurrentHashMap<>();
     private static final Map<String, Bitmap> logos = new java.util.concurrent.ConcurrentHashMap<>();
     private static long fetchedAt;
     private static boolean fetching, restored;

@@ -1070,4 +1070,122 @@ public class LogicTest {
             Franchise.quietUntil = 0;
         }
     }
+
+    // ---- ChannelLogos compact/matching edge cases ----
+
+    @Test
+    public void channelLogosCompactNormalizesCorrectly() {
+        assertEquals("sky sports f1", ChannelLogos.normalise("UK: SKY SPORTS F1 ᴴᴰ"));
+        assertEquals("cnbc", ChannelLogos.normalise("US | CNBC FHD (backup)"));
+        assertEquals("skysportspl", ChannelLogos.normalise("skysportspl"));
+        assertEquals("skysportsme", ChannelLogos.normalise("skysportsme"));
+        assertEquals("skyf1", ChannelLogos.normalise("skyf1"));
+        assertEquals("skysportsformula1", ChannelLogos.normalise("skysportsformula1"));
+        assertEquals("tntsport1", ChannelLogos.normalise("tntsport1"));
+        assertEquals("btsport1", ChannelLogos.normalise("btsport1"));
+        assertEquals("skysportsf1", ChannelLogos.compact("UK: SKY SPORTS F1"));
+        assertEquals("cnbc", ChannelLogos.compact("US | CNBC FHD"));
+        assertEquals("skysportspremierleague", ChannelLogos.compact("skysportspl"));
+        assertEquals("skysportsmainevent", ChannelLogos.compact("skysportsme"));
+    }
+
+    @Test
+    public void channelLogosLogoScoreValidFormats() {
+        assertEquals(8, ChannelLogos.logoScore("PNG", "", true, 200, 200));   // own logo + inUse + >=128 + PNG
+        assertEquals(6, ChannelLogos.logoScore("PNG", "", false, 200, 200));  // not inUse + >=128 + PNG
+        assertEquals(7, ChannelLogos.logoScore("PNG", "", true, 64, 64));    // inUse + >=128 is false (64<128) + PNG
+        assertEquals(5, ChannelLogos.logoScore("PNG", "", false, 64, 64));   // not inUse + >=128 is false + PNG
+        assertEquals(5, ChannelLogos.logoScore("JPEG", "", false, 128, 64)); // format + width>=128
+        assertEquals(-1, ChannelLogos.logoScore("GIF", "", false, 64, 64));   // invalid format
+        assertEquals(-1, ChannelLogos.logoScore("AVIF", "", false, 64, 64)); // invalid format
+    }
+
+    @Test
+    public void channelLogosSameProviderListed() {
+        assertTrue(ChannelLogos.same("UK: SKY SPORTS F1", "skyf1"));
+        assertTrue(ChannelLogos.same("skysportspl", "Sky Sports Premier League"));
+        assertFalse(ChannelLogos.same("random", "other"));
+        assertFalse(ChannelLogos.same(null, "anything"));
+        assertFalse(ChannelLogos.same("anything", null));
+    }
+
+    // ---- PictureMode LUT/matrix invariants ----
+
+    @Test
+    public void pictureModeClampInvariants() {
+        assertEquals(0f, PictureMode.clamp(-0.5f), 0f);
+        assertEquals(1f, PictureMode.clamp(1.5f), 0f);
+        assertEquals(0.5f, PictureMode.clamp(0.5f), 0f);
+        assertEquals(0f, PictureMode.clamp(0f), 0f);
+    }
+
+    @Test
+    public void pictureModeCurveInvariants() {
+        // Black stays black, white stays white
+        assertEquals(0f, PictureMode.curve(PictureMode.PLAIN, 0f), 0f);
+        assertEquals(1f, PictureMode.curve(PictureMode.PLAIN, 1f), 0f);
+        // Dynamic lift raises dark tones
+        assertTrue(PictureMode.curve(new PictureMode.Look(0.5f, 1f, 0f, 0f, 1f, 1f, 0f), 0.1f) > 0.1f);
+    }
+
+    @Test
+    public void pictureModeMatrixInvariants() {
+        float[] m = PictureMode.matrix(PictureMode.PLAIN);
+        // Identity-like matrix for PLAIN look
+        assertEquals(0.2126f + 0.7152f + 0.0722f, m[0] + m[3] + m[6], 0.001f); // sum of each row should be ~1
+        assertEquals(0.2126f + 0.7152f + 0.0722f, m[1] + m[4] + m[7], 0.001f);
+        assertEquals(0.2126f + 0.7152f + 0.0722f, m[2] + m[5] + m[8], 0.001f);
+    }
+
+    @Test
+    public void pictureModeTableRanges() {
+        byte[] table = PictureMode.table(PictureMode.PLAIN);
+        assertEquals(256, table.length);
+        // For PLAIN (gamma=1, no lift/rolloff/contrast/gain), curve(x) = x, so table[i] = i
+        for (int i = 0; i < 256; i++) {
+            assertEquals(i, table[i] & 0xFF);
+        }
+    }
+
+    @Test
+    public void pictureModeAllowedInvariants() {
+        // HDR disallowed regardless of dimensions
+        assertFalse(PictureMode.allowed(1920, 1080, 6));  // HDR10
+        assertFalse(PictureMode.allowed(1920, 1080, 7));  // HLG
+        // SD allowed
+        assertTrue(PictureMode.allowed(720, 576, 1));     // SD, not HDR
+        // HD allowed
+        assertTrue(PictureMode.allowed(1920, 1080, 1));   // HD, not HDR
+        // Very large disallowed
+        assertFalse(PictureMode.allowed(3840, 2160, 1));  // 4K
+    }
+
+    @Test
+    public void vpnGateAndWatcherInvariants() {
+        assertTrue(Vpn.required("com.netflix.ninja"));
+        assertFalse(Vpn.required("com.amazon.firetv.youtube"));
+        assertFalse(Vpn.required(null));
+
+        assertTrue(Vpn.tunnelName("tun0"));
+        assertTrue(Vpn.tunnelName("wg0"));
+        assertTrue(Vpn.tunnelName("ppp0"));
+        assertFalse(Vpn.tunnelName("tunl0"));
+        assertFalse(Vpn.tunnelName("wlan0"));
+        assertFalse(Vpn.tunnelName(null));
+
+        // Surfshark Kill Switch disconnected sinkhole (10.0.0.2/32) must NOT count as VPN connected
+        assertFalse(Vpn.realTunnelIpv4("10.0.0.2", 32));
+        assertFalse(Vpn.realTunnelIpv4("127.0.0.1", 8));
+        assertTrue(Vpn.realTunnelIpv4("10.14.0.2", 16));
+        assertTrue(Vpn.realTunnelIpv4("10.8.0.6", 24));
+
+        assertTrue(HomeWatchService.netflixLine("I/ActivityManager(  541): START u0 {act=android.intent.action.MAIN cmp=com.netflix.ninja/.MainActivity} from uid 1000"));
+        assertFalse(HomeWatchService.netflixLine("I/ActivityManager(  541): START u0 {act=android.intent.action.MAIN cmp=com.amazon.firetv.youtube/.MainActivity} from uid 1000"));
+
+        assertTrue(ShellMain.allowedStart("com.surfshark.vpnclient.android/.StartActivity"));
+        assertTrue(ShellMain.allowedStart("com.netflix.ninja/.MainActivity"));
+        assertFalse(ShellMain.allowedStart("com.android.settings/.Settings"));
+        assertFalse(ShellMain.allowedStart("com.netflix.ninja/.MainActivity; reboot"));
+        assertFalse(ShellMain.allowedStart(null));
+    }
 }
